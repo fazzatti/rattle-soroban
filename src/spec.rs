@@ -1,0 +1,155 @@
+//! Parse a small, non-executable specification language. Its syntax tree goes
+//! to the bytecode checker, never to the code generator.
+use crate::compiler::{end, number, word};
+use rustc_lexer::{tokenize, TokenKind};
+use serde::Serialize;
+use syn::parse::{Parse, ParseStream};
+use syn::{braced, parenthesized, Ident, LitInt, Result, Token};
+
+// syn expects Rust tokens. Only translate the standalone math operators,
+// leaving literals (including raw strings) and comments byte-for-byte intact.
+pub fn normalize(src: &str) -> String {
+    let mut rest = src;
+    let mut normalized = String::with_capacity(src.len());
+    for token in tokenize(src) {
+        let (text, tail) = rest.split_at(token.len);
+        rest = tail;
+        normalized.push_str(match (token.kind, text) {
+            (TokenKind::Unknown, "≡") => "==",
+            (TokenKind::Unknown, "≤") => "<=",
+            (TokenKind::Unknown, "≥") => ">=",
+            (TokenKind::Unknown, "≠") => "!=",
+            _ => text,
+        });
+    }
+    normalized
+}
+
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Requires,
+    Ensures,
+    TrapsIf,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Term {
+    Literal(u32),
+    Name(String),
+    Old(String),
+}
+
+#[derive(Serialize)]
+pub struct Clause {
+    pub kind: Kind,
+    line: usize,
+    left: Vec<Term>,
+    op: &'static str,
+    right: Vec<Term>,
+}
+
+fn sum(input: ParseStream, terms: &mut Vec<Term>) -> Result<()> {
+    loop {
+        if input.peek(LitInt) {
+            terms.push(Term::Literal(number(input)?));
+        } else if input.peek(syn::token::Paren) {
+            let group;
+            parenthesized!(group in input);
+            sum(&group, terms)?;
+            end(&group)?;
+        } else {
+            let id: Ident = input.parse()?;
+            if id == "old" {
+                let slot;
+                parenthesized!(slot in input);
+                let name: Ident = slot.parse()?;
+                end(&slot)?;
+                terms.push(Term::Old(name.to_string()));
+            } else if id == "u32" && input.peek(Token![::]) {
+                input.parse::<Token![::]>()?;
+                word(input, "MAX")?;
+                terms.push(Term::Literal(u32::MAX));
+            } else {
+                terms.push(Term::Name(id.to_string()));
+            }
+        }
+        if !input.peek(Token![+]) {
+            return Ok(());
+        }
+        input.parse::<Token![+]>()?;
+    }
+}
+
+impl Parse for Clause {
+    fn parse(input: ParseStream) -> Result<Self> {
+        let keyword: Ident = input.parse()?;
+        let kind = match keyword.to_string().as_str() {
+            "requires" => Kind::Requires,
+            "ensures" => Kind::Ensures,
+            "traps_if" => Kind::TrapsIf,
+            _ => {
+                return Err(syn::Error::new(
+                    keyword.span(),
+                    "unknown specification clause",
+                ))
+            }
+        };
+        let expr;
+        braced!(expr in input);
+        let mut left = vec![];
+        let mut right = vec![];
+        sum(&expr, &mut left)?;
+        let op = if expr.peek(Token![==]) {
+            expr.parse::<Token![==]>()?;
+            "=="
+        } else if expr.peek(Token![!=]) {
+            expr.parse::<Token![!=]>()?;
+            "!="
+        } else if expr.peek(Token![<=]) {
+            expr.parse::<Token![<=]>()?;
+            "<="
+        } else if expr.peek(Token![>=]) {
+            expr.parse::<Token![>=]>()?;
+            ">="
+        } else if expr.peek(Token![<]) {
+            expr.parse::<Token![<]>()?;
+            "<"
+        } else if expr.peek(Token![>]) {
+            expr.parse::<Token![>]>()?;
+            ">"
+        } else {
+            return Err(expr.error("expected a comparison (==, !=, <=, >=, <, >)"));
+        };
+        sum(&expr, &mut right)?;
+        end(&expr)?;
+        Ok(Self {
+            kind,
+            line: keyword.span().start().line,
+            left,
+            op,
+            right,
+        })
+    }
+}
+
+impl Clause {
+    pub fn check_names(&self, args: &[String], keys: &[String]) -> std::result::Result<(), String> {
+        for term in self.left.iter().chain(&self.right) {
+            let invalid = match term {
+                Term::Literal(_) => continue,
+                Term::Name(name) if name == "result" && self.kind == Kind::Ensures => continue,
+                Term::Name(name) if args.contains(name) || keys.contains(name) => continue,
+                Term::Old(key) if keys.contains(key) && self.kind == Kind::Ensures => continue,
+                Term::Old(name) => format!("old({name})"),
+                Term::Name(name) => name.clone(),
+            };
+            return Err(format!(
+                "line {}: unknown or misplaced specification name '{invalid}'",
+                self.line
+            ));
+        }
+        Ok(())
+    }
+}

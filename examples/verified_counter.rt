@@ -1,0 +1,21 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn get() -> u32
+    ensures { result ≡ old(count) }
+{
+    storage::get_or_default("count", 0)
+}
+
+#[contract]
+pub fn add(amount: u32) -> u32
+    requires { count + amount <= u32::MAX }
+    traps_if { count + amount > u32::MAX }
+    ensures { result ≡ old(count) + amount }
+    ensures { count ≡ result }
+{
+    let count = storage::get_or_default("count", 0);
+    let next = count + amount;
+    storage::set("count", next);
+    next
+}

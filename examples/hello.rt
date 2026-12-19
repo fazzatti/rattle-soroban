@@ -1,0 +1,6 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn hello() -> &str {
+    "Hello, World!"
+}

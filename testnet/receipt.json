@@ -1,0 +1,48 @@
+{
+  "network": "Test SDF Network ; September 2015",
+  "protocol": 30,
+  "observed": "2026-12-19",
+  "contract": "CBUCXXMWZVJCIZ4WKMOSW4ZZKBJ3SIZRGCOASQ2Y4IKUXUZGHIPCEOXV",
+  "wasm_sha256": "20dbace039a214bde21c783b8b1b849b90aff8c721806d0877fa3a8f5a8dd255",
+  "bytes": 483,
+  "source_sha256": "8de32bba7ed2473de287080be8d1cb802626f2d23da67c2f43d3f5418ccac8d2",
+  "transactions": [
+    {
+      "action": "upload",
+      "hash": "017b1484e08efb881e3378568906aa1aef562c99ced8d4e254de3ebb043a1070",
+      "returned": {
+        "bytes": "20dbace039a214bde21c783b8b1b849b90aff8c721806d0877fa3a8f5a8dd255"
+      },
+      "initial_live_until": 6457743,
+      "ledger": 6336784
+    },
+    {
+      "action": "deploy",
+      "hash": "1ccd5b173dc54c42148ee95f4be6d19d52733ca05f2eda9a39cd30694475cab6",
+      "returned": {
+        "address": "CBUCXXMWZVJCIZ4WKMOSW4ZZKBJ3SIZRGCOASQ2Y4IKUXUZGHIPCEOXV"
+      },
+      "initial_live_until": 6457744,
+      "ledger": 6336785,
+      "stored_count": null
+    },
+    {
+      "action": "increment",
+      "hash": "cfc9acc882edb375d76ddfdf546d3bcf7397a3844bb8f620e4740e00e035a6f9",
+      "returned": {
+        "u32": 1
+      },
+      "ledger": 6336792,
+      "stored_count": 1
+    },
+    {
+      "action": "increment",
+      "hash": "7510a4432527bef71a5da0566f61667450b9582c4938448210c4871d874a0518",
+      "returned": {
+        "u32": 2
+      },
+      "ledger": 6336795,
+      "stored_count": 2
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn get() -> u32 {
+    storage::get_or_default("count", 0)
+}
+
+#[contract]
+pub fn increment() -> u32 {
+    let count = storage::get_or_default("count", 0);
+    let next = count + 1;
+    storage::set("count", next);
+    next
+}

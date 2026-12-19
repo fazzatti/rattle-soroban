@@ -1,0 +1,14 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn award(points: u32, bonus: u32) -> u32
+    requires { score + points + bonus <= u32::MAX }
+    traps_if { score + points + bonus > u32::MAX }
+    ensures { result == old(score) + points + bonus }
+    ensures { score == result }
+    ensures { result >= old(score) }
+{
+    let total = storage::get_or_default("score", 0) + (points + bonus);
+    storage::set("score", total);
+    total
+}

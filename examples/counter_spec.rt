@@ -1,0 +1,23 @@
+#![dialect(Rust)]
+
+// The same deployed counter as counter.rt, with inline specifications.
+#[contract]
+pub fn get() -> u32
+    ensures { result == old(count) }
+{
+    storage::get_or_default("count", 0)
+}
+
+#[contract]
+pub fn increment() -> u32
+    requires { count < u32::MAX }
+    traps_if { count == u32::MAX }
+    ensures { result == old(count) + 1 }
+    ensures { result > old(count) }
+    ensures { count == result }
+{
+    let count = storage::get_or_default("count", 0);
+    let next = count + 1;
+    storage::set("count", next);
+    next
+}

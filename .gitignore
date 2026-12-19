@@ -1,0 +1,8 @@
+/target/
+/link/target/
+/out/
+/.stellar/
+/.soroban/
+/.venv/
+__pycache__/
+*.pyc
