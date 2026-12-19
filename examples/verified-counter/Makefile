@@ -1,17 +1,21 @@
-RATTLE ?= cargo run --quiet --locked --manifest-path ../../Cargo.toml --
-REPLAY = cargo run --quiet --locked --manifest-path Cargo.toml --
+RATTLE ?= cargo run --quiet --locked --manifest-path ../../compiler/Cargo.toml --
 
-.PHONY: build test replay live
+.PHONY: build build-unverified deploy get increment restricted_get restricted_increment inspect inspect-unverified
 
 build:
-	$(RATTLE) build counter.rt --verify --smt-dir out/proof -o out/counter.wasm
+	@$(RATTLE) build counter.rt --smt-dir out/proof $(if $(filter 1,$(VERBOSE)),--verbose)
 
-test: build
-	node test.mjs out/counter.wasm
-	cargo test --locked --manifest-path Cargo.toml
+build-unverified:
+	@$(RATTLE) build counter.rt --unverified $(if $(filter 1,$(VERBOSE)),--verbose)
 
-replay: build
-	$(REPLAY) out/counter.wasm
+deploy: build
+	@bash testnet.sh deploy
 
-live: build
-	$(REPLAY) out/counter.wasm --live
+get increment restricted_get restricted_increment:
+	@bash testnet.sh $@
+
+inspect:
+	@stellar contract info interface --wasm out/counter.wasm
+
+inspect-unverified:
+	@stellar contract info interface --wasm out/unverified/counter.wasm

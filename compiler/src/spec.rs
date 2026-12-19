@@ -164,3 +164,96 @@ impl Clause {
         Ok(())
     }
 }
+
+/// Effect declarations are independent of the instructions generated for the body.
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Effects {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Located<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifies: Option<Located<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_auth: Option<Located<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emits: Option<Located<Event>>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Located<T> {
+    pub line: usize,
+    pub value: T,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    pub topic: String,
+    pub result: bool,
+}
+
+impl Effects {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub fn parse_next(&mut self, input: ParseStream) -> Result<bool> {
+        let keyword: Ident = input.fork().parse()?;
+        let name = keyword.to_string();
+        if !matches!(
+            name.as_str(),
+            "reads" | "modifies" | "requires_auth" | "emits"
+        ) {
+            return Ok(false);
+        }
+        input.parse::<Ident>()?;
+        let line = keyword.span().start().line;
+        let expr;
+        braced!(expr in input);
+        match name.as_str() {
+            "reads" | "modifies" => {
+                let field = if name == "reads" {
+                    &mut self.reads
+                } else {
+                    &mut self.modifies
+                };
+                if field.is_some() {
+                    return Err(syn::Error::new(
+                        keyword.span(),
+                        format!("duplicate {name} clause"),
+                    ));
+                }
+                let keys = expr.parse_terminated(Ident::parse, Token![,])?;
+                let value = keys.into_iter().map(|key| key.to_string()).collect();
+                *field = Some(Located { line, value });
+            }
+            "requires_auth" if self.requires_auth.is_none() => {
+                let value = expr.parse::<Ident>()?.to_string();
+                self.requires_auth = Some(Located { line, value });
+            }
+            "emits" if self.emits.is_none() => {
+                let topic = expr.parse::<Ident>()?.to_string();
+                let result = expr.peek(syn::token::Paren);
+                if result {
+                    let data;
+                    parenthesized!(data in expr);
+                    word(&data, "result")?;
+                    end(&data)?;
+                }
+                self.emits = Some(Located {
+                    line,
+                    value: Event { topic, result },
+                });
+            }
+            _ => {
+                return Err(syn::Error::new(
+                    keyword.span(),
+                    format!("duplicate {name} clause"),
+                ))
+            }
+        }
+        end(&expr)?;
+        Ok(true)
+    }
+}

@@ -1,0 +1,17 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn __constructor(owner: Address) {
+    storage::set("owner", owner);
+}
+
+#[contract]
+pub fn reset() -> u32
+    requires_auth { owner }
+    modifies { count }
+    ensures { count == 0 }
+    ensures { result == 0 }
+{
+    storage::set("count", 0);
+    0
+}

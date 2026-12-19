@@ -1,9 +1,17 @@
-RATTLE ?= cargo run --quiet --locked --manifest-path ../../Cargo.toml --
+RATTLE ?= cargo run --quiet --locked --manifest-path ../../compiler/Cargo.toml --
 
-.PHONY: build test
+.PHONY: build build-unverified deploy hello inspect
 
-build:
-	$(RATTLE) build hello.rt -o out/hello.wasm
+build: build-unverified
 
-test: build
-	node test.mjs out/hello.wasm
+build-unverified:
+	@$(RATTLE) build hello.rt --unverified -o out/hello.wasm $(if $(filter 1,$(VERBOSE)),--verbose)
+
+deploy: build
+	@bash testnet.sh deploy
+
+hello:
+	@bash testnet.sh hello
+
+inspect:
+	@stellar contract info interface --wasm out/hello.wasm

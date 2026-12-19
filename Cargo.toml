@@ -1,32 +1,6 @@
 [workspace]
-members = ["examples/verified-counter"]
-default-members = ["."]
+members = ["compiler"]
 resolver = "2"
-
-[package]
-name = "rattle-soroban"
-version = "0.3.0"
-edition = "2021"
-description = "Compile Rattle contracts for Stellar Soroban and verify the optimized Wasm"
-repository = "https://github.com/fazzatti/rattle-soroban"
-include = [
-    "/src/**/*.rs",
-    "/src/link/*.in",
-    "/Cargo.lock",
-    "/README.md",
-]
-publish = false
-
-[dependencies]
-proc-macro2 = { version = "1", features = ["span-locations"] }
-rustc_lexer = "0.1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
-syn = { version = "2.0", default-features = false, features = ["full", "parsing"] }
-wasm-encoder = { version = "=0.240.0", default-features = false }
-wasmparser = { version = "=0.240.0", default-features = false, features = ["std", "validate", "features", "prefer-btree-collections"] }
-z3 = "0.25"
 
 [profile.dev]
 debug = false

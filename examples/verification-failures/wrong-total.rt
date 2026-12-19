@@ -1,0 +1,9 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn total(price: u32, fee: u32) -> u32
+    requires { price + fee <= u32::MAX }
+    ensures { result == price + fee }
+{
+    price
+}

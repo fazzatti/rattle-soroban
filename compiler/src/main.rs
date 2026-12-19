@@ -1,0 +1,199 @@
+use rattle_soroban::{
+    compile, compile_unverified,
+    report::Report,
+    verifier::{digest, verify_with_report, Contract},
+};
+
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+type BuildResult<T> = Result<T, Box<dyn std::error::Error>>;
+const USAGE: &str = "Rattle Soroban
+
+  rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
+  rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
+
+  Build verifies every function by default.
+  --unverified      Skip verification and write to out/unverified/ by default
+  --smt-dir <dir>   Save proof queries and the specification after verification
+  -o <file.wasm>    Choose where to write the compiled Wasm
+  --verbose         Show the Wasm hash, Z3 version and proof details";
+
+fn main() -> ExitCode {
+    let mut args = env::args().skip(1);
+    let command = args.next();
+    let (result, failure) = match command.as_deref() {
+        Some("build") => (build(args), "Build failed. No new Wasm written."),
+        Some("verify") => (verify(args), "Verification stopped. No proof produced."),
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}\n\n{failure}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
+    let spec = args.next().ok_or(USAGE)?;
+    let wasm = args.next().ok_or(USAGE)?;
+    let mut output = None;
+    let mut report = Report::default();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--smt-dir" if output.is_none() => {
+                output = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            "--verbose" if !report.verbose => report.verbose = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    println!("Verifying {wasm} against {spec}\n");
+    let manifest = fs::read(&spec).map_err(|e| format!("Cannot read {spec}. {e}"))?;
+    let declarations: Vec<Contract> = serde_json::from_slice(&manifest)
+        .map_err(|e| format!("Invalid specification in {spec}. {e}"))?;
+    let bytes = fs::read(&wasm).map_err(|e| format!("Cannot read {wasm}. {e}"))?;
+    verify_with_report(&bytes, &declarations, output.as_deref(), report)
+}
+
+fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
+    let mut source = None;
+    let mut verification = None;
+    let mut output = None;
+    let mut smt = None;
+    let mut report = Report::default();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--verify" | "--unverified" if verification.is_none() => {
+                verification = Some(flag == "--verify")
+            }
+            "--verify" | "--unverified" => {
+                return Err(
+                    "Choose just one verification mode. Verification is on by default.".into(),
+                )
+            }
+            "--verbose" if !report.verbose => report.verbose = true,
+            "-o" if output.is_none() => output = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--smt-dir" if smt.is_none() => smt = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            file if !file.starts_with('-') && file.ends_with(".rt") && source.is_none() => {
+                source = Some(PathBuf::from(file));
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let source = source.ok_or(USAGE)?;
+    let verify = verification.unwrap_or(true);
+    if !verify && smt.is_some() {
+        return Err(
+            "Cannot use --smt-dir with --unverified. Proof files require verification.".into(),
+        );
+    }
+    let output = output.unwrap_or_else(|| {
+        let dir = if verify { "out" } else { "out/unverified" };
+        Path::new(dir)
+            .join(source.file_name().unwrap())
+            .with_extension("wasm")
+    });
+    if output.extension().is_none_or(|ext| ext != "wasm")
+        || smt.as_ref().is_some_and(|path| path.starts_with(&output))
+    {
+        return Err(USAGE.into());
+    }
+    let source_text = fs::read_to_string(&source)
+        .map_err(|err| format!("Cannot read {}. {err}", source.display()))?;
+    let compilation = if verify {
+        compile(&source_text, true)
+    } else {
+        compile_unverified(&source_text)
+    }
+    .map_err(|err| format!("  ✗ Cannot compile {}\n\n    {err}", source.display()))?;
+    if verify {
+        println!("Verifying {}\n", source.display());
+    } else {
+        println!(
+            "Building {}\n\n  ! Verification skipped (--unverified).",
+            source.display()
+        );
+    }
+    let temp = env::temp_dir().join(format!("rattle-soroban-{}", std::process::id()));
+    fs::create_dir(&temp)?;
+    let linked = link(&temp, &compilation.object);
+    fs::remove_dir_all(temp)?;
+    let wasm = linked?;
+    if let Some(checks) = compilation.checks {
+        verify_with_report(&wasm, &checks, smt.as_deref(), report)?;
+    } else if report.verbose {
+        println!("  SHA-256  {}\n", digest(&wasm));
+    }
+    publish(&output, &wasm).map_err(|err| format!("Cannot write {}. {err}", output.display()))?;
+    println!("  ✓ Built {} ({} bytes)", output.display(), wasm.len());
+    Ok(())
+}
+
+/// Give the Stellar CLI an isolated Cargo link target. No generated Rust source,
+/// stale contract artifact or shared target directory enters the build.
+fn link(dir: &Path, object: &[u8]) -> BuildResult<Vec<u8>> {
+    let dir = dir.canonicalize()?;
+    fs::create_dir(dir.join("src"))?;
+    fs::write(dir.join("Cargo.toml"), include_str!("link/Cargo.toml.in"))?;
+    fs::write(dir.join("Cargo.lock"), include_str!("link/Cargo.lock.in"))?;
+    fs::write(dir.join("build.rs"), include_str!("link/build.rs"))?;
+    fs::write(dir.join("src/lib.rs"), include_str!("link/lib.rs"))?;
+    fs::write(dir.join("contract.o"), object)?;
+    let build = Command::new("stellar")
+        .args([
+            "contract",
+            "build",
+            "--optimize",
+            "--locked",
+            "--out-dir",
+            "dist",
+        ])
+        .env("RATTLE_OBJECT", dir.join("contract.o"))
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .current_dir(&dir)
+        .output()
+        .map_err(|err| {
+            format!("Cannot run the Stellar CLI. Check that stellar is on your PATH. {err}")
+        })?;
+    if !build.status.success() {
+        return Err(format!(
+            "  ✗ Stellar CLI could not link the contract ({}).\n\n{}{}",
+            build.status,
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        )
+        .into());
+    }
+    Ok(fs::read(dir.join("dist/rattle_contract.wasm"))?)
+}
+
+/// Avoid replacing a previous successful build with a partial file.
+fn publish(output: &Path, wasm: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let staging = output.with_extension(format!("wasm.{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&staging)?;
+    let result = file.write_all(wasm).and_then(|_| {
+        drop(file);
+        fs::rename(&staging, output)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}

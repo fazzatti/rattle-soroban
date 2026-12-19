@@ -7,11 +7,19 @@ const HAS: u32 = 0;
 const GET: u32 = 1;
 const PUT: u32 = 2;
 const STRING: u32 = 3;
-const HOST: [(&str, &str, &str, usize); 4] = [
+const AUTH: u32 = 4;
+const VEC_NEW: u32 = 5;
+const VEC_PUSH: u32 = 6;
+const EVENT: u32 = 7;
+const HOST: [(&str, &str, &str, usize); 8] = [
     ("l", "0", "__has", 2),
     ("l", "1", "__get", 2),
     ("l", "_", "__put", 3),
     ("b", "i", "__string", 2),
+    ("a", "0", "__require_auth", 1),
+    ("v", "_", "__vec_new", 0),
+    ("v", "6", "__vec_push_back", 2),
+    ("x", "1", "__contract_event", 2),
 ];
 const INSTANCE: i64 = 2;
 const U32_TAG: i64 = 4;
@@ -93,6 +101,23 @@ impl Body {
         };
         // Soroban parameters are tagged Val words. Check the entire low
         // half, including the reserved bits, before doing any ledger work.
+        if let [Op::InitOwner(key)] = function.body.as_slice() {
+            body.ops(&[
+                I::LocalGet(0),
+                I::I32WrapI64,
+                I::I32Const(77),
+                I::I32Ne,
+                I::If(wasm::BlockType::Empty),
+                I::Unreachable,
+                I::End,
+                I::I64Const(symbol(key)),
+                I::LocalGet(0),
+                I::I64Const(INSTANCE),
+            ]);
+            body.call(PUT);
+            body.ops(&[I::End]); // put_contract_data returns Soroban Void
+            return body;
+        }
         for i in 0..function.args.len() as u32 {
             body.ops(&[
                 I::LocalGet(i),
@@ -135,6 +160,23 @@ impl Body {
                     body.call(PUT);
                     body.ops(&[I::Drop]);
                 }
+                Op::InitOwner(_) => unreachable!("constructor handled above"),
+                Op::RequireAuth(key) => {
+                    body.ops(&[I::I64Const(symbol(key)), I::I64Const(INSTANCE)]);
+                    body.call(GET);
+                    body.call(AUTH);
+                    body.ops(&[I::Drop]);
+                }
+                Op::Emit(topic) => {
+                    body.ops(&[I::LocalSet(body.scratch)]);
+                    body.call(VEC_NEW);
+                    body.ops(&[I::I64Const(symbol(topic))]);
+                    body.call(VEC_PUSH);
+                    body.ops(&[I::LocalGet(body.scratch)]);
+                    body.pack();
+                    body.call(EVENT);
+                    body.ops(&[I::Drop]);
+                }
                 Op::Literal(s) => {
                     // No heap. String-only functions have a private scratch area at 0.
                     for (i, byte) in s.bytes().enumerate() {
@@ -168,7 +210,7 @@ fn xdr_name(bytes: &mut Vec<u8>, name: &str) {
     bytes.resize(bytes.len().next_multiple_of(4), 0);
 }
 
-/// SCSpecEntry::FunctionV0, XDR, u32 arguments and exactly one result.
+/// SCSpecEntry::FunctionV0, including the one-time Address constructor.
 fn spec_entry(bytes: &mut Vec<u8>, f: &Function) {
     bytes.extend([0; 8]); // discriminant and empty doc string
     xdr_name(bytes, &f.name);
@@ -176,16 +218,22 @@ fn spec_entry(bytes: &mut Vec<u8>, f: &Function) {
     for arg in &f.args {
         bytes.extend(0u32.to_be_bytes()); // empty argument doc
         xdr_name(bytes, arg);
-        bytes.extend(4u32.to_be_bytes()); // SC_SPEC_TYPE_U32
+        let ty = if matches!(f.output, Output::Constructor) {
+            19u32
+        } else {
+            4u32
+        };
+        bytes.extend(ty.to_be_bytes());
     }
-    bytes.extend(1u32.to_be_bytes());
-    bytes.extend(
-        match f.output {
-            Output::U32 => 4u32,
-            Output::String => 16u32,
-        }
-        .to_be_bytes(),
-    );
+    let output = match f.output {
+        Output::Constructor => None,
+        Output::U32 => Some(4u32),
+        Output::String => Some(16u32),
+    };
+    bytes.extend(u32::from(output.is_some()).to_be_bytes());
+    if let Some(ty) = output {
+        bytes.extend(ty.to_be_bytes());
+    }
 }
 
 fn custom(module: &mut wasm::Module, name: &str, data: &[u8]) {
@@ -198,7 +246,7 @@ fn custom(module: &mut wasm::Module, name: &str, data: &[u8]) {
 pub fn emit(program: &Program) -> Vec<u8> {
     let mut module = wasm::Module::new();
     let mut types = wasm::TypeSection::new();
-    let mut arities = vec![0, 2, 3];
+    let mut arities = vec![0, 2, 3, 1];
     for f in &program.0 {
         if !arities.contains(&f.args.len()) {
             arities.push(f.args.len());
@@ -225,7 +273,7 @@ pub fn emit(program: &Program) -> Vec<u8> {
         imports.import(
             namespace,
             field,
-            wasm::EntityType::Function((*arity - 1) as u32),
+            wasm::EntityType::Function(arities.iter().position(|n| n == arity).unwrap() as u32),
         );
         symbols.function(external, i as u32, Some(name));
     }

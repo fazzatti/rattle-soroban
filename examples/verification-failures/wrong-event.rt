@@ -1,0 +1,13 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn save(value: u32) -> u32
+    modifies { count }
+    emits { Saved(result) }
+    ensures { count == result }
+    ensures { result == value }
+{
+    storage::set("count", value);
+    events::emit("Saved", 0);
+    value
+}

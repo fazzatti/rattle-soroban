@@ -3,6 +3,3 @@
 /examples/*/out/
 /.stellar/
 /.soroban/
-/.venv/
-__pycache__/
-*.pyc

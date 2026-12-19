@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn save(value: u32) -> u32
+    ensures { count == result }
+    ensures { result == value }
+{
+    storage::set("count", value);
+    value
+}

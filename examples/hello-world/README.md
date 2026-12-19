@@ -1,33 +1,26 @@
 # Hello World
 
-[hello.rt](hello.rt) exports `hello() -> &str`. It returns `Hello, World!`
-without reading or writing contract storage.
-
-## Run locally
-
-Follow the [compiler setup](../../README.md#build-the-compiler), including
-the native Z3 library. This string example skips proof generation.
-The commands below also require Make and Node.js.
-
-From `examples/hello-world/` run
+Check the [example requirements](../README.md#requirements), then run
+these commands from `examples/hello-world/` on Stellar Testnet.
 
 ```sh
-make build
-stellar contract info interface --wasm out/hello.wasm
-make test
+make deploy
+make hello
 ```
 
-`make build` compiles [hello.rt](hello.rt) to `out/hello.wasm` using the
-compiler in this checkout. To use an installed binary instead, run
-`make build RATTLE=rattle-soroban`.
+`make deploy` builds [hello.rt](hello.rt), deploys a fresh instance and
+saves its ID in `out/contract-id.txt`. The [script](testnet.sh) uses the CLI
+identity `rattle-hello` and creates and funds it if missing.
 
-`make test` builds the module, loads it in Node.js and calls `hello()`.
-The [mock host](test.mjs) reads the UTF-8 bytes from Wasm memory and checks
-the returned string. A successful run prints
+`make hello` submits one call to `hello()` on the saved instance. It checks
+the result and prints `Hello, World!`.
 
-```text
-Hello, World!
-```
+## Local tools
 
-The compiler currently supports formal verification for `u32` returns only.
-See the [verified counter](../verified-counter/README.md) for inline properties.
+- `make build` and `make build-unverified` both write `out/hello.wasm` without deploying.
+- `make inspect` shows the contract interface in the existing Wasm.
+
+The verifier supports `u32` results only. Hello World returns a string, so
+the Makefile passes `--unverified -o out/hello.wasm` explicitly. The message
+`Verification skipped` is expected, including during `make deploy`.
+See the [verified counter](../verified-counter/README.md) for inline proofs.

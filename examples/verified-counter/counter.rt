@@ -2,6 +2,7 @@
 
 #[contract]
 pub fn get() -> u32
+    reads { count }
     ensures { result == old(count) }
 {
     storage::get_or_default("count", 0)
@@ -9,6 +10,8 @@ pub fn get() -> u32
 
 #[contract]
 pub fn increment() -> u32
+    reads { count }
+    modifies { count }
     requires { count < u32::MAX }
     traps_if { count == u32::MAX }
     ensures { result == old(count) + 1 }
@@ -18,5 +21,37 @@ pub fn increment() -> u32
     let count = storage::get_or_default("count", 0);
     let next = count + 1;
     storage::set("count", next);
+    next
+}
+
+#[contract]
+pub fn __constructor(owner: Address) {
+    storage::set("owner", owner);
+}
+
+#[contract]
+pub fn restricted_get() -> u32
+    reads { guarded }
+    ensures { result == old(guarded) }
+{
+    storage::get_or_default("guarded", 0)
+}
+
+#[contract]
+pub fn restricted_increment() -> u32
+    requires_auth { owner }
+    reads { owner, guarded }
+    modifies { guarded }
+    emits { Increment(result) }
+    requires { guarded < u32::MAX }
+    traps_if { guarded == u32::MAX }
+    ensures { result == old(guarded) + 1 }
+    ensures { guarded == result }
+{
+    auth::require("owner");
+    let current = storage::get_or_default("guarded", 0);
+    let next = current + 1;
+    storage::set("guarded", next);
+    events::emit("Increment", next);
     next
 }

@@ -1,0 +1,10 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn get() -> u32
+    reads { count }
+    ensures { result == old(count) }
+{
+    let unused = storage::get_or_default("bonus", 0);
+    storage::get_or_default("count", 0)
+}

@@ -11,6 +11,10 @@ pub(super) enum Host {
     Has,
     Get,
     Put,
+    Auth,
+    VecNew,
+    VecPush,
+    Event,
 }
 
 pub(super) struct Function<'a> {
@@ -28,7 +32,7 @@ pub struct Module<'a> {
     pub(super) functions: Vec<Function<'a>>,
 }
 
-fn function(body: FunctionBody<'_>, arity: usize, imports: usize) -> Result<Function<'_>> {
+fn function(body: FunctionBody<'_>, arity: usize) -> Result<Function<'_>> {
     use Operator::*;
     let mut locals = Vec::new();
     for decl in body.get_locals_reader()? {
@@ -65,13 +69,9 @@ fn function(body: FunctionBody<'_>, arity: usize, imports: usize) -> Result<Func
                     jump.insert(start, pc + 1);
                 }
             }
-            Call { function_index } => {
-                require(
-                    (function_index as usize) < imports,
-                    "only calls to modeled host imports are supported",
-                )?;
-            }
-            Unreachable
+            // Internal calls are restricted below, once all exports are known.
+            Call { .. }
+            | Unreachable
             | Nop
             | Drop
             | LocalGet { .. }
@@ -120,7 +120,8 @@ fn xdr_name(out: &mut Vec<u8>, name: &str) {
 fn expected_interface(signatures: &[(&str, &[String])]) -> Vec<u8> {
     let mut expected = Vec::new();
     for (name, args) in signatures {
-        // SCSpecEntry::FunctionV0 with empty docs and a single u32 result.
+        // The address constructor has one Address input and no output.
+        let constructor = *name == "__constructor";
         word(&mut expected, 0);
         word(&mut expected, 0);
         xdr_name(&mut expected, name);
@@ -128,16 +129,20 @@ fn expected_interface(signatures: &[(&str, &[String])]) -> Vec<u8> {
         for arg in *args {
             word(&mut expected, 0);
             xdr_name(&mut expected, arg);
+            word(&mut expected, if constructor { 19 } else { 4 });
+        }
+        if constructor {
+            word(&mut expected, 0);
+        } else {
+            word(&mut expected, 1);
             word(&mut expected, 4);
         }
-        word(&mut expected, 1);
-        word(&mut expected, 4);
     }
     expected
 }
 
 /// Validate a core Wasm module and bind every defined function to an expected
-/// Soroban u32 signature. No start function, tables, other arities or host I/O.
+/// Soroban signature. No start function, tables, other arities or host I/O.
 pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Module<'a>> {
     Validator::new_with_features(WasmFeatures::WASM1).validate_all(wasm)?;
     let mut types = Vec::new();
@@ -168,6 +173,10 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
                         ("l", "0", TypeRef::Func(i)) => (Host::Has, i, 2),
                         ("l", "1", TypeRef::Func(i)) => (Host::Get, i, 2),
                         ("l", "_", TypeRef::Func(i)) => (Host::Put, i, 3),
+                        ("a", "0", TypeRef::Func(i)) => (Host::Auth, i, 1),
+                        ("v", "_", TypeRef::Func(i)) => (Host::VecNew, i, 0),
+                        ("v", "6", TypeRef::Func(i)) => (Host::VecPush, i, 2),
+                        ("x", "1", TypeRef::Func(i)) => (Host::Event, i, 2),
                         _ => {
                             return Err(format!(
                                 "unexpected import {}.{}",
@@ -176,7 +185,7 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
                             .into())
                         }
                     };
-                    require(types[ty as usize] == arity, "wrong ledger call type")?;
+                    require(types[ty as usize] == arity, "wrong host call type")?;
                     require(!imports.contains(&kind), "duplicate host imports")?;
                     imports.push(kind);
                 }
@@ -205,7 +214,7 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
             }
             Payload::CodeSectionEntry(body) => {
                 let arity = arities[functions.len()];
-                functions.push(function(body, arity, imports.len())?);
+                functions.push(function(body, arity)?);
             }
             Payload::CustomSection(section) => {
                 require(
@@ -234,9 +243,28 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
             && exports.keys().all(|name| names.contains(name.as_str())),
         "unexpected Wasm exports",
     )?;
+    // The optimizer can merge similar getters into a private helper.
+    // Allow only a final direct call from an export to a leaf function.
+    let entries: BTreeSet<_> = exports.values().copied().collect();
+    let mut helpers = BTreeSet::new();
+    for (caller, f) in functions.iter().enumerate() {
+        for (pc, op) in f.ops.iter().enumerate() {
+            if let Operator::Call { function_index } = op {
+                if let Some(target) = (*function_index as usize).checked_sub(imports.len()) {
+                    require(
+                        entries.contains(&caller)
+                            && !entries.contains(&target)
+                            && pc + 2 == f.ops.len(),
+                        "only final calls from exports to private leaf helpers are supported",
+                    )?;
+                    helpers.insert(target);
+                }
+            }
+        }
+    }
     require(
-        exports.values().copied().collect::<BTreeSet<_>>().len() == functions.len(),
-        "expected defined entry points only",
+        entries.len() + helpers.len() == functions.len(),
+        "unexpected unused Wasm function",
     )?;
     for &(name, args) in signatures {
         require(

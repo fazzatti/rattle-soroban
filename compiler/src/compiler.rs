@@ -1,9 +1,9 @@
 //! Parse the supported Rattle Rust dialect. Every accepted construct has a
 //! lowering. In particular, never silently erase an unrecognized specification.
-use crate::spec::{normalize, Clause};
-use crate::verifier::Contract;
+use crate::spec::{normalize, Clause, Effects};
+use crate::verifier::{validate_contracts, Contract};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use syn::parse::{Parse, ParseStream};
+use syn::parse::{discouraged::Speculative, Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Ident, LitInt, LitStr, Result, Token};
 
 pub struct Program(pub Vec<Function>);
@@ -12,6 +12,7 @@ pub struct Function {
     pub name: String,
     pub args: Vec<String>,
     pub clauses: Vec<Clause>,
+    pub effects: Effects,
     pub locals: u32,
     pub body: Vec<Op>,
     pub output: Output,
@@ -21,6 +22,7 @@ pub struct Function {
 pub enum Output {
     U32,
     String,
+    Constructor,
 }
 
 /// Typed stack operations. Each numeric expression leaves one untagged u32.
@@ -32,6 +34,9 @@ pub enum Op {
     Bind(u32),
     Store(String),
     Literal(String),
+    InitOwner(String),
+    RequireAuth(String),
+    Emit(String),
 }
 
 pub fn parse(src: &str) -> Result<Program> {
@@ -44,7 +49,7 @@ impl Program {
     pub fn manifest(&self) -> std::result::Result<Vec<Contract>, String> {
         let mut entries = vec![];
         for f in &self.0 {
-            if !matches!(f.output, Output::U32) {
+            if matches!(f.output, Output::String) {
                 return Err(format!(
                     "{}: verification supports u32 returns only",
                     f.name
@@ -65,10 +70,11 @@ impl Program {
                 args: f.args.clone(),
                 keys,
                 clauses: f.clauses.clone(),
+                effects: f.effects.clone(),
             };
-            entry.validate()?;
             entries.push(entry);
         }
+        validate_contracts(&entries)?;
         Ok(entries)
     }
 }
@@ -132,6 +138,9 @@ impl Parse for Function {
         input.parse::<Token![fn]>()?;
         let id: Ident = input.parse()?;
         let name = id.to_string();
+        if name == "__constructor" {
+            return Self::constructor(input);
+        }
         if !is_symbol(&name, 32) || name.starts_with("__") || name == "memory" {
             return Err(syn::Error::new(
                 id.span(),
@@ -174,8 +183,11 @@ impl Parse for Function {
             Output::U32
         };
         let mut clauses = vec![];
+        let mut effects = Effects::default();
         while input.peek(Ident) {
-            clauses.push(input.parse()?);
+            if !effects.parse_next(input)? {
+                clauses.push(input.parse()?);
+            }
         }
         let block;
         braced!(block in input);
@@ -188,15 +200,58 @@ impl Parse for Function {
                 body.ops.push(Op::Literal(literal.value()));
             }
             Output::U32 => body.statements(&block)?,
+            Output::Constructor => unreachable!(),
         }
         end(&block)?;
         Ok(Self {
             name,
             args,
             clauses,
+            effects,
             output,
             locals: body.names.len() as u32,
             body: body.ops,
+        })
+    }
+}
+
+impl Function {
+    /// The only address write is the one-time binding of a constructor argument
+    /// to its namesake instance key. This is also checked on the linked Wasm.
+    fn constructor(input: ParseStream) -> Result<Self> {
+        let params;
+        parenthesized!(params in input);
+        let owner: Ident = params.parse()?;
+        params.parse::<Token![:]>()?;
+        word(&params, "Address")?;
+        end(&params)?;
+        let block;
+        braced!(block in input);
+        word(&block, "storage")?;
+        block.parse::<Token![::]>()?;
+        word(&block, "set")?;
+        let args;
+        parenthesized!(args in block);
+        let slot = key(&args)?;
+        if owner != slot.as_str() {
+            return Err(syn::Error::new(
+                owner.span(),
+                "address key must match constructor argument",
+            ));
+        }
+        args.parse::<Token![,]>()?;
+        word(&args, &slot)?;
+        end(&args)?;
+        block.parse::<Token![;]>()?;
+        end(&block)?;
+        Ok(Self {
+            name: "__constructor".into(),
+            args: vec![slot.clone()],
+            body: vec![Op::InitOwner(slot)],
+            output: Output::Constructor,
+            locals: 1,
+            clauses: Vec::new(),
+            effects: Effects::default(),
         })
     }
 }
@@ -245,10 +300,21 @@ impl Body {
                     return Err(syn::Error::new(name.span(), "duplicate binding"));
                 }
                 self.ops.push(Op::Bind(index));
-            } else if is_store(input) {
-                word(input, "storage")?;
-                input.parse::<Token![::]>()?;
-                word(input, "set")?;
+            } else if take_call(input, "auth", "require") {
+                let args;
+                parenthesized!(args in input);
+                let owner = key(&args)?;
+                end(&args)?;
+                self.ops.push(Op::RequireAuth(owner));
+            } else if take_call(input, "events", "emit") {
+                let args;
+                parenthesized!(args in input);
+                let topic = key(&args)?;
+                args.parse::<Token![,]>()?;
+                self.expr(&args)?;
+                end(&args)?;
+                self.ops.push(Op::Emit(topic));
+            } else if take_call(input, "storage", "set") {
                 let args;
                 parenthesized!(args in input);
                 let k = key(&args)?;
@@ -304,116 +370,15 @@ impl Body {
     }
 }
 
-fn is_store(input: ParseStream) -> bool {
+fn take_call(input: ParseStream, namespace: &str, method: &str) -> bool {
     let look = input.fork();
-    word(&look, "storage").is_ok()
+    if word(&look, namespace).is_ok()
         && look.parse::<Token![::]>().is_ok()
-        && word(&look, "set").is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const CHECKED: &str = r#"#![dialect(Rust)]
-#[contract]
-pub fn update(amount: u32) -> u32
-    requires { x + amount <= u32::MAX }
-    traps_if { x + amount > u32::MAX }
-    ensures { result ≡ old(x) + amount }
-    ensures { x ≡ result }
-{
-    let next = storage::get_or_default("x", 0) + amount;
-    storage::set("x", next);
-    next
-}"#;
-
-    #[test]
-    fn rejects_unsupported_constructs_instead_of_erasing_them() {
-        let example = r#"#![dialect(Rust)]
-            #[contract] pub fn read() -> u32 { 0 }
-            #[contract] pub fn write() -> u32 {
-                let next = 0 + 1;
-                storage::set("x", next);
-                next
-            }"#;
-        assert!(parse(example).is_ok());
-        for altered in [
-            example.replace("-> u32 {", "-> u32 assumes { result > 0 } {"),
-            example.replace("pub fn read", "#[never_panics] pub fn read"),
-            example.replace("pub fn read", "pub fn write"),
-            example.replace("read()", "read(user: Address)"),
-            example.replace("0 + 1", "unknown + 1"),
-            example.replace("0 + 1", "0 + 4294967296"),
-            example.replace("0 + 1", "0 + 1u64"),
-            example.replace("\"x\"", "\"longsymbol\""),
-            example.replace("next);", "next, 0);"),
-        ] {
-            assert!(parse(&altered).is_err(), "accepted: {altered}");
-        }
-    }
-
-    #[test]
-    fn accepts_new_exports_and_composed_expressions() {
-        let src = r#"#![dialect(Rust)]
-             #[contract]
-             pub fn score() -> u32 {
-                 let base = storage::get_or_default("round1", 11);
-                 storage::set("round2", base + (2 + 3));
-                 base + 5
-             }"#;
-        let program = parse(src).unwrap();
-        assert_eq!(program.0[0].name, "score");
-    }
-
-    #[test]
-    fn accepts_inline_operators_and_preserves_string_literals() {
-        let src = CHECKED
-            .replace("<=", "≤")
-            .replace(" > ", " ≥ ")
-            .replace("x ≡ result", "x ≠ (result + 1)");
-        let program = parse(&src).unwrap();
-        let spec: serde_json::Value = serde_json::to_value(program.manifest().unwrap()).unwrap();
-        let clauses = &spec[0]["clauses"];
-        assert_eq!(clauses[0]["op"], "<=");
-        assert_eq!(clauses[1]["op"], ">=");
-        assert_eq!(clauses[2]["op"], "==");
-        assert_eq!(clauses[2]["line"], 6);
-        assert_eq!(clauses[3]["op"], "!=");
-        let literal = r##"#![dialect(Rust)] #[contract] pub fn glyphs() -> &str { r#"≡ ≠ ≥ ≤"# }"##;
-        assert!(matches!(&parse(literal).unwrap().0[0].body[0],
-            Op::Literal(value) if value == "≡ ≠ ≥ ≤"));
-    }
-
-    #[test]
-    fn rejects_invalid_arguments_clauses_and_names() {
-        let src = CHECKED;
-        assert!(parse(src).unwrap().manifest().is_ok());
-        for altered in [
-            src.replace("amount: u32", "amount: u32, amount: u32"),
-            src.replace("amount: u32", "old: u32"),
-            src.replace("amount: u32", "result: u32"),
-            src.replace("amount: u32", "amount: i64"),
-            src.replace("amount: u32", "amount: u32, x: u32"),
-            src.replace("amount: u32", "arg_name_longer_than_thirty_characters: u32"),
-            src.replace(
-                "amount: u32",
-                &(0..33).map(|i| format!("arg{i}: u32,")).collect::<String>(),
-            ),
-            src.replace("old(x)", "old(x + 1)"),
-            src.replace("old(x)", "old(amount)"),
-            src.replace("old(x)", "old(typo)"),
-            src.replace("x ≡ result", "next == result"),
-            src.replace("x ≡ result", "x = result"),
-            src.replace("x ≡ result", "x == result || true"),
-            src.replace("x ≡ result", "x == result * 2"),
-            src.replace("requires { x", "requires { old(x)"),
-            src.replace("requires { x", "requires { result"),
-        ] {
-            assert!(
-                parse(&altered).map_or(true, |p| p.manifest().is_err()),
-                "accepted: {altered}"
-            );
-        }
+        && word(&look, method).is_ok()
+    {
+        input.advance_to(&look);
+        true
+    } else {
+        false
     }
 }

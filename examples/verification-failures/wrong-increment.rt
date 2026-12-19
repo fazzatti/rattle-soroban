@@ -1,0 +1,15 @@
+#![dialect(Rust)]
+
+#[contract]
+pub fn increment() -> u32
+    modifies { count }
+    requires { count < u32::MAX }
+    traps_if { count == u32::MAX }
+    ensures { result == old(count) + 1 }
+    ensures { count == result }
+{
+    let count = storage::get_or_default("count", 0);
+    let next = count + 2;
+    storage::set("count", next);
+    next
+}

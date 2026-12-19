@@ -4,11 +4,11 @@ mod inline;
 mod machine;
 mod wasm;
 
-pub use inline::verify;
+pub use inline::{verify, verify_with_report};
 pub use machine::{canonical, pack, Outcome, Slot, Storage};
 pub use wasm::{decode, Module};
 
-use crate::spec::{Clause, Kind};
+use crate::spec::{Clause, Effects, Kind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -56,8 +56,10 @@ pub fn satisfiable(solver: &Solver, label: &str) -> Result<bool> {
         SatResult::Sat => Ok(true),
         SatResult::Unsat => Ok(false),
         SatResult::Unknown => Err(format!(
-            "{label}: solver returned unknown ({})",
-            solver.get_reason_unknown().unwrap_or_default()
+            "  ? {label:<20}  Verification inconclusive\n\n    Z3 could not decide ({}).",
+            solver
+                .get_reason_unknown()
+                .unwrap_or_else(|| "no reason provided".into())
         )
         .into()),
     }
@@ -77,6 +79,8 @@ pub struct Contract {
     pub(crate) args: Vec<String>,
     pub(crate) keys: Vec<String>,
     pub(crate) clauses: Vec<Clause>,
+    #[serde(default, skip_serializing_if = "Effects::is_empty")]
+    pub(crate) effects: Effects,
 }
 
 fn identifier(name: &str, limit: usize) -> bool {
@@ -87,9 +91,48 @@ fn identifier(name: &str, limit: usize) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+pub(crate) fn validate_contracts(contracts: &[Contract]) -> std::result::Result<(), String> {
+    for contract in contracts {
+        contract.validate()?;
+    }
+    let owner = contracts
+        .iter()
+        .find(|c| c.name == "__constructor")
+        .map(|c| &c.args[0]);
+    for c in contracts {
+        if owner.is_some_and(|key| c.keys.contains(key)) {
+            return Err(format!(
+                "{}: the constructor address is reserved for authorization",
+                c.name
+            ));
+        }
+        if let Some(auth) = &c.effects.requires_auth {
+            if Some(&auth.value) != owner || c.args.contains(&auth.value) {
+                return Err(format!(
+                    "{}: line {}: requires_auth must name the stored constructor address",
+                    c.name, auth.line
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Contract {
     /// Apply the same rules to compiler declarations and to saved manifests.
     pub(crate) fn validate(&self) -> std::result::Result<(), String> {
+        if self.name == "__constructor" {
+            if self.args.len() != 1
+                || !identifier(&self.args[0], 9)
+                || matches!(self.args[0].as_str(), "old" | "result")
+                || !self.keys.is_empty()
+                || !self.clauses.is_empty()
+                || !self.effects.is_empty()
+            {
+                return Err("invalid address constructor".into());
+            }
+            return Ok(());
+        }
         if !identifier(&self.name, 32) || self.name.starts_with("__") || self.name == "memory" {
             return Err("invalid export name".to_string());
         }
@@ -108,6 +151,35 @@ impl Contract {
                 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             {
                 return Err(format!("{}: invalid storage key", self.name));
+            }
+        }
+        for (kind, clause) in [
+            ("reads", &self.effects.reads),
+            ("modifies", &self.effects.modifies),
+        ] {
+            let Some(clause) = clause else { continue };
+            let mut names = BTreeSet::new();
+            for key in &clause.value {
+                let owner_read = kind == "reads"
+                    && self
+                        .effects
+                        .requires_auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.value == *key);
+                if !(self.keys.contains(key) || owner_read) || !names.insert(key) {
+                    return Err(format!(
+                        "{}: line {}: unknown or duplicate {kind} key '{key}'",
+                        self.name, clause.line
+                    ));
+                }
+            }
+        }
+        if let Some(event) = &self.effects.emits {
+            if !identifier(&event.value.topic, 9) {
+                return Err(format!(
+                    "{}: line {}: emits needs a short event symbol (1-9 characters)",
+                    self.name, event.line
+                ));
             }
         }
         if !self.clauses.iter().any(|c| c.kind == Kind::Ensures) {
