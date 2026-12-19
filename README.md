@@ -6,22 +6,26 @@ the exact bytes it writes. Verification uses symbolic execution and Z3.
 
 ## Build the compiler
 
-Use Rust with the `wasm32v1-none` target and Stellar CLI with optimization
-support. The tested versions are Rust 1.96.0 and Stellar CLI 26.1.0.
+Use Rust with the `wasm32v1-none` target, Stellar CLI with optimization
+support, `pkg-config` and a native [Z3](https://github.com/Z3Prover/z3)
+installation with its development library. The tested versions are Rust
+1.96.0, Stellar CLI 26.1.0 and Z3 5.1.0 on Apple Silicon.
+
+The compiler links to the shared Z3 library for all builds. Keep the
+library available when running the binary. On macOS install the native
+dependencies with Homebrew.
 
 ```sh
+brew install z3 pkgconf
+```
+
+From the repository root, check that the library is discoverable and build.
+
+```sh
+pkg-config --modversion z3
 rustup target add wasm32v1-none
 cargo build --locked
 target/debug/rattle-soroban --help
-```
-
-For verified contracts, also install `wasm-tools` on PATH and set up the
-embedded checker's Python environment. The tested versions are wasm-tools
-1.257.1, Python 3.13 and Z3 4.15.4.
-
-```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r src/verifier/requirements.txt
 ```
 
 ## Examples
@@ -42,6 +46,7 @@ Keep future examples in their own `examples/<name>/` directories.
 
 ```text
 rattle-soroban build <file.rt> [--verify] [--smt-dir <dir>] [-o <file.wasm>]
+rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>]
 ```
 
 - The compiler writes `out/<stem>.wasm` relative to the working directory
@@ -54,8 +59,10 @@ rattle-soroban build <file.rt> [--verify] [--smt-dir <dir>] [-o <file.wasm>]
 - A failed proof exits unsuccessfully and leaves any previous Wasm untouched.
   Check the exit status before using a build. A file from a prior run may
   still exist.
-- The compiler runs the checker with `RATTLE_PYTHON` if set, otherwise
-  the build checkout's `.venv/bin/python` if available, then `python3`.
+- `verify` checks an existing module against a saved manifest in process.
+  It works without a source checkout, network connection or external
+  solver command. Review the manifest since it determines which properties
+  are checked. A successful proof does not establish the file's provenance.
 
 The compiler accepts `#![dialect(Rust)]` and `#[contract]` functions with
 up to 32 named `u32` parameters. A function returns a `u32` expression
@@ -100,9 +107,10 @@ The [Wasm emitter](src/object.rs) produces a relocatable object with host import
 and the Soroban interface. The [linker template](src/link/) lets
 `stellar contract build --optimize` link it in a temporary directory.
 
-The [checker](src/verifier/inline.py) consumes declarations and the final
-Wasm bytes. The [decoder](src/verifier/wasm.py) checks the interface and
-validates the module with wasm-tools. The [symbolic executor](src/verifier/machine.py)
+The [native checker](src/verifier/inline.rs) consumes declarations and the
+final Wasm bytes. The [decoder](src/verifier/wasm.rs) validates the module
+with `wasmparser` and checks its Soroban interface.
+The [symbolic executor](src/verifier/machine.rs) uses Rust bindings to Z3 and
 models a loop-free instruction subset and three instance-storage host calls.
 Unsupported operations, more than 4096 symbolic paths, solver timeouts and
 unknown results fail verification.
@@ -116,11 +124,11 @@ model. This prototype is independent of upstream Rattle and AnTT.
 
 ## Compiler tests
 
-Use the verification setup above and Node.js (tested with 22.11.0).
+Use the build dependencies above and Node.js (tested with 22.11.0).
+The workspace tests include the counter's separate deployment checks.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-.venv/bin/python -m unittest discover -s tests -v
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
 ```

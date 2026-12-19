@@ -1,18 +1,19 @@
-mod compiler;
-mod object;
-mod spec;
+use rattle_soroban::{
+    compile,
+    verifier::{verify, Contract},
+};
 
 use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode},
 };
 
 type BuildResult<T> = Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str =
-    "usage: rattle-soroban build <file.rt> [--verify] [--smt-dir <dir>] [-o <file.wasm>]";
-const PASS: &str = "PASS: all exported functions verified";
+    "usage: rattle-soroban build <file.rt> [--verify] [--smt-dir <dir>] [-o <file.wasm>]
+       rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -33,16 +34,31 @@ fn run() -> BuildResult<()> {
         println!("{USAGE}");
         return Ok(());
     }
+    if cmd == "verify" {
+        let spec = args.next().ok_or(USAGE)?;
+        let wasm = args.next().ok_or(USAGE)?;
+        let output = match args.next().as_deref() {
+            None => None,
+            Some("--smt-dir") => Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            _ => return Err(USAGE.into()),
+        };
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let declarations: Vec<Contract> = serde_json::from_slice(&fs::read(&spec)?)?;
+        return verify(&fs::read(&wasm)?, &declarations, output.as_deref())
+            .map_err(|err| format!("REJECT: {err}").into());
+    }
     let source = PathBuf::from(args.next().ok_or(USAGE)?);
     if cmd != "build" || source.extension().is_none_or(|ext| ext != "rt") {
         return Err(USAGE.into());
     }
-    let mut verify = false;
+    let mut require_proof = false;
     let mut output = None;
     let mut smt = None;
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--verify" if !verify => verify = true,
+            "--verify" if !require_proof => require_proof = true,
             "-o" if output.is_none() => output = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--smt-dir" if smt.is_none() => smt = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             _ => return Err(USAGE.into()),
@@ -59,33 +75,17 @@ fn run() -> BuildResult<()> {
         return Err(USAGE.into());
     }
     let source_text = fs::read_to_string(&source)?;
-    let program = compiler::parse(&source_text).map_err(|err| {
-        let pos = err.span().start();
-        format!(
-            "{}:{}:{}: {err}",
-            source.display(),
-            pos.line,
-            pos.column + 1
-        )
-    })?;
-    // Specifications are never erased by accidentally omitting a flag.
-    let annotated = program.0.iter().any(|f| !f.clauses.is_empty());
-    let manifest = (verify || annotated || smt.is_some())
-        .then(|| program.manifest())
-        .transpose()
-        .map_err(|err| format!("{}: {err}", source.display()))?;
-    let object = object::emit(&program);
+    let compilation = compile(&source_text, require_proof || smt.is_some())
+        .map_err(|err| format!("{}:{err}", source.display()))?;
     let temp = env::temp_dir().join(format!("rattle-soroban-{}", std::process::id()));
     fs::create_dir(&temp)?;
-    let checked = link(&temp, &object).and_then(|wasm| {
-        if let Some(spec) = manifest {
-            check(&temp, &wasm, &spec, smt.as_deref())
-                .map_err(|e| format!("{}: {e}\nNo Wasm written.", source.display()))?;
-        }
-        Ok(wasm)
-    });
+    let linked = link(&temp, &compilation.object);
     fs::remove_dir_all(temp)?;
-    let wasm = checked?;
+    let wasm = linked?;
+    if let Some(checks) = compilation.checks {
+        verify(&wasm, &checks, smt.as_deref())
+            .map_err(|e| format!("{}: REJECT: {e}\nNo Wasm written.", source.display()))?;
+    }
     publish(&output, &wasm)?;
     println!("{} ({} bytes)", output.display(), wasm.len());
     Ok(())
@@ -124,59 +124,6 @@ fn link(dir: &Path, object: &[u8]) -> BuildResult<Vec<u8>> {
         .into());
     }
     Ok(fs::read(dir.join("dist/rattle_contract.wasm"))?)
-}
-
-/// Send the exact buffer that will be published to an isolated Python process.
-/// Package the checker with the binary so it also works outside this checkout.
-fn check(dir: &Path, wasm: &[u8], spec: &[u8], smt: Option<&Path>) -> BuildResult<()> {
-    for (name, contents) in [
-        ("inline.py", include_str!("verifier/inline.py")),
-        ("machine.py", include_str!("verifier/machine.py")),
-        ("wasm.py", include_str!("verifier/wasm.py")),
-    ] {
-        fs::write(dir.join(name), contents)?;
-    }
-    let manifest = dir.join("spec.json");
-    fs::write(&manifest, spec)?;
-    let python = env::var_os("RATTLE_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let venv = Path::new(env!("CARGO_MANIFEST_DIR")).join(".venv/bin/python");
-            if venv.is_file() {
-                venv
-            } else {
-                PathBuf::from("python3")
-            }
-        });
-    let mut cmd = Command::new(&python);
-    cmd.args(["-I", "-B"])
-        .arg(dir.join("inline.py"))
-        .arg(manifest)
-        .arg("-");
-    if let Some(path) = smt {
-        cmd.arg("--smt-dir").arg(path);
-    }
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("could not run {}: {e}", python.display()))?;
-    let sent = child.stdin.take().unwrap().write_all(wasm);
-    let result = child.wait_with_output()?;
-    let stdout = String::from_utf8(result.stdout)?;
-    if !result.status.success() || stdout.lines().last() != Some(PASS) {
-        return Err(format!(
-            "verification failed ({}):\n{}{}",
-            result.status,
-            stdout,
-            String::from_utf8_lossy(&result.stderr).trim_end()
-        )
-        .into());
-    }
-    sent?;
-    print!("{stdout}");
-    Ok(())
 }
 
 /// Avoid replacing a previous successful build with a partial file.

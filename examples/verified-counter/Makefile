@@ -1,17 +1,17 @@
 RATTLE ?= cargo run --quiet --locked --manifest-path ../../Cargo.toml --
-PYTHON ?= $(or $(RATTLE_PYTHON),$(wildcard ../../.venv/bin/python),python3)
+REPLAY = cargo run --quiet --locked --manifest-path Cargo.toml --
 
 .PHONY: build test replay live
 
 build:
-	RATTLE_PYTHON="$(PYTHON)" $(RATTLE) build counter.rt --verify --smt-dir out/proof -o out/counter.wasm
+	$(RATTLE) build counter.rt --verify --smt-dir out/proof -o out/counter.wasm
 
 test: build
 	node test.mjs out/counter.wasm
-	"$(PYTHON)" -B -m unittest discover -s testnet -bv
+	cargo test --locked --manifest-path Cargo.toml
 
 replay: build
-	"$(PYTHON)" -B testnet/replay.py out/counter.wasm
+	$(REPLAY) out/counter.wasm
 
 live: build
-	"$(PYTHON)" -B testnet/replay.py out/counter.wasm --live
+	$(REPLAY) out/counter.wasm --live

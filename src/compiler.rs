@@ -1,6 +1,7 @@
 //! Parse the supported Rattle Rust dialect. Every accepted construct has a
 //! lowering. In particular, never silently erase an unrecognized specification.
-use crate::spec::{normalize, Clause, Kind};
+use crate::spec::{normalize, Clause};
+use crate::verifier::Contract;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Ident, LitInt, LitStr, Result, Token};
@@ -40,7 +41,7 @@ pub fn parse(src: &str) -> Result<Program> {
 impl Program {
     /// Require a specification for every export when checking the module.
     /// Only interface, storage names and specifications cross this boundary.
-    pub fn manifest(&self) -> std::result::Result<Vec<u8>, String> {
+    pub fn manifest(&self) -> std::result::Result<Vec<Contract>, String> {
         let mut entries = vec![];
         for f in &self.0 {
             if !matches!(f.output, Output::U32) {
@@ -48,9 +49,6 @@ impl Program {
                     "{}: verification supports u32 returns only",
                     f.name
                 ));
-            }
-            if !f.clauses.iter().any(|c| c.kind == Kind::Ensures) {
-                return Err(format!("{}: missing ensures clause", f.name));
             }
             let keys: Vec<_> = f
                 .body
@@ -62,21 +60,16 @@ impl Program {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            for key in &keys {
-                if f.args.contains(key) || matches!(key.as_str(), "old" | "result") {
-                    return Err(format!("{}: ambiguous storage name '{key}'", f.name));
-                }
-            }
-            for clause in &f.clauses {
-                clause
-                    .check_names(&f.args, &keys)
-                    .map_err(|e| format!("{}: {e}", f.name))?;
-            }
-            entries.push(serde_json::json!({
-                "name": f.name, "args": f.args, "keys": keys, "clauses": f.clauses,
-            }));
+            let entry = Contract {
+                name: f.name.clone(),
+                args: f.args.clone(),
+                keys,
+                clauses: f.clauses.clone(),
+            };
+            entry.validate()?;
+            entries.push(entry);
         }
-        serde_json::to_vec(&entries).map_err(|err| err.to_string())
+        Ok(entries)
     }
 }
 
@@ -380,7 +373,7 @@ pub fn update(amount: u32) -> u32
             .replace(" > ", " ≥ ")
             .replace("x ≡ result", "x ≠ (result + 1)");
         let program = parse(&src).unwrap();
-        let spec: serde_json::Value = serde_json::from_slice(&program.manifest().unwrap()).unwrap();
+        let spec: serde_json::Value = serde_json::to_value(program.manifest().unwrap()).unwrap();
         let clauses = &spec[0]["clauses"];
         assert_eq!(clauses[0]["op"], "<=");
         assert_eq!(clauses[1]["op"], ">=");

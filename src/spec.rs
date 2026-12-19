@@ -2,7 +2,7 @@
 //! to the bytecode checker, never to the code generator.
 use crate::compiler::{end, number, word};
 use rustc_lexer::{tokenize, TokenKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Ident, LitInt, Result, Token};
 
@@ -25,7 +25,7 @@ pub fn normalize(src: &str) -> String {
     normalized
 }
 
-#[derive(Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Requires,
@@ -33,7 +33,7 @@ pub enum Kind {
     TrapsIf,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Term {
     Literal(u32),
@@ -41,13 +41,14 @@ pub enum Term {
     Old(String),
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Clause {
     pub kind: Kind,
-    line: usize,
-    left: Vec<Term>,
-    op: &'static str,
-    right: Vec<Term>,
+    pub line: usize,
+    pub left: Vec<Term>,
+    pub op: String,
+    pub right: Vec<Term>,
 }
 
 fn sum(input: ParseStream, terms: &mut Vec<Term>) -> Result<()> {
@@ -128,7 +129,7 @@ impl Parse for Clause {
             kind,
             line: keyword.span().start().line,
             left,
-            op,
+            op: op.to_owned(),
             right,
         })
     }
@@ -136,6 +137,16 @@ impl Parse for Clause {
 
 impl Clause {
     pub fn check_names(&self, args: &[String], keys: &[String]) -> std::result::Result<(), String> {
+        // With <= 2^32 u32 summands the mathematical sum fits in u64.
+        if [&self.left, &self.right]
+            .iter()
+            .any(|terms| terms.is_empty() || terms.len() as u64 > (1u64 << 32))
+        {
+            return Err("bad specification sum".into());
+        }
+        if !matches!(self.op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=") {
+            return Err("unsupported comparison".into());
+        }
         for term in self.left.iter().chain(&self.right) {
             let invalid = match term {
                 Term::Literal(_) => continue,

@@ -7,7 +7,7 @@ and returns the new value. Anyone can increment the counter.
 ## Build and test
 
 Follow the [compiler setup](../../README.md#build-the-compiler), including
-the verification dependencies. Use Make and Node.js for the local checks.
+the native Z3 library. Use Make and Node.js for the local checks.
 From `examples/verified-counter/` run
 
 ```sh
@@ -21,12 +21,11 @@ The compiler checks the inline clauses on the optimized Wasm before writing
 `out/counter.wasm`. Both functions should report `UNSAT`, meaning Z3 found
 no input that violates the specified behavior under the
 [verification model](../../README.md#inline-specifications). To use an
-installed compiler, run `make build RATTLE=rattle-soroban`. Set `PYTHON`
-to the path of a Python interpreter with Z3 if you use a different environment.
+installed compiler, run `make build RATTLE=rattle-soroban`.
 
 `make test` runs the [Wasm execution test](test.mjs) in Node.js using mock
 storage, then checks the [saved deployment and six deliberately altered
-modules](testnet/test_proof.py). These commands work without network access
+modules](testnet/tests.rs). These commands work without network access
 once the toolchain and dependencies are installed.
 
 ## What the counter proves
@@ -44,7 +43,7 @@ compose across successful calls because the written result is a valid u32.
 
 `requires` defines when `increment` must succeed. `traps_if` covers the
 maximum value. The `ensures` clauses relate the return value and final
-storage to `old(count)`. The [handwritten specification](testnet/properties.py)
+storage to `old(count)`. The [handwritten specification](testnet/properties.rs)
 also checks the exact write count and malformed initial values. Both checks
 use the compiler's symbolic Wasm executor.
 
@@ -53,6 +52,16 @@ body of a copy. Leave the inline properties unchanged. Building that copy
 should reject the increment and print a counterexample.
 
 ## Replay the deployment
+
+After `make build`, recheck the saved Testnet module against the exported
+inline properties without rebuilding it.
+
+```sh
+../../target/debug/rattle-soroban verify out/proof/spec.json testnet/counter.wasm
+```
+
+To also check the deployment hash and the handwritten transition rules,
+run the [Rust replay tool](testnet/replay.rs) through Make.
 
 ```sh
 make replay
@@ -85,4 +94,4 @@ is `20dbace039a214bde21c783b8b1b849b90aff8c721806d0877fa3a8f5a8dd255`.
 
 The source hash in the receipt refers to the [original source at deployment](https://github.com/fazzatti/rattle-soroban/blob/125e6f12fcc2efa363206687c3970745ccb0a993/examples/counter.rt).
 The current source includes inline properties and reproduces the exact
-deployed Wasm with the pinned toolchain.
+deployed Wasm with the [tested toolchain](../../README.md#build-the-compiler).

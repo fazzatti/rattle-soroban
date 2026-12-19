@@ -5,10 +5,9 @@ without reading or writing contract storage.
 
 ## Run locally
 
-Use Rust with the `wasm32v1-none` target, Stellar CLI with optimization
-support and Make. The execution test also uses Node.js. See the
-[compiler setup](../../README.md#build-the-compiler) for tested versions.
-This example builds without Python or Z3.
+Follow the [compiler setup](../../README.md#build-the-compiler), including
+the native Z3 library. This string example skips proof generation.
+The commands below also require Make and Node.js.
 
 From `examples/hello-world/` run
 
