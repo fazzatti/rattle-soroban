@@ -1,11 +1,53 @@
 //! Terminal output for compilation, verification and counterexamples.
 use crate::spec::Effects;
 use crate::verifier::{Outcome, Slot};
-use std::{fmt::Write, path::Path};
+use std::{
+    env,
+    fmt::{Display, Write},
+    io::{self, IsTerminal},
+    path::Path,
+};
 use z3::{
     ast::{Bool, BV},
     Model,
 };
+
+// Decide separately for stdout and stderr: either one can be redirected.
+fn color_enabled(terminal: bool) -> bool {
+    if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
+    }
+    env::var_os("CLICOLOR_FORCE").is_some_and(|value| !value.is_empty() && value != "0")
+        || (terminal && env::var_os("TERM").is_none_or(|term| term != "dumb"))
+}
+
+pub fn success(message: impl Display) {
+    if color_enabled(io::stdout().is_terminal()) {
+        println!("\x1b[1;32m{message}\x1b[0m");
+    } else {
+        println!("{message}");
+    }
+}
+
+pub fn skipped() {
+    let message = "  ! Verification skipped (--unverified).";
+    if color_enabled(io::stdout().is_terminal()) {
+        println!("\x1b[1;33m{message}\x1b[0m");
+    } else {
+        println!("{message}");
+    }
+}
+
+pub fn failure(error: impl Display, summary: &str) {
+    if color_enabled(io::stderr().is_terminal()) {
+        // Keep the source excerpt and counterexample in the default color.
+        let text = error.to_string();
+        let (headline, details) = text.split_at(text.find('\n').unwrap_or(text.len()));
+        eprintln!("\x1b[1;31m{headline}\x1b[0m{details}\n\n\x1b[1;31m{summary}\x1b[0m");
+    } else {
+        eprintln!("{error}\n\n{summary}");
+    }
+}
 
 pub(crate) fn parse_error(source: &str, err: syn::Error) -> String {
     let pos = err.span().start();
@@ -42,7 +84,7 @@ impl Report {
         } else {
             ""
         };
-        println!("  ✓ {name:<20}  Verified{scope}");
+        success(format_args!("  ✓ {name:<20}  Verified{scope}"));
         if self.verbose {
             let paths_label = if paths == 1 { "path" } else { "paths" };
             let clauses = match ensures {
@@ -91,7 +133,8 @@ pub(crate) fn effects(effects: &Effects) {
 }
 
 pub fn complete(output: Option<&Path>) {
-    println!("\nAll functions verified.");
+    println!();
+    success("All functions verified.");
     if let Some(dir) = output {
         println!("  Proofs   {}", dir.display());
     }

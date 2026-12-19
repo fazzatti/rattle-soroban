@@ -1,6 +1,6 @@
 use rattle_soroban::{
     compile, compile_unverified,
-    report::Report,
+    report::{self, Report},
     verifier::{digest, verify_with_report, Contract},
 };
 
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}\n\n{failure}");
+            report::failure(error, failure);
             ExitCode::FAILURE
         }
     }
@@ -123,10 +123,8 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
     if verify {
         println!("Verifying {}\n", source.display());
     } else {
-        println!(
-            "Building {}\n\n  ! Verification skipped (--unverified).",
-            source.display()
-        );
+        println!("Building {}\n", source.display());
+        report::skipped();
     }
     let temp = env::temp_dir().join(format!("rattle-soroban-{}", std::process::id()));
     fs::create_dir(&temp)?;
@@ -139,7 +137,11 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
         println!("  SHA-256  {}\n", digest(&wasm));
     }
     publish(&output, &wasm).map_err(|err| format!("Cannot write {}. {err}", output.display()))?;
-    println!("  ✓ Built {} ({} bytes)", output.display(), wasm.len());
+    report::success(format_args!(
+        "  ✓ Built {} ({} bytes)",
+        output.display(),
+        wasm.len()
+    ));
     Ok(())
 }
 

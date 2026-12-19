@@ -78,3 +78,101 @@ fn parse_error_shows_the_source_line_and_column() {
     assert!(error.contains("        missing\n        ^"), "{error}");
     assert!(!case.out().exists());
 }
+
+#[test]
+fn successful_checks_and_builds_are_green() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("id.rt"),
+        "#![dialect(Rust)] #[contract] pub fn id(x: u32) -> u32 ensures { result == x } { x }",
+    )
+    .unwrap();
+    let output = case.run(
+        Command::new(CLI)
+            .env_remove("NO_COLOR")
+            .env("CLICOLOR_FORCE", "1")
+            .args(["build", "id.rt"]),
+        None,
+    );
+    assert!(output.contains("\x1b[1;32m  ✓ id                    Verified\x1b[0m"));
+    assert!(output.contains("\x1b[1;32mAll functions verified.\x1b[0m"));
+    assert!(output.contains("\x1b[1;32m  ✓ Built out/id.wasm"));
+    assert!(output.ends_with("bytes)\x1b[0m\n"));
+}
+
+#[test]
+fn a_failed_proof_colors_the_error_and_leaves_the_witness_plain() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("wrong-increment.rt"),
+        include_str!("../../examples/verification-failures/wrong-increment.rt"),
+    )
+    .unwrap();
+    let error = case.run(
+        Command::new(CLI)
+            .env_remove("NO_COLOR")
+            .env("CLICOLOR_FORCE", "1")
+            .args(["build", "wrong-increment.rt"]),
+        Some("Verification failed"),
+    );
+    assert!(error.starts_with("\x1b[1;31m  ✗ increment             Verification failed\x1b[0m\n"));
+    assert!(error.contains("Expected result  1\n      Actual result    2"));
+    assert!(error.ends_with("\x1b[1;31mBuild failed. No new Wasm written.\x1b[0m\n"));
+    assert_eq!(error.matches("\x1b[").count(), 4);
+}
+
+#[test]
+fn skipping_verification_shows_a_yellow_warning() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("hello.rt"),
+        include_str!("../../examples/hello-world/hello.rt"),
+    )
+    .unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&case.0)
+        .env_remove("NO_COLOR")
+        .env("CLICOLOR_FORCE", "1")
+        .args(["build", "hello.rt", "--unverified"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("\x1b[1;33m  ! Verification skipped (--unverified).\x1b[0m"));
+    assert!(!stdout.contains("All functions verified."));
+}
+
+#[test]
+fn redirected_reports_default_to_plain_text() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("bad.rt"),
+        "#![dialect(Rust)] #[contract] pub fn id(x: u32) -> u32 ensures { result > x } { x }",
+    )
+    .unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&case.0)
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env("TERM", "xterm-256color")
+        .args(["build", "bad.rt"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("Verification failed"));
+    assert!(!result.stdout.contains(&0x1b));
+    assert!(!result.stderr.contains(&0x1b));
+}
+
+#[test]
+fn no_color_overrides_forced_color_on_errors() {
+    let case = Case::new();
+    let error = case.run(
+        Command::new(CLI)
+            .env("NO_COLOR", "1")
+            .env("CLICOLOR_FORCE", "1")
+            .args(["build", "missing.rt"]),
+        Some("Cannot read missing.rt"),
+    );
+    assert!(!error.contains('\x1b'));
+}

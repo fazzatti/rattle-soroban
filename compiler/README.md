@@ -73,6 +73,11 @@ also be identifiers. String functions support unverified builds only.
 
 ## Read verification output
 
+In a terminal, successful checks appear in green, failures in red and
+skipped verification in yellow. The symbols and labels also work in plain
+text. Set `NO_COLOR=1` to disable color. Redirected output is plain unless
+you request color with `CLICOLOR_FORCE=1`. `NO_COLOR` takes precedence.
+
 Each `Verified` line means Z3 found no execution that violates the function's
 specification under the [verification model](#implementation). If a function
 only has to succeed when its preconditions hold, that restriction appears
