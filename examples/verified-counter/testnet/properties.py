@@ -6,6 +6,10 @@ from pathlib import Path
 import sys
 
 import z3 as z
+
+# Reuse the compiler's bytecode decoder and symbolic executor. Only these
+# proof obligations belong to the deployed example.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src/verifier"))
 from machine import Slot, counterexample, pack, paths_for
 from wasm import decode, require
 

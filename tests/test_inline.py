@@ -11,9 +11,44 @@ import unittest
 import z3 as z
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ROOT / "examples"
-SOURCE = (EXAMPLES / "verified_counter.rt").read_text(encoding="utf-8")
-SCORE = (EXAMPLES / "score.rt").read_text(encoding="utf-8")
+# Parameterized inputs exercise the compiler independently of any example project.
+SOURCE = '''#![dialect(Rust)]
+
+#[contract]
+pub fn get() -> u32
+    ensures { result ≡ old(count) }
+{
+    storage::get_or_default("count", 0)
+}
+
+#[contract]
+pub fn add(amount: u32) -> u32
+    requires { count + amount <= u32::MAX }
+    traps_if { count + amount > u32::MAX }
+    ensures { result ≡ old(count) + amount }
+    ensures { count ≡ result }
+{
+    let count = storage::get_or_default("count", 0);
+    let next = count + amount;
+    storage::set("count", next);
+    next
+}
+'''
+SCORE = '''#![dialect(Rust)]
+
+#[contract]
+pub fn award(points: u32, bonus: u32) -> u32
+    requires { score + points + bonus <= u32::MAX }
+    traps_if { score + points + bonus > u32::MAX }
+    ensures { result == old(score) + points + bonus }
+    ensures { score == result }
+    ensures { result >= old(score) }
+{
+    let total = storage::get_or_default("score", 0) + (points + bonus);
+    storage::set("score", total);
+    total
+}
+'''
 CLI = ROOT / "target/debug/rattle-soroban"
 
 
@@ -45,7 +80,7 @@ class InlineProof(unittest.TestCase):
         return run.stdout
 
     def replay(self, error=None):
-        run = subprocess.run([sys.executable, ROOT / "proof/inline.py", self.proof / "spec.json",
+        run = subprocess.run([sys.executable, ROOT / "src/verifier/inline.py", self.proof / "spec.json",
                               self.out], capture_output=True, text=True)
         if error:
             self.assertNotEqual(run.returncode, 0)
@@ -75,10 +110,6 @@ class InlineProof(unittest.TestCase):
         self.assertIn("award: UNSAT", self.build(SCORE, "-o", score, "--verify"))
         subprocess.run(["node", ROOT / "tests/execute_inline.mjs", self.out, score], check=True)
 
-    def test_inline_proof_matches_deployment(self):
-        self.build((EXAMPLES / "counter_spec.rt").read_text(), "--verify")
-        self.assertEqual(self.out.read_bytes(), (ROOT / "testnet/counter.wasm").read_bytes())
-
     def test_automatic_verification_and_diagnostic(self):
         wrong = SOURCE.replace("let next = count + amount;", "let next = count + 1;")
         message = self.build(wrong, error="add: counterexample")
@@ -94,8 +125,8 @@ class InlineProof(unittest.TestCase):
 
     def test_no_partial_or_vacuous_proof(self):
         for source, error in [
-            ((EXAMPLES / "counter.rt").read_text(), "missing ensures"),
-            ((EXAMPLES / "hello.rt").read_text(), "u32 returns only"),
+            ("#![dialect(Rust)] #[contract] pub fn f() -> u32 { 1 }", "missing ensures"),
+            ('#![dialect(Rust)] #[contract] pub fn f() -> &str { "a" }', "u32 returns only"),
             (SOURCE.replace("ensures { result ≡ old(count) }", ""), "get: missing ensures"),
             (SOURCE.replace("old(count)", "old(typo)"), "unknown or misplaced"),
             (SOURCE.replace("requires {", "requires { amount < 0 } requires {"),

@@ -2,6 +2,16 @@
 name = "rattle-soroban"
 version = "0.2.0"
 edition = "2021"
+description = "Compile Rattle contracts for Stellar Soroban and verify the optimized Wasm"
+repository = "https://github.com/fazzatti/rattle-soroban"
+include = [
+    "/src/**/*.rs",
+    "/src/link/*.in",
+    "/src/verifier/*.py",
+    "/src/verifier/requirements.txt",
+    "/Cargo.lock",
+    "/README.md",
+]
 publish = false
 
 [dependencies]

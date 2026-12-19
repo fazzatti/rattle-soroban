@@ -1,21 +1,15 @@
-// Execute the emitted bytes in a real Wasm engine, independently of the
-// symbolic interpreter. These mocks cover only the imports of the examples.
+// Run the counter in a real Wasm engine with mock instance storage.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const load = async (path, imports) =>
-  (await WebAssembly.instantiate(readFileSync(path), imports)).instance.exports;
-
-const [counterPath, helloPath] = process.argv.slice(2);
-const u32 = n => BigInt.asIntN(64, (BigInt(n) << 32n) | 4n);
-const payload = v => Number(BigInt.asUintN(64, v) >> 32n);
+const u32 = (n) => BigInt.asIntN(64, (BigInt(n) << 32n) | 4n);
 const slot = (key, kind) => {
   assert.equal(key, 175350020366n);
   assert.equal(kind, 2n);
 };
 let value;
 let writes = 0;
-const counter = await load(counterPath, {
+const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2]), {
   l: {
     0(key, kind) {
       slot(key, kind);
@@ -35,6 +29,7 @@ const counter = await load(counterPath, {
   },
 });
 
+const counter = instance.exports;
 assert.equal(counter.get(), u32(0));
 assert.equal(value, undefined);
 assert.equal(counter.increment(), u32(1));
@@ -51,19 +46,4 @@ assert.throws(counter.get, WebAssembly.RuntimeError);
 assert.throws(counter.increment, WebAssembly.RuntimeError);
 assert.equal(value, 1n);
 assert.equal(writes, 3);
-
-let message;
-const hello = await load(helloPath, {
-  b: {
-    i(start, length) {
-      assert.equal(start & 0xffffffffn, 4n);
-      assert.equal(length & 0xffffffffn, 4n);
-      const bytes = new Uint8Array(hello.memory.buffer, payload(start), payload(length));
-      message = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      return 73n;
-    },
-  },
-});
-assert.equal(hello.hello(), 73n);
-assert.equal(message, "Hello, World!");
-console.log("Wasm execution passed: Hello World, missing, consecutive increments, maximum, malformed.");
+console.log("Counter passed for empty storage, increments, overflow and invalid types.");

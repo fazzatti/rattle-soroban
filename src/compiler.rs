@@ -322,18 +322,38 @@ fn is_store(input: ParseStream) -> bool {
 mod tests {
     use super::*;
 
+    const CHECKED: &str = r#"#![dialect(Rust)]
+#[contract]
+pub fn update(amount: u32) -> u32
+    requires { x + amount <= u32::MAX }
+    traps_if { x + amount > u32::MAX }
+    ensures { result ≡ old(x) + amount }
+    ensures { x ≡ result }
+{
+    let next = storage::get_or_default("x", 0) + amount;
+    storage::set("x", next);
+    next
+}"#;
+
     #[test]
     fn rejects_unsupported_constructs_instead_of_erasing_them() {
-        let example = include_str!("../examples/counter.rt");
+        let example = r#"#![dialect(Rust)]
+            #[contract] pub fn read() -> u32 { 0 }
+            #[contract] pub fn write() -> u32 {
+                let next = 0 + 1;
+                storage::set("x", next);
+                next
+            }"#;
+        assert!(parse(example).is_ok());
         for altered in [
             example.replace("-> u32 {", "-> u32 assumes { result > 0 } {"),
-            example.replace("pub fn get", "#[never_panics] pub fn get"),
-            example.replace("pub fn get", "pub fn increment"),
-            example.replace("get()", "get(user: Address)"),
-            example.replace("count + 1", "unknown + 1"),
-            example.replace("count + 1", "count + 4294967296"),
-            example.replace("count + 1", "count + 1u64"),
-            example.replace("\"count\"", "\"longsymbol\""),
+            example.replace("pub fn read", "#[never_panics] pub fn read"),
+            example.replace("pub fn read", "pub fn write"),
+            example.replace("read()", "read(user: Address)"),
+            example.replace("0 + 1", "unknown + 1"),
+            example.replace("0 + 1", "0 + 4294967296"),
+            example.replace("0 + 1", "0 + 1u64"),
+            example.replace("\"x\"", "\"longsymbol\""),
             example.replace("next);", "next, 0);"),
         ] {
             assert!(parse(&altered).is_err(), "accepted: {altered}");
@@ -355,17 +375,18 @@ mod tests {
 
     #[test]
     fn accepts_inline_operators_and_preserves_string_literals() {
-        let src = include_str!("../examples/verified_counter.rt")
+        let src = CHECKED
             .replace("<=", "≤")
             .replace(" > ", " ≥ ")
-            .replace("count ≡ result", "count ≠ (result + 1)");
+            .replace("x ≡ result", "x ≠ (result + 1)");
         let program = parse(&src).unwrap();
         let spec: serde_json::Value = serde_json::from_slice(&program.manifest().unwrap()).unwrap();
-        assert_eq!(spec[0]["clauses"][0]["op"], "==");
-        assert_eq!(spec[1]["clauses"][0]["op"], "<=");
-        assert_eq!(spec[1]["clauses"][1]["op"], ">=");
-        assert_eq!(spec[1]["clauses"][2]["line"], 14);
-        assert_eq!(spec[1]["clauses"][3]["op"], "!=");
+        let clauses = &spec[0]["clauses"];
+        assert_eq!(clauses[0]["op"], "<=");
+        assert_eq!(clauses[1]["op"], ">=");
+        assert_eq!(clauses[2]["op"], "==");
+        assert_eq!(clauses[2]["line"], 6);
+        assert_eq!(clauses[3]["op"], "!=");
         let literal = r##"#![dialect(Rust)] #[contract] pub fn glyphs() -> &str { r#"≡ ≠ ≥ ≤"# }"##;
         assert!(matches!(&parse(literal).unwrap().0[0].body[0],
             Op::Literal(value) if value == "≡ ≠ ≥ ≤"));
@@ -373,27 +394,28 @@ mod tests {
 
     #[test]
     fn rejects_invalid_arguments_clauses_and_names() {
-        let src = include_str!("../examples/verified_counter.rt");
+        let src = CHECKED;
+        assert!(parse(src).unwrap().manifest().is_ok());
         for altered in [
             src.replace("amount: u32", "amount: u32, amount: u32"),
             src.replace("amount: u32", "old: u32"),
             src.replace("amount: u32", "result: u32"),
             src.replace("amount: u32", "amount: i64"),
-            src.replace("amount: u32", "amount: u32, count: u32"),
+            src.replace("amount: u32", "amount: u32, x: u32"),
             src.replace("amount: u32", "arg_name_longer_than_thirty_characters: u32"),
             src.replace(
                 "amount: u32",
                 &(0..33).map(|i| format!("arg{i}: u32,")).collect::<String>(),
             ),
-            src.replace("old(count)", "old(count + 1)"),
-            src.replace("old(count)", "old(amount)"),
-            src.replace("old(count)", "old(typo)"),
-            src.replace("count ≡ result", "next == result"),
-            src.replace("count ≡ result", "count = result"),
-            src.replace("count ≡ result", "count == result || true"),
-            src.replace("count ≡ result", "count == result * 2"),
-            src.replace("requires { count", "requires { old(count)"),
-            src.replace("requires { count", "requires { result"),
+            src.replace("old(x)", "old(x + 1)"),
+            src.replace("old(x)", "old(amount)"),
+            src.replace("old(x)", "old(typo)"),
+            src.replace("x ≡ result", "next == result"),
+            src.replace("x ≡ result", "x = result"),
+            src.replace("x ≡ result", "x == result || true"),
+            src.replace("x ≡ result", "x == result * 2"),
+            src.replace("requires { x", "requires { old(x)"),
+            src.replace("requires { x", "requires { result"),
         ] {
             assert!(
                 parse(&altered).map_or(true, |p| p.manifest().is_err()),

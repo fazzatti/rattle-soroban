@@ -1,6 +1,5 @@
 #![dialect(Rust)]
 
-// The same deployed counter as counter.rt, with inline specifications.
 #[contract]
 pub fn get() -> u32
     ensures { result == old(count) }

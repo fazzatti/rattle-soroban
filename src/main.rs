@@ -96,10 +96,10 @@ fn run() -> BuildResult<()> {
 fn link(dir: &Path, object: &[u8]) -> BuildResult<Vec<u8>> {
     let dir = dir.canonicalize()?;
     fs::create_dir(dir.join("src"))?;
-    fs::write(dir.join("Cargo.toml"), include_str!("../link/Cargo.toml"))?;
-    fs::write(dir.join("Cargo.lock"), include_str!("../link/Cargo.lock"))?;
-    fs::write(dir.join("build.rs"), include_str!("../link/build.rs"))?;
-    fs::write(dir.join("src/lib.rs"), include_str!("../link/src/lib.rs"))?;
+    fs::write(dir.join("Cargo.toml"), include_str!("link/Cargo.toml.in"))?;
+    fs::write(dir.join("Cargo.lock"), include_str!("link/Cargo.lock.in"))?;
+    fs::write(dir.join("build.rs"), include_str!("link/build.rs"))?;
+    fs::write(dir.join("src/lib.rs"), include_str!("link/lib.rs"))?;
     fs::write(dir.join("contract.o"), object)?;
     let build = Command::new("stellar")
         .args([
@@ -130,9 +130,9 @@ fn link(dir: &Path, object: &[u8]) -> BuildResult<Vec<u8>> {
 /// Package the checker with the binary so it also works outside this checkout.
 fn check(dir: &Path, wasm: &[u8], spec: &[u8], smt: Option<&Path>) -> BuildResult<()> {
     for (name, contents) in [
-        ("inline.py", include_str!("../proof/inline.py")),
-        ("machine.py", include_str!("../proof/machine.py")),
-        ("wasm.py", include_str!("../proof/wasm.py")),
+        ("inline.py", include_str!("verifier/inline.py")),
+        ("machine.py", include_str!("verifier/machine.py")),
+        ("wasm.py", include_str!("verifier/wasm.py")),
     ] {
         fs::write(dir.join(name), contents)?;
     }

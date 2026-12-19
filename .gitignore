@@ -1,6 +1,6 @@
 /target/
-/link/target/
 /out/
+/examples/*/out/
 /.stellar/
 /.soroban/
 /.venv/
