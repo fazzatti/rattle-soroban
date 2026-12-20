@@ -1,6 +1,6 @@
 //! Parse the supported Rattle Rust dialect. Every accepted construct has a
 //! lowering. In particular, never silently erase an unrecognized specification.
-use crate::spec::{normalize, Clause, Effects};
+use crate::spec::{normalize, Clause, Effects, Kind};
 use crate::verifier::{validate_contracts, Contract};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::parse::{discouraged::Speculative, Parse, ParseStream};
@@ -9,6 +9,7 @@ use syn::{braced, bracketed, parenthesized, Ident, LitInt, LitStr, Result, Token
 pub struct Program(pub Vec<Function>);
 
 pub struct Function {
+    pub native: bool,
     pub name: String,
     pub args: Vec<String>,
     pub clauses: Vec<Clause>,
@@ -123,6 +124,9 @@ impl Parse for Program {
         if functions.is_empty() {
             return Err(input.error("expected a contract function"));
         }
+        if functions.iter().any(|f| f.native != functions[0].native) {
+            return Err(input.error("keep plain Rattle #[total] functions and Soroban #[contract] methods in separate files"));
+        }
         Ok(Program(functions))
     }
 }
@@ -132,12 +136,28 @@ impl Parse for Function {
         input.parse::<Token![#]>()?;
         let attr;
         bracketed!(attr in input);
-        word(&attr, "contract")?;
+        let attribute: Ident = attr.parse()?;
+        let native = match attribute.to_string().as_str() {
+            "contract" => false,
+            "total" => true,
+            _ => {
+                return Err(syn::Error::new(
+                    attribute.span(),
+                    "expected #[contract] or #[total]",
+                ))
+            }
+        };
         end(&attr)?;
         input.parse::<Token![pub]>()?;
         input.parse::<Token![fn]>()?;
         let id: Ident = input.parse()?;
         let name = id.to_string();
+        if native && matches!(name.as_str(), "main" | "__constructor") {
+            return Err(syn::Error::new(
+                id.span(),
+                "reserved function name for plain Rattle",
+            ));
+        }
         if name == "__constructor" {
             return Self::constructor(input);
         }
@@ -203,7 +223,18 @@ impl Parse for Function {
             Output::Constructor => unreachable!(),
         }
         end(&block)?;
+        if native
+            && (!effects.is_empty()
+                || clauses.iter().any(|c: &Clause| c.kind == Kind::TrapsIf)
+                || body
+                    .ops
+                    .iter()
+                    .any(|op| !matches!(op, Op::Const(_) | Op::Add | Op::Bind(_) | Op::Load(_))))
+        {
+            return Err(syn::Error::new(id.span(), "#[total] supports pure u32 functions only. Use #[contract] for Soroban extensions."));
+        }
         Ok(Self {
+            native,
             name,
             args,
             clauses,
@@ -217,7 +248,7 @@ impl Parse for Function {
 
 impl Function {
     /// The only address write is the one-time binding of a constructor argument
-    /// to its namesake instance key. This is also checked on the linked Wasm.
+    /// to its namesake instance key. This is also checked on the optimized Wasm.
     fn constructor(input: ParseStream) -> Result<Self> {
         let params;
         parenthesized!(params in input);
@@ -245,6 +276,7 @@ impl Function {
         block.parse::<Token![;]>()?;
         end(&block)?;
         Ok(Self {
+            native: false,
             name: "__constructor".into(),
             args: vec![slot.clone()],
             body: vec![Op::InitOwner(slot)],

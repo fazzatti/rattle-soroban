@@ -16,6 +16,90 @@ fn help_explains_how_to_request_solver_details() {
 }
 
 #[test]
+fn a_failed_effect_shows_only_the_rule_and_example_even_after_a_valid_constructor() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("missing-auth.rt"),
+        include_str!("../../examples/verification-failures/missing-auth.rt"),
+    )
+    .unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&case.0)
+        .env("NO_COLOR", "1")
+        .args(["build", "missing-auth.rt"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "Verifying missing-auth.rt\n\n"
+    );
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("✗ reset"), "{error}");
+    assert!(
+        error.contains("Line 10   requires_auth { owner }"),
+        "{error}"
+    );
+    assert_eq!(error.matches("Verification failed").count(), 1);
+    assert_eq!(error.matches("Counterexample").count(), 1);
+    assert!(!error.contains("Rattle"));
+    assert!(!error.contains("Z3"));
+    assert!(!error.contains("✓"));
+}
+
+#[test]
+fn a_numeric_failure_has_one_counterexample_and_no_prover_diagnostics() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("wrong.rt"),
+        include_str!("../../examples/verification-failures/wrong-increment.rt"),
+    )
+    .unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&case.0)
+        .args(["build", "wrong.rt"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        "Verifying wrong.rt\n\n"
+    );
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(error.matches("Verification failed").count(), 1);
+    assert_eq!(error.matches("Counterexample").count(), 1);
+    assert!(error.contains("Expected result  1"), "{error}");
+    assert!(error.contains("Actual result    2"), "{error}");
+    assert!(!error.contains("Rattle"));
+    assert!(!error.contains("has goals"));
+    assert!(!error.contains("Z3"));
+}
+
+#[test]
+fn verbose_effect_failure_exposes_both_checks_for_debugging() {
+    let case = Case::new();
+    fs::write(
+        case.0.join("event.rt"),
+        include_str!("../../examples/verification-failures/wrong-event.rt"),
+    )
+    .unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&case.0)
+        .args(["build", "event.rt", "--verbose"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("Rattle / AnTT"), "{stdout}");
+    assert!(stdout.contains("Optimized Wasm"), "{stdout}");
+    assert!(stdout.contains("Z3"), "{stdout}");
+    assert!(!stdout.contains("All functions verified."));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("emits { Saved(result) }"), "{error}");
+    assert_eq!(error.matches("Counterexample").count(), 1);
+}
+
+#[test]
 fn missing_source_names_the_requested_file() {
     let case = Case::new();
     let error = case.run(

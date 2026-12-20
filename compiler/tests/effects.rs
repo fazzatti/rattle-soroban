@@ -188,7 +188,7 @@ fn events_before_a_trap_are_rejected() {
 }
 
 #[test]
-fn replay_rechecks_event_topic_against_the_linked_bytes() {
+fn replay_rechecks_event_topic_against_the_optimized_bytes() {
     let case = Case::new();
     case.build(SOURCE, &["--smt-dir", "proof"], None);
     let path = case.0.join("proof/spec.json");
@@ -323,7 +323,7 @@ fn a_read_set_survives_export_and_is_enforced_during_replay() {
             reads { count }
             ensures { result == old(count) }
         { storage::get_or_default("count", 0) }"#;
-    let stdout = case.build(source, &["--smt-dir", "proof"], None);
+    let stdout = case.build(source, &["--smt-dir", "proof", "--verbose"], None);
     assert!(stdout.contains("Read-only access to count"));
     let path = case.0.join("proof/spec.json");
     let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

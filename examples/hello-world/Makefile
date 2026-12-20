@@ -1,4 +1,4 @@
-RATTLE ?= cargo run --quiet --locked --manifest-path ../../compiler/Cargo.toml --
+RATTLE ?= $(if $(shell command -v rattle-soroban),rattle-soroban,cargo run --quiet --locked --manifest-path ../../compiler/Cargo.toml --)
 
 .PHONY: build build-unverified deploy hello inspect
 

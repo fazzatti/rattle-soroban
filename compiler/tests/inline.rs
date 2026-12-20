@@ -78,6 +78,8 @@ fn inconclusive_solver_result_fails_verification() {
     let error = satisfiable(&solver, "add").unwrap_err().to_string();
     assert!(error.contains("? add"), "{error}");
     assert!(error.contains("Verification inconclusive"), "{error}");
+    assert!(!error.contains("Z3"));
+    assert!(!error.contains("Verification failed"));
     assert!(!error.contains("Counterexample"));
 }
 
@@ -277,6 +279,10 @@ fn default_output_keeps_solver_details_out_of_the_summary() {
     assert!(stdout.contains("✓ get"), "{stdout}");
     assert!(stdout.contains("✓ add"), "{stdout}");
     assert!(stdout.contains("✓ Built out/test.wasm"), "{stdout}");
+    assert!(!stdout.contains("Rattle"));
+    assert!(!stdout.contains("AnTT"));
+    assert!(!stdout.contains("Optimized Wasm"));
+    assert!(!stdout.contains("May modify"));
     assert!(!stdout.contains("SHA-256"));
     assert!(!stdout.contains("UNSAT"));
     assert!(!stdout.contains("Z3"));

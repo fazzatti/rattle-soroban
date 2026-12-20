@@ -1,184 +1,323 @@
-# Rattle Soroban compiler
+# Compiler guide
 
-A compiler for a small Rust dialect of Rattle (`.rt`) targeting Stellar
-Soroban. It emits optimized Wasm and checks inline specifications against
-the exact bytes it writes. Verification uses symbolic execution and Z3.
+[Use the package](#single-file-compiler) · [Build from source](#build-the-compiler) · [CLI](#compiler-cli) · [Language](#rattle-and-soroban-source-files) · [Verification](#read-verification-output) · [Implementation](#implementation)
+
+## Single-file compiler
+
+Use the executable built for your operating system and CPU. It includes
+Rattle, AnTT, Z3 and the Stellar optimizer. Once you have the file, you can
+compile and verify offline.
+
+| Host | Runtime requirements | Default cache |
+| --- | --- | --- |
+| x86-64 Linux | AVX2, compatible glibc, `libgcc_s`, `tar` and `gzip` | `~/.cache/rattle-soroban/` |
+| Apple Silicon macOS | Hardware virtualization and [Rosetta for Linux](#macos) | `~/Library/Caches/rattle-soroban/` |
+
+Both builds produce Soroban Wasm. For Linux, check your glibc version with
+`getconf GNU_LIBC_VERSION`. Use a package built on the same or an older
+glibc release. There are no native packages for Windows, Intel Macs or ARM Linux.
+
+### Use a local package
+
+After [creating the package](#create-a-package), run these commands from
+the repository root to use it in the current shell.
+
+```sh
+export PATH="$PWD/target/dist:$PATH"
+rattle-soroban --help
+```
+
+You can also copy just `target/dist/rattle-soroban` to a directory already
+on your `PATH`. On first use the [launcher](prover/launcher.rs) extracts
+the tools into a separate cache directory for that build. Allow about
+230 MiB for the executable and 910 MiB for the cache. On Linux, set
+`XDG_CACHE_HOME` to an absolute path to change the cache location.
 
 ## Build the compiler
 
-Use Rust with the `wasm32v1-none` target, Stellar CLI with optimization
-support, `pkg-config` and a native [Z3](https://github.com/Z3Prover/z3)
-installation with its development library. The extended counter was tested locally
-with Rust 1.88.0, Stellar CLI 27.0.0 and Z3 5.5.0 on Apple Silicon.
+Choose [Linux](#linux) or [macOS](#macos), then [check the toolchain](#check-the-toolchain).
+The first build downloads about 925 MB of proof resources. Allow several
+GB of temporary space.
 
-The compiler links to the shared Z3 library for all builds. Keep the
-library available when running the binary. On macOS install the native
-dependencies with Homebrew.
+### Linux
+
+Use x86-64 Linux with glibc and an AVX2-capable CPU.
+
+1. Install [Rust 1.88 or newer and Cargo](https://rustup.rs/).
+2. Install the build tools, Z3 development files and Stellar CLI runtime
+   libraries. These commands target Debian 13.
+
+   ```sh
+   sudo apt install build-essential pkg-config libz3-dev curl ca-certificates perl tar zstd gzip
+   sudo apt install libdbus-1-3 libudev1 libssl3t64
+   ```
+
+3. Install [Stellar CLI for Linux](https://developers.stellar.org/docs/tools/cli/install-cli),
+   then [check the toolchain](#check-the-toolchain).
+
+For other distributions, use the equivalent packages. The Rust bindings
+require Z3 4.13.3 or newer.
+
+### macOS
+
+Use an Apple Silicon Mac. The verifier runs the upstream Linux prover
+with macOS virtualization and Apple's Rosetta translation runtime.
+
+1. Install [Xcode Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools)
+   with `xcode-select --install` if `xcode-select -p` reports no active installation.
+2. Check for `/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta`.
+   If it is missing, install [Rosetta](https://support.apple.com/en-us/102527)
+   with `softwareupdate --install-rosetta`.
+3. Install [Rust 1.88 or newer and Cargo](https://rustup.rs/).
+4. Install the remaining tools with [Homebrew](https://brew.sh/) and rustup.
+
+   ```sh
+   brew install stellar-cli z3 pkgconf
+   rustup component add llvm-tools-preview
+   ```
+
+If you already have `llvm-objcopy`, set `OBJCOPY` to its absolute path
+instead of installing the LLVM component.
+
+### Check the toolchain
+
+Run these checks on either host. The Stellar CLI must support optimizing
+an existing Wasm file.
 
 ```sh
-brew install z3 pkgconf
-```
-
-From the repository root, check that the library is discoverable and build.
-
-```sh
+rustc --version
+cargo --version
 pkg-config --modversion z3
-rustup target add wasm32v1-none
-cargo build --locked
-target/debug/rattle-soroban --help
+stellar contract optimize --help
 ```
+
+| Tested environment | Rust | Z3 | Stellar CLI |
+| --- | --- | --- | --- |
+| Debian 13, x86-64 under emulation | 1.95.0 | 4.13.3 and 4.15.4 | 27.0.0 |
+| macOS 27.0.1, Apple Silicon | 1.88.0 | 5.5.0 | 27.0.0 |
+
+### Build and verify
+
+Run these commands from the repository root. `make compiler` prepares
+the prover in `target/prover/` and builds the development executable.
+Keep both in the checkout. A plain `cargo build` skips prover setup.
+
+```sh
+make compiler
+target/debug/rattle-soroban --help
+make -C examples/verified-counter build
+```
+
+The last command should report `All functions verified.` The Makefile uses
+`rattle-soroban` on your `PATH` if present. To select the development
+executable for the current shell, run `export PATH="$PWD/target/debug:$PATH"`
+from the repository root.
+
+### Create a package
+
+Run this on the target host with the same build tools.
+
+```sh
+make package
+```
+
+The build produces `target/dist/rattle-soroban` and runs a [smoke test](tests/package.sh)
+with a fresh home directory. The test builds the counter, rechecks its
+Wasm, rejects an incorrect increment and compares the verified and
+unverified output bytes.
+
+- **Linux** bundles the shared libraries needed by the compiler and Stellar CLI
+  except for the host C runtime. Build on the oldest glibc version you plan
+  to support. If the packager cannot find the Z3 license, set `Z3_LICENSE_FILE`
+  to the path of the matching license.
+- **macOS** produces a locally signed executable. Distribution signing and
+  notarization are separate release steps.
 
 ## Compiler CLI
 
-```text
-rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
-rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
-```
+The examples below assume `rattle-soroban` is on your `PATH` and the current
+directory contains [`counter.rt`](../examples/verified-counter/counter.rt).
 
 ### Build modes
 
-Run the compiler from the directory containing your source. These commands
-use the same parser, code generator, linker and Wasm optimizer.
-
-| Command | What happens | Default output |
+| Command | Checks | Default output |
 | --- | --- | --- |
-| `rattle-soroban build counter.rt` | Checks every function and publishes only after all proofs pass. | `out/counter.wasm` |
-| `rattle-soroban build counter.rt --unverified` | Skips proof generation and verification, including inline specifications. | `out/unverified/counter.wasm` |
+| `rattle-soroban build counter.rt` | Source properties and optimized Wasm | `out/counter.wasm` |
+| `rattle-soroban build counter.rt --unverified` | Parse and compile without proofs | `out/unverified/counter.wasm` |
 
-The default build requires `ensures` on each ordinary function and supports
-`u32` results. The [address constructor](#soroban-effects) has a built-in
-proof. Missing specifications fail the build. The optional `--verify` flag
-selects the default explicitly.
+The default build requires at least one `u32` method and an `ensures` clause
+on each ordinary function. The optional [constructor](#authorization)
+has its own built-in check.
 
-`--unverified` still checks source syntax and compiles executable instructions,
-including authorization, storage and event calls. It cannot be combined with
-`--verify` or `--smt-dir`. A successful unverified build says nothing about
-whether the properties hold. Use the [failing examples](../examples/verification-failures/README.md)
-to compare both modes against the same source.
+`--unverified` skips both proofs. The executable still contains the storage,
+authorization and event calls in the function body. Try the
+[deliberately broken contracts](../examples/verification-failures/README.md)
+to compare the two modes.
 
-- `-o` selects an explicit Wasm path in either mode. Choosing the same
-  path for both builds will replace the previous file on success.
-- `--smt-dir` saves `spec.json` and one SMT-LIB query per export after
-  successful verification. A failed proof leaves earlier outputs in place.
-- `verify` checks an existing Wasm against a saved manifest in process. It
-  works without the source, a network connection or an external solver
-  command. Review the manifest to see which properties are checked.
+| Option | Use |
+| --- | --- |
+| `-o <file.wasm>` | Choose an output path. A successful build replaces any file there. |
+| `--smt-dir <dir>` | Save the specification and proof queries. Requires verification. |
+| `--verbose` | Show individual proof diagnostics and the Wasm hash. |
+| `--verify` | Explicitly select the default. Cannot be combined with `--unverified`. |
 
-The compiler accepts `#![dialect(Rust)]` and `#[contract]` functions with
-up to 32 named `u32` parameters. A function returns a `u32` expression
-using constants, immutable locals, checked addition, parentheses and instance
-storage, or a string literal of up to 1024 UTF-8 bytes. Storage keys use
-one to nine ASCII letters, digits or underscores. Keys named in clauses must
-also be identifiers. String functions support unverified builds only.
+### Proof files
+
+To save the proof inputs, build with `--smt-dir`. The counter's `make build`
+already does this.
+
+```sh
+rattle-soroban build counter.rt --smt-dir out/proof
+```
+
+| File in `out/proof/` | Contents |
+| --- | --- |
+| `model.rt` | The exact source checked by Rattle. |
+| `spec.json` | Function signatures and rules for the Wasm verifier. |
+| `<function>.smt2` | A solver query for one export, including the Wasm hash. |
+
+To recheck the optimized Wasm against a saved specification, run the
+following command. It needs only those two files and the compiler.
+
+```sh
+rattle-soroban verify out/proof/spec.json out/counter.wasm
+```
+
+`verify` accepts `--verbose` and `--smt-dir <dir>`. It checks the Wasm only.
+Run `build` again to repeat the source proof.
 
 ## Read verification output
 
-In a terminal, successful checks appear in green, failures in red and
-skipped verification in yellow. The symbols and labels also work in plain
-text. Set `NO_COLOR=1` to disable color. Redirected output is plain unless
-you request color with `CLICOLOR_FORCE=1`. `NO_COLOR` takes precedence.
-
-Each `Verified` line means Z3 found no execution that violates the function's
-specification under the [verification model](#implementation). If a function
-only has to succeed when its preconditions hold, that restriction appears
-beside its name. This example shows a local build of the verified counter.
+A successful build lists each function once. If a proof only covers
+successful returns under specific preconditions, the report says so.
+Here is a [counter build](../examples/verified-counter/README.md).
 
 ```text
 Verifying counter.rt
 
   ✓ get                   Verified
-      Read-only access to count
   ✓ increment             Verified
-      May read count
-      May modify count
   ✓ __constructor         Verified
-      Stores the supplied address in owner
   ✓ restricted_get        Verified
-      Read-only access to guarded
   ✓ restricted_increment  Verified
-      Requires authorization from owner
-      May read owner, guarded
-      May modify guarded
-      Emits Increment once with the returned value
 
 All functions verified.
   Proofs   out/proof
-  ✓ Built out/counter.wasm (885 bytes)
+  ✓ Built out/counter.wasm (756 bytes)
 ```
 
-Check the final status before using the Wasm. A failed build leaves any
-earlier module in place. `verify` checks an existing module, so it never
-prints a new build path.
+If verification fails, the previous Wasm stays in place. Check the command's
+exit status before using a file from `out/`.
 
-- **Verification failed** with a **Counterexample** means the verifier
-  found a specific execution that breaks a rule. Start with the highlighted
-  clause, then compare the inputs, return value and storage changes. For an
-  equality that fixes the return value from inputs or initial storage, the
-  report calculates the expected result. A range can admit many values.
-- **Verification inconclusive** means Z3 could not reach a decision, for
-  example because of a timeout. The compiler stops without claiming a proof
-  or inventing a counterexample.
-
-Use `--verbose` with `build` or `verify` for the Wasm SHA-256, Z3 version,
-symbolic path counts, postcondition counts and proof scope. `UNSAT` means
-the solver found no counterexample. The hash identifies the bytes checked
-in that run, even if verification failed.
+| Message | What to do |
+| --- | --- |
+| `Verification failed` | Read the highlighted rule and compare it with the counterexample when one is available. |
+| `Invalid specification` | Check that the preconditions and trap conditions describe possible inputs. |
+| `Verification inconclusive` | A proof is still open or timed out. Run with `--verbose` to investigate. |
+| `Verification stopped` | Check the reported setup or input error. |
+| `Verification skipped` | Build again without `--unverified` if you need a proof. |
 
 ### How to read a counterexample
 
-A counterexample is one possible execution of the optimized Wasm that
-violates a rule. The verifier tries to show small inputs and empty storage
-when they reproduce the failure. The values come from the solver's model.
-No transaction takes place.
+A counterexample describes one call that violates a rule. The verifier tries
+small inputs first to make the failure easier to reproduce. It submits no
+transactions.
 
 | Row | Meaning |
 | --- | --- |
-| `Argument name` | Value supplied to that function parameter. |
-| `Initial key` | Value before the call. `0 (absent)` means the key was missing and `old(key)` evaluates to zero. |
-| `Expected result` | Value required by a failed equality such as `result == price + fee`. A range alone supplies no single expected value. |
-| `Actual result` | Value returned by the Wasm on this path, or `trap` if execution stopped. |
-| `Final key` | Value of that storage key at the end of the modeled path. |
-| `Writes` | Number of attempted storage writes, including repeated writes to the same key. |
+| `Argument name` | Value supplied to that parameter. |
+| `Initial key` | Storage before the call. `0 (absent)` means the key was missing. |
+| `Expected result` | Value implied by a failed equality, when the inputs determine one. |
+| `Actual result` | Value returned on this path, or `trap` if execution stopped. |
+| `Final key` | Storage at the end of the modeled path. |
+| `Writes` | Number of attempted writes, including repeated writes to the same key. |
 
-The names come from the function's arguments and modeled storage keys.
-Functions without storage omit the storage rows. Authorization and event
-checks can add call counts, topics and payloads. Compare the [counter and
-total examples](../examples/verification-failures/README.md#compare-two-counterexamples).
+Authorization and event failures can also show call counts, topics and
+payloads. [Compare two counterexamples](../examples/verification-failures/README.md#compare-two-counterexamples)
+to see how the report changes with the contract.
+
+### Diagnostics
+
+Use `--verbose` or `make build VERBOSE=1` to see Rattle and Wasm results
+separately. An open Rattle proof includes its input and diagnostic. The
+Wasm report includes the SHA-256 hash, Z3 version and, on success, the
+conditions and paths checked. `UNSAT` means Z3 found no counterexample
+under the [verification assumptions](#implementation).
+
+Terminals show passes in green, failures in red and skipped verification
+in yellow. Redirected output defaults to plain text. `NO_COLOR=1` disables
+color even when `CLICOLOR_FORCE=1` is set.
+
+## Rattle and Soroban source files
+
+Start each `.rt` file with `#![dialect(Rust)]`. Use one function form
+throughout the file.
+
+| Form | Use it for | What Rattle receives |
+| --- | --- | --- |
+| `#[total] pub fn` | Pure numeric functions | Your original source |
+| `#[contract] pub fn` | Soroban methods with storage, authorization, events or traps | A generated model of numeric results and storage updates |
+
+### Plain Rattle
+
+This function returns its input for every `u32`. The [AnTT](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/GUIDE.md#contracts)
+expression `result ≡ x` states that property.
+
+```rust
+#![dialect(Rust)]
+
+#[total]
+pub fn identity(x: u32) -> u32
+    ensures { result ≡ x }
+{
+    x
+}
+```
+
+The supported subset includes immutable `let` bindings, parentheses,
+integer literals, checked addition and up to 32 named `u32` arguments.
+Each public function must satisfy its own specification.
 
 ## Inline specifications
 
-| Syntax | Meaning |
+Place rules between the signature and the function body. For example, these
+lines from [`increment`](../examples/verified-counter/counter.rt) cover
+both an ordinary call and an overflow.
+
+```rust
+requires { count < u32::MAX }
+traps_if { count == u32::MAX }
+ensures { result == old(count) + 1 }
+ensures { result > old(count) }
+ensures { count == result }
+```
+
+| Clause | Meaning |
 | --- | --- |
-| `requires { ... }` | All preconditions together define when the function must return successfully. Without them it must succeed for all typed inputs. |
-| `ensures { ... }` | Every postcondition must hold on that success domain. `result` is the returned value. |
-| `traps_if { ... }` | Any listed condition requires a Wasm trap before any storage write. When supplied, the trap and success domains must be disjoint and cover all typed inputs. |
-| `old(k)` | Initial value of instance key `k` in an `ensures` clause. An absent key means zero. |
-| `k` | Initial value in a precondition or trap condition. In a postcondition it means a present, well-typed final value. It never grants permission to write. |
+| `requires` | The function must succeed when all preconditions hold. Without preconditions this covers every valid input. |
+| `ensures` | Each rule must hold on those successful calls. `result` is the returned value. |
+| `traps_if` | A matching call must trap before a write or event. This is a Soroban extension. |
+| `old(count)` | In `ensures`, read the value before the call. A missing key counts as zero. |
+| `count` | Use the initial value in `requires` and `traps_if`. In `ensures` the final value must be present and well typed. |
 
-Clauses compare nonnegative sums of arguments, storage values, `u32` literals
+Preconditions constrain the proof. They add no runtime checks. With
+`requires` alone, the function may return any value or trap outside those
+preconditions. When `traps_if` is present, the success and trap conditions
+must cover all valid inputs without overlapping. Impossible preconditions
+and unreachable trap clauses fail verification.
+
+In Soroban rules, compare sums of arguments, instance keys, `u32` literals
 and `u32::MAX`. The operators are `==`, `!=`, `<`, `<=`, `>` and `>=`.
-The aliases `≡`, `≠`, `≤` and `≥` are accepted. Sums in specifications
-use widened arithmetic so overflow is observable. Executable addition traps
-on overflow. A clause refers to storage by a key used by the function, never
-by its local binding. Argument and storage names must be unambiguous.
-
-The checker rejects impossible preconditions and unreachable trap clauses.
-With preconditions alone, the result and success of excluded calls remain
-unspecified. These clauses add **no runtime guards**. The function body must
-implement the verified behavior. A weak postcondition only proves what it says.
-
-The success and trap domains use canonical `u32` arguments and absent or
-canonical initial storage. Separate checks over arbitrary raw words require
-malformed arguments and malformed values actually read to trap. Every trap
-must precede all writes and events. Writes must use canonical values and
-permitted keys. Successful returns must be canonical. These
-checks apply even outside the success domain.
+The compiler also accepts `≡`, `≠`, `≤` and `≥`. Specification arithmetic
+uses wider values so it can describe overflow. Executable addition traps on
+overflow. Use storage key names in rules and keep them distinct from arguments.
 
 ## Soroban effects
 
-Write the restrictions above the body and the host calls inside it.
-The verifier checks the host calls in the optimized Wasm. An omitted call
-can fail verification even if the numeric result is correct.
+Use `#[contract]` to declare which host operations a method may perform.
+The body must implement them. In this example, deleting the
+`auth::require("owner")` call causes verification to fail even though
+`save` still returns the correct number.
 
 ```rust
 #![dialect(Rust)]
@@ -206,83 +345,111 @@ pub fn save(value: u32) -> u32
 
 ### Authorization
 
-The optional `__constructor` accepts one `Address` and stores it once
-under the matching instance key. The verifier reserves that key across
-all methods and checks the constructor on the linked Wasm. Only this
-constructor accepts an address. The constructor, host calls and their effects
-are checked in the default build.
+The optional `__constructor` accepts one `Address` and stores it once under
+a key with the same name. That key is reserved for authorization.
 
-`requires_auth { owner }` checks that every successful path calls
-[Soroban authorization](https://developers.stellar.org/docs/build/smart-contracts/example-contracts/auth)
-exactly once for the stored address, before any write or event. The proof
-assumes a successful constructor and an available owner slot. It checks
-the effects before the call and models the rest of the invocation with
-authorization granted. A denial traps at the host call. Soroban enforces
-signatures, replay prevention and account policies.
+`requires_auth { owner }` requires exactly one authorization request on every
+successful path, before any write or event. The proof assumes the constructor
+succeeded and the owner key is available. A denied request traps at the host
+call. [Soroban](https://developers.stellar.org/docs/build/smart-contracts/example-contracts/auth)
+enforces signatures, account policies and replay prevention.
 
 ### Storage
 
-| Clause | Meaning |
+`reads` and `modifies` set independent limits. A getter that only reads
+`count` needs just `reads { count }`.
+
+| Declaration | Permitted access |
 | --- | --- |
-| `reads { count }` | The only instance key the function may look up is `count`. |
-| `reads { }` | No instance storage reads, including existence checks. |
-| `modifies { count }` | The function may write `count` and no other key. |
-| No `modifies` clause | No storage writes. This is the default for getters. |
+| `reads { count }` | Read only `count`. Checking whether a key exists counts as a read. |
+| `reads { }` | No reads. |
+| Omit `reads` | Read any modeled key for the function. |
+| `modifies { count }` | Write only `count`. Writing the same value still counts. |
+| Omit `modifies` | No writes. |
 
-`reads` and `modifies` are independent upper bounds. A getter can declare
-`reads { count }` alone. An increment that reads and updates the same key
-uses both clauses. Without `reads`, the verifier permits reads of any modeled
-key for the function. An explicit list must include the address key read
-by `auth::require`. Looking up an absent key counts as a read.
+Neither list requires the method to access a key. Use `ensures` to specify
+the final value. A rule about the final value never grants write permission.
+If you list reads, include the address key used by `auth::require`.
 
-Mentioning a key in `ensures` never grants write permission. Even writing
-the original value requires `modifies`. Use `ensures` to specify the final
-value. Neither storage clause requires that an access actually occur.
+Use `storage::get_or_default("count", 0)` to read a value with a fallback.
+Keys contain one to nine ASCII letters, digits or underscores. Keys used in
+rules must also be valid identifiers.
 
 ### Events
 
-`emits { Saved(result) }` requires exactly one [contract event](https://developers.stellar.org/docs/build/smart-contracts/example-contracts/events)
-on each successful return. Its single short symbol topic must be `Saved`
-and its `u32` payload must equal the return value. `emits { Saved }` checks
-the topic and permits any `u32` payload. Event symbols use one to nine
-ASCII identifier characters. Without `emits`, publishing an event fails
-verification. Trapping paths must never publish. Each effect clause may
-appear once per function.
+`emits { Saved(result) }` requires exactly one [event](https://developers.stellar.org/docs/build/smart-contracts/example-contracts/events)
+on each successful call. The topic must be `Saved` and the `u32` payload
+must equal the return value. Use `emits { Saved }` to allow any `u32` payload.
+
+Omitting `emits` forbids events. A trapping call must never publish an event.
+Topics use one to nine ASCII identifier characters. Each effect clause can
+appear once per method.
+
+### String results
+
+A method may return a string literal of up to 1,024 UTF-8 bytes. This
+requires `--unverified`. See [Hello World](../examples/hello-world/README.md).
 
 ## Implementation
 
-The [parser](src/compiler.rs) separates executable code from [properties](src/spec.rs).
-The [Wasm emitter](src/object.rs) produces a relocatable object with host imports
-and the Soroban interface. The [linker template](src/link/) lets
-`stellar contract build --optimize` link it in a temporary directory.
+A proof covers the declared properties of one Wasm module. The verifier
+assumes that the ledger state is available, the invocation has sufficient
+budget and the host implements the [modeled operations](https://github.com/stellar/rs-soroban-env/blob/a522edd7e2a742a2e268cfa37308a9aa1d49d505/soroban-env-common/env.json).
+Fees, entry lifetimes, scheduling and correctness of the compiler's
+translation are outside the proof.
 
-The [native checker](src/verifier/inline.rs) consumes declarations and the
-final Wasm bytes. The [decoder](src/verifier/wasm.rs) validates the module
-with `wasmparser` and checks its Soroban interface.
-The [symbolic executor](src/verifier/machine.rs) uses Rust bindings to Z3 and
-models instance storage, address authorization, topic vector construction
-and event publication. It supports a loop-free instruction subset including
-final calls from exports to private leaf helpers introduced by optimization.
-Unsupported operations, more than 4096 symbolic paths, solver timeouts and
-unknown results fail verification.
+### Rattle prover
 
-A proof applies to the checked module and its stated properties. It trusts
-the property translation, validator, decoder, symbolic execution rules,
-Z3 and [modeled host semantics](https://github.com/stellar/rs-soroban-env/blob/a522edd7e2a742a2e268cfa37308a9aa1d49d505/soroban-env-common/env.json).
-It assumes available ledger state, sufficient budget and correct host execution.
-It leaves TTL, fees, scheduling and general compiler correctness outside the
-model. This prototype is independent of upstream Rattle and AnTT.
+The [setup script](prover/prepare.sh) checks the SHA-256 of the
+[rattleup archive](https://github.com/mikamika06/rattleup/releases/tag/rattle-3237c1496)
+for [Rattle revision 3237c1496](https://github.com/anthropics/rattle/commit/3237c1496bb7566637d2bacf51c67d8c984d4e56).
+It checks the executable against the [reported bootstrap hash](https://github.com/anthropics/rattle/issues/13).
+The prebuilt proof libraries are trusted inputs.
+
+The [proof driver](src/prover.rs) runs Rattle's `theorem` step with the
+upstream automatic tactic. It requires a successful exit and a fresh theorem.
+On Linux the prover runs natively. On macOS a [patched](prover/elfuse.patch)
+[elfuse runner](https://github.com/sysprog21/elfuse/tree/560f954fac94912669171008d0d6b018b81b4760)
+runs the same x86-64 executable for the duration of the proof. The patch
+adjusts memory limits and paging. The runner is part of the trusted runtime.
+
+For Soroban methods, the [translator](src/rattle.rs) maps an argument `x` to
+`arg_x` and a numeric storage key `k` to a mutable parameter `slot_k`. The model uses
+`slot_k.old` and `slot_k.new` for values before and after a call. A nonzero
+read fallback also needs an input for key presence. Rattle checks arithmetic
+and postconditions on the success domain. See `model.rt` for the exact input.
+
+### Wasm verification
+
+The [parser](src/compiler.rs) separates [rules](src/spec.rs) from executable
+code. The [emitter](src/wasm.rs) writes host imports, memory, exports and
+Soroban metadata directly to Wasm. The [CLI](src/main.rs) calls
+`stellar contract optimize` on the resulting file. Stellar CLI 27.0.0 marks
+this standalone command deprecated, so check its availability when upgrading.
+
+The [decoder](src/verifier/wasm.rs) validates the optimized bytes and their
+Soroban interface. The [symbolic executor](src/verifier/machine.rs) models
+the host operations. The [checker](src/verifier/inline.rs) uses Z3 to look
+for executions that violate the rules, including the numeric properties.
+
+- Malformed arguments and malformed values read from storage must trap.
+  Traps must precede writes and events. Normal returns and stored values
+  must have valid encodings. These checks apply even outside the preconditions.
+- Only a loop-free subset of Wasm is supported, including final calls to
+  private helpers introduced by optimization. Unsupported instructions,
+  more than 4,096 symbolic paths, timeouts and unknown results stop verification.
+- The result depends on the property translation, decoder, symbolic execution
+  rules and solver. The two checks do not establish general equivalence
+  between source and Wasm.
 
 ## Compiler tests
 
-Keep Rust tests and helpers in [compiler/tests](tests/). The integration
-tests use the public library and CLI, verify saved proofs and run freshly
-built Wasm with Wasmi independently of the symbolic verifier.
-
-Run these checks from the repository root. They require no signing key.
+Run from the repository root after [setting up the toolchain](#build-the-compiler).
+The [tests](tests/) use the CLI and library, replay proofs and execute Wasm
+with Wasmi. They require no signing key and submit no transactions.
 
 ```sh
+make test
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
 ```

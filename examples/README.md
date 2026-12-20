@@ -1,79 +1,67 @@
-# Rattle Soroban examples
+# Examples
 
-Run each guide's commands from its example directory. All three guides
-start with contracts you can build locally. Only the first two use Testnet.
+Each example includes a contract and a Makefile. Start with a local build.
+Deployment is optional.
 
-| Example | What you'll try | Commands |
+| Example | What to try | Verification |
 | --- | --- | --- |
-| [Hello World](hello-world/README.md) | Call a function that returns a string and check the greeting. | `make hello` |
-| [Verified counter](verified-counter/README.md) | Compare a public counter with an owner-authorized one that emits an event. | `make get`, `make increment`, `make restricted_get`, `make restricted_increment` |
-| [Verification failures](verification-failures/README.md) | Build the same broken contract with and without verification. | `make build` (expected failure), `make build-unverified` |
+| [Verified counter](verified-counter/README.md) | Increment a public counter and an owner-controlled counter. | All five functions pass. |
+| [Verification failures](verification-failures/README.md) | See why a contract that compiles can still violate its rules. | Six contracts fail on purpose. |
+| [Hello World](hello-world/README.md) | Deploy a contract and call `hello()` on Testnet. | Skipped for string results. |
 
 ## Requirements
 
-Local builds and inspection use the following tools.
+| Task | What you need | How to check |
+| --- | --- | --- |
+| Build locally | Make and a [compiler setup](../README.md#requirements) | Run `make build` in `verified-counter/`. |
+| Inspect Wasm | [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli) on your `PATH` | `stellar contract info interface --help` |
+| Deploy or invoke | Stellar CLI, Bash and access to Stellar Testnet | `stellar contract deploy --help` and `stellar contract invoke --help` |
 
-- **Rust and Cargo** with the `wasm32v1-none` target.
-- **Stellar CLI** on your `PATH` with contract optimization and interface
-  inspection support.
-- **Native Z3** with development files and **`pkg-config`**. The compiler
-  links to Z3 even when you use `--unverified`.
-- **Make** to run the commands in each guide.
+The Makefiles prefer `rattle-soroban` on your `PATH`. If you build from
+source, run `make compiler` once at the repository root. Make can then run
+the compiler through Cargo. The packaged optimizer is private to the compiler.
+Install Stellar CLI separately for inspection and Testnet.
 
-Follow the [compiler setup](../compiler/README.md#build-the-compiler) from
-the repository root. The Makefiles use Cargo to run the compiler in this
-checkout. The first build may need network access to download dependencies.
+## Build locally
 
-For Testnet, you also need **Bash** and network access to Stellar Testnet RPC
-and Friendbot. The Stellar CLI must be able to store a local signing identity
-and support constructor arguments, `stellar contract deploy --optimize=false`
-and `stellar contract invoke --send`. Use Testnet identities only.
-
-## Build and inspect locally
-
-In Hello World or the verified counter, run the following commands. Neither
-submits a transaction.
+Start at the repository root. This example verifies the counter.
 
 ```sh
+cd examples/verified-counter
 make build
-make inspect
 ```
 
-`make build` writes the Wasm to `out/`. `make inspect` reads that file and
-prints its contract interface. Use `make build VERBOSE=1` for the Wasm hash
-and any available verification details.
+All example commands below run inside the chosen example directory.
 
-The compiler verifies by default. In the counter, run `make build-unverified`
-to skip proofs and save a separate Wasm under `out/unverified/`. Use
-`make inspect-unverified` to inspect that file. In Hello World, both build
-commands skip verification because the verifier cannot check string results.
-
-To see a rejected proof, start in `verification-failures/` and run `make build`.
-The [walkthrough](verification-failures/README.md) explains the counterexample
-and how to compile the same file with verification disabled.
+| Command | What it does |
+| --- | --- |
+| `make build` | Compiles the contract using the verification mode shown above. |
+| `make build VERBOSE=1` | Adds the Wasm hash and available proof diagnostics. |
+| `make build-unverified` | Compiles the same source without checking its rules. |
+| `make inspect` | Shows the interface of the example's Wasm file. |
+| `make inspect-unverified` | Shows the counter's separate unverified module. |
 
 ## Deploy to Testnet
 
-Run this in `hello-world/` or `verified-counter/`.
+Run `make deploy` in `verified-counter/` or `hello-world/`. Make builds the
+contract, then the [deployment script](testnet.sh) creates a new instance.
+It saves the ID in `out/contract-id.txt` and prints a Stellar Lab link.
+Deploy again only when you want a fresh instance.
 
-```sh
-make deploy
-```
+| Example | Stellar CLI identity | Simulate a read | Submit a transaction |
+| --- | --- | --- | --- |
+| Verified counter | `rattle-counter` | `make get` or `make restricted_get` | `make increment` or `make restricted_increment` |
+| Hello World | `rattle-hello` | — | `make hello` |
 
-The [deployment script](testnet.sh) uses `rattle-hello` for Hello World and
-`rattle-counter` for the verified counter. If the identity is missing, the
-Stellar CLI creates it and requests Testnet funds. If it already exists,
-the script reuses it and skips funding.
+Use Testnet identities only. If the identity is missing, the script creates
+it and requests funds from Friendbot. It reuses an existing identity without
+requesting funds.
 
-Each deployment builds a fresh contract, prints a Stellar Lab link and saves
-the public ID in `out/contract-id.txt`. Deploy once, then use the method
-commands in the table above. Running `make deploy` again switches that
-example to a new instance.
+### After a Testnet reset
 
-`make get` and `make restricted_get` simulate reads. `make hello`,
-`make increment` and `make restricted_increment` each submit one Testnet
-transaction. The deployer owns the restricted counter.
+Fund the identity for your example, then run `make deploy` again.
 
-If Testnet resets, fund the existing identity with
-`stellar keys fund <identity> --network testnet`, replacing `<identity>`
-with the name above, then run `make deploy` again.
+| Example | Funding command |
+| --- | --- |
+| Verified counter | `stellar keys fund rattle-counter --network testnet` |
+| Hello World | `stellar keys fund rattle-hello --network testnet` |

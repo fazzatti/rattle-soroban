@@ -1,0 +1,35 @@
+--- a/src/syscall/mem.c
++++ b/src/syscall/mem.c
+@@ -1147 +1147 @@
+-    enum { HIGH_VA_SNAPSHOT_MAX = (size_t) 256 << 20 };
++    enum { HIGH_VA_SNAPSHOT_MAX = (size_t) 257 << 20 };
+@@ -1268 +1268,2 @@
+-        memset(host, 0, BLOCK_2MIB);
++        /* The mapping's visible bytes are initialized by high_va_populate.
++         * Preserve demand paging for inaccessible gaps in new blocks. */
+@@ -1347 +1348,2 @@
+-        memset(map_host, 0, length);
++        if (rep->active)
++            memset(map_host, 0, length);
+@@ -1452,0 +1455,3 @@
++        /* Keep even failed fresh mappings above the bump pointer so their
++         * pages cannot be reused by the next anonymous mapping. */
++        g->mmap_next = backing_gpa_start + backing_span;
+--- a/src/core/guest.h
++++ b/src/core/guest.h
+@@ -97 +97 @@
+-#define INFRA_RESERVE 0x01000000ULL         /* 16MiB */
++#define INFRA_RESERVE 0x02000000ULL         /* 32MiB */
+@@ -99,3 +99,3 @@
+-#define INFRA_PT_POOL_END_OFF 0x00DF6000ULL /* pool end == shim base */
+-#define INFRA_SHIM_OFF 0x00DF6000ULL        /* shim code slot base */
+-#define INFRA_SHIM_DATA_OFF 0x00E00000ULL   /* shim data block base */
++#define INFRA_PT_POOL_END_OFF 0x01DF6000ULL /* pool end == shim base */
++#define INFRA_SHIM_OFF 0x01DF6000ULL        /* shim code slot base */
++#define INFRA_SHIM_DATA_OFF 0x01E00000ULL   /* shim data block base */
+--- a/src/syscall/sys.c
++++ b/src/syscall/sys.c
+@@ -646,0 +647,3 @@
++    if (resource == LINUX_RLIMIT_AS && lim.rlim_cur > (8ULL << 30))
++        lim.rlim_cur = 8ULL << 30;
++

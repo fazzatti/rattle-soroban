@@ -1,6 +1,6 @@
 //! Terminal output for compilation, verification and counterexamples.
-use crate::spec::Effects;
-use crate::verifier::{Outcome, Slot};
+use crate::spec::{Effects, Kind};
+use crate::verifier::{Contract, Outcome, Slot};
 use std::{
     env,
     fmt::{Display, Write},
@@ -69,6 +69,25 @@ pub struct Report {
 }
 
 impl Report {
+    pub(crate) fn function(&self, contract: &Contract, paths: usize, partial: bool) {
+        let constructor = contract.name == "__constructor";
+        let ensures = (!constructor).then(|| {
+            contract
+                .clauses
+                .iter()
+                .filter(|c| c.kind == Kind::Ensures)
+                .count()
+        });
+        self.verified(&contract.name, paths, ensures, partial);
+        if self.verbose {
+            if constructor {
+                println!("      Stores the supplied address in {}", contract.args[0]);
+            } else {
+                effects(&contract.effects);
+            }
+        }
+    }
+
     pub fn module(&self, hash: &str, size: usize) {
         if self.verbose {
             println!(
@@ -102,7 +121,7 @@ impl Report {
     }
 }
 
-pub(crate) fn effects(effects: &Effects) {
+fn effects(effects: &Effects) {
     if let Some(auth) = &effects.requires_auth {
         println!("      Requires authorization from {}", auth.value);
     }

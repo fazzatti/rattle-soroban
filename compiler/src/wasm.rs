@@ -1,8 +1,8 @@
-//! Encode a WebAssembly linking-format v2 object for the Stellar CLI link step.
+//! Emit a complete Soroban module with only the host functions it calls.
 use crate::compiler::{Function, Op, Output, Program};
-use wasm_encoder::{self as wasm, Encode, Instruction as I, SymbolTable as Symbols, ValType::I64};
+use wasm_encoder::{self as wasm, Instruction as I, ValType::I64};
 
-// soroban-env-common 26, env.json. Index in HOST is also the linker symbol index.
+// soroban-env-common 26, env.json.
 const HAS: u32 = 0;
 const GET: u32 = 1;
 const PUT: u32 = 2;
@@ -11,15 +11,15 @@ const AUTH: u32 = 4;
 const VEC_NEW: u32 = 5;
 const VEC_PUSH: u32 = 6;
 const EVENT: u32 = 7;
-const HOST: [(&str, &str, &str, usize); 8] = [
-    ("l", "0", "__has", 2),
-    ("l", "1", "__get", 2),
-    ("l", "_", "__put", 3),
-    ("b", "i", "__string", 2),
-    ("a", "0", "__require_auth", 1),
-    ("v", "_", "__vec_new", 0),
-    ("v", "6", "__vec_push_back", 2),
-    ("x", "1", "__contract_event", 2),
+const HOST: [(&str, &str, usize); 8] = [
+    ("l", "0", 2),
+    ("l", "1", 2),
+    ("l", "_", 3),
+    ("b", "i", 2),
+    ("a", "0", 1),
+    ("v", "_", 0),
+    ("v", "6", 2),
+    ("x", "1", 2),
 ];
 const INSTANCE: i64 = 2;
 const U32_TAG: i64 = 4;
@@ -40,13 +40,13 @@ fn symbol(s: &str) -> i64 {
     (bits << 8) | SYMBOL_TAG
 }
 
-struct Body {
+struct Body<'a> {
     func: wasm::Function,
-    calls: Vec<(u32, u32)>,
+    imports: &'a mut Vec<u32>,
     scratch: u32,
 }
 
-impl Body {
+impl<'a> Body<'a> {
     fn ops(&mut self, ops: &[I]) {
         for op in ops {
             self.func.instruction(op);
@@ -54,10 +54,15 @@ impl Body {
     }
 
     fn call(&mut self, host: u32) {
-        // R_WASM_FUNCTION_INDEX_LEB needs five bytes for in-place relocation.
-        self.func.raw([0x10]);
-        self.calls.push((self.func.byte_len() as u32, host));
-        self.func.raw([0x80 | host as u8, 0x80, 0x80, 0x80, 0]);
+        let index = self
+            .imports
+            .iter()
+            .position(|&id| id == host)
+            .unwrap_or_else(|| {
+                self.imports.push(host);
+                self.imports.len() - 1
+            });
+        self.func.instruction(&I::Call(index as u32));
     }
 
     fn pack(&mut self) {
@@ -93,10 +98,10 @@ impl Body {
         ]);
     }
 
-    fn lower(function: &Function) -> Self {
+    fn lower(function: &Function, imports: &'a mut Vec<u32>) -> Self {
         let mut body = Self {
             func: wasm::Function::new([(function.locals + 1 - function.args.len() as u32, I64)]),
-            calls: vec![],
+            imports,
             scratch: function.locals,
         };
         // Soroban parameters are tagged Val words. Check the entire low
@@ -255,66 +260,47 @@ pub fn emit(program: &Program) -> Vec<u8> {
     for &arity in &arities {
         types.ty().function(vec![I64; arity], [I64]);
     }
+    let mut hosts = vec![];
+    let mut code = wasm::CodeSection::new();
+    for function in &program.0 {
+        code.function(&Body::lower(function, &mut hosts).func);
+    }
     let mut imports = wasm::ImportSection::new();
-    imports.import(
-        "env",
-        "__linear_memory",
-        wasm::MemoryType {
-            minimum: 1,
-            maximum: None,
-            memory64: false,
-            shared: false,
-            page_size_log2: None,
-        },
-    );
-    let mut symbols = Symbols::new();
-    let external = Symbols::WASM_SYM_UNDEFINED | Symbols::WASM_SYM_EXPLICIT_NAME;
-    for (i, (namespace, field, name, arity)) in HOST.iter().enumerate() {
+    for &id in &hosts {
+        let (namespace, field, arity) = HOST[id as usize];
+        let signature = arities.iter().position(|&n| n == arity).unwrap();
         imports.import(
             namespace,
             field,
-            wasm::EntityType::Function(arities.iter().position(|n| n == arity).unwrap() as u32),
+            wasm::EntityType::Function(signature as u32),
         );
-        symbols.function(external, i as u32, Some(name));
     }
+
+    let mut memory = wasm::MemorySection::new();
+    memory.memory(wasm::MemoryType {
+        minimum: 1,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
     let mut functions = wasm::FunctionSection::new();
     let mut exports = wasm::ExportSection::new();
-    let mut code = wasm::CodeSection::new();
     let mut spec = vec![];
-    let mut calls = vec![];
-    let mut count = vec![];
-    (program.0.len() as u32).encode(&mut count);
-    let public = Symbols::WASM_SYM_EXPORTED | Symbols::WASM_SYM_NO_STRIP;
     for (i, f) in program.0.iter().enumerate() {
         spec_entry(&mut spec, f);
-        let index = HOST.len() as u32 + i as u32;
-        symbols.function(public, index, Some(&f.name));
         let signature = arities.iter().position(|n| *n == f.args.len()).unwrap();
         functions.function(signature as u32);
-        exports.export(&f.name, wasm::ExportKind::Func, index);
-        let body = Body::lower(f);
-        code.function(&body.func);
-        let start = count.len() + code.byte_len() - body.func.byte_len();
-        for (offset, symbol) in body.calls {
-            calls.push((start as u32 + offset, symbol));
-        }
+        exports.export(&f.name, wasm::ExportKind::Func, (hosts.len() + i) as u32);
     }
+    exports.export("memory", wasm::ExportKind::Memory, 0);
     module
         .section(&types)
         .section(&imports)
         .section(&functions)
+        .section(&memory)
         .section(&exports)
         .section(&code);
-    module.section(wasm::LinkingSection::new().symbol_table(&symbols));
-    // Section index 4 (code), followed by the function-index relocation vector.
-    let mut reloc = vec![4];
-    (calls.len() as u32).encode(&mut reloc);
-    for (at, symbol) in calls {
-        reloc.push(0);
-        at.encode(&mut reloc);
-        symbol.encode(&mut reloc);
-    }
-    custom(&mut module, "reloc.CODE", &reloc);
     custom(&mut module, "contractspecv0", &spec);
     // SCEnvMetaEntry::InterfaceVersion { protocol: 26, pre_release: 0 }
     custom(

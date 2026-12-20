@@ -3,7 +3,7 @@ use super::{
     canonical, counterexample, digest, require, satisfiable, smt_query, solver_for, Contract,
     Module, Outcome, Result, Slot, Storage,
 };
-use crate::report::{self, Counterexample, Report};
+use crate::report::{Counterexample, Report};
 use crate::spec::{Clause, Kind, Term};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{fs, path::Path};
@@ -279,9 +279,23 @@ impl<'a> Inputs<'a> {
                 [] if state.result.is_none() => Bool::from_bool(true),
                 _ => Bool::from_bool(false),
             };
+            let advice = match state.authorizations.as_slice() {
+                [] => format!(
+                    "Call auth::require(\"{}\") before any write or event.",
+                    auth.value
+                ),
+                [_] if state.late_auth => {
+                    "Move the authorization check before any write or event.".into()
+                }
+                [_] => format!(
+                    "Request authorization from the address stored in '{}'.",
+                    auth.value
+                ),
+                _ => "Request authorization exactly once.".into(),
+            };
             check(
                 format!(
-                    "Line {}   requires_auth {{ {} }} before any write or event",
+                    "Line {}   requires_auth {{ {} }}\n    {advice}",
                     auth.line, auth.value
                 ),
                 authorized,
@@ -296,20 +310,27 @@ impl<'a> Inputs<'a> {
         match (&effects.emits, &state.result) {
             (Some(event), Some(result)) => {
                 let declared = &event.value;
-                let matches = match state.events.as_slice() {
+                let (matches, advice) = match state.events.as_slice() {
                     [(topic, data)] if *topic == symbol(&declared.topic) => {
                         if declared.result {
-                            data.eq(result)
+                            (data.eq(result), "The event must carry the returned value.")
                         } else {
-                            canonical(data)
+                            (canonical(data), "The event must carry a valid u32.")
                         }
                     }
-                    _ => Bool::from_bool(false),
+                    [_] => (
+                        Bool::from_bool(false),
+                        "The event topic must match the declaration.",
+                    ),
+                    _ => (
+                        Bool::from_bool(false),
+                        "Emit the declared event exactly once.",
+                    ),
                 };
                 let payload = if declared.result { "(result)" } else { "" };
                 check(
                     format!(
-                        "Line {}   emits {{ {}{} }} exactly once",
+                        "Line {}   emits {{ {}{} }}\n    {advice}",
                         event.line, declared.topic, payload
                     ),
                     matches,
@@ -505,7 +526,7 @@ impl<'a> Inputs<'a> {
         example.render(&self.contract.name)
     }
 
-    fn prove(&self, module: &Module<'_>, hash: &str, report: Report) -> Result<String> {
+    fn prove(&self, module: &Module<'_>, hash: &str) -> Result<Proof> {
         let name = &self.contract.name;
         let domain = self.domain()?;
         let paths = module.paths_with_owner(name, &self.args, &self.before, self.owner)?;
@@ -520,20 +541,17 @@ impl<'a> Inputs<'a> {
                 .witness(&self.simple_model(&solver)?, &paths, &domain)
                 .into());
         }
-        report.verified(
-            name,
-            paths.len(),
-            Some(self.clauses(Kind::Ensures).count()),
-            domain.partition.is_none() && domain.partial,
-        );
-        report::effects(&self.contract.effects);
-        Ok(query)
+        Ok(Proof {
+            query,
+            paths: paths.len(),
+            partial: domain.partition.is_none() && domain.partial,
+        })
     }
 }
 
 /// Constructors are verified separately from u32 exports. The only permitted
 /// effect is storing exactly the supplied Address under the declared key.
-fn prove_constructor(module: &Module<'_>, key: &str, hash: &str, report: Report) -> Result<String> {
+fn prove_constructor(module: &Module<'_>, key: &str, hash: &str) -> Result<Proof> {
     let code = symbol(key);
     let address = BV::new_const("constructor_address", 64);
     let valid = super::machine::address(&address);
@@ -566,9 +584,11 @@ fn prove_constructor(module: &Module<'_>, key: &str, hash: &str, report: Report)
     if satisfiable(&solver, name)? {
         return Err(format!("  ✗ {name:<20}  Verification failed\n\n    Store the supplied Address once in '{key}' and return Void.").into());
     }
-    report.verified(name, paths.len(), None, false);
-    println!("      Stores the supplied address in {key}");
-    Ok(query)
+    Ok(Proof {
+        query,
+        paths: paths.len(),
+        partial: false,
+    })
 }
 
 struct Domain {
@@ -579,9 +599,15 @@ struct Domain {
     partial: bool,
 }
 
-/// Prove all exports before making any result available for replay.
+struct Proof {
+    query: String,
+    paths: usize,
+    partial: bool,
+}
+
+/// Check silently when looking for a counterexample to an open source proof.
 pub fn verify(wasm: &[u8], contracts: &[Contract], output: Option<&Path>) -> Result<()> {
-    verify_with_report(wasm, contracts, output, Report::default())
+    verify_all(wasm, contracts, output, None)
 }
 
 pub fn verify_with_report(
@@ -590,6 +616,15 @@ pub fn verify_with_report(
     output: Option<&Path>,
     report: Report,
 ) -> Result<()> {
+    verify_all(wasm, contracts, output, Some(report))
+}
+
+fn verify_all(
+    wasm: &[u8],
+    contracts: &[Contract],
+    output: Option<&Path>,
+    report: Option<Report>,
+) -> Result<()> {
     super::validate_contracts(contracts)?;
     let signatures = contracts
         .iter()
@@ -597,25 +632,32 @@ pub fn verify_with_report(
         .collect::<Vec<_>>();
     let module = super::decode(wasm, &signatures)?;
     let hash = digest(wasm);
-    report.module(&hash, wasm.len());
-    let mut queries = Vec::new();
+    if let Some(report) = report {
+        report.module(&hash, wasm.len());
+    }
+    let mut proofs = Vec::new();
     for contract in contracts {
-        let query = if contract.name == "__constructor" {
-            prove_constructor(&module, &contract.args[0], &hash, report)?
+        let proof = if contract.name == "__constructor" {
+            prove_constructor(&module, &contract.args[0], &hash)?
         } else {
-            Inputs::new(contract).prove(&module, &hash, report)?
+            Inputs::new(contract).prove(&module, &hash)?
         };
-        queries.push((&contract.name, query));
+        proofs.push((contract, proof));
     }
     if let Some(dir) = output {
         fs::create_dir_all(dir)?;
-        for (name, query) in queries {
-            fs::write(dir.join(format!("{name}.smt2")), query)?;
+        for (contract, proof) in &proofs {
+            fs::write(dir.join(format!("{}.smt2", contract.name)), &proof.query)?;
         }
         let mut manifest = serde_json::to_string_pretty(contracts)?;
         manifest.push('\n');
         fs::write(dir.join("spec.json"), manifest)?;
     }
-    report::complete(output);
+    // A later failure must never leave a partial list of green checkmarks.
+    if let Some(report) = report {
+        for (contract, proof) in proofs {
+            report.function(contract, proof.paths, proof.partial);
+        }
+    }
     Ok(())
 }

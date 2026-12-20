@@ -1,45 +1,22 @@
 # Verification failures
 
-Each contract here compiles to Wasm and breaks a rule it declares. Try both
-build modes on the same file without editing the working counter. These
-examples run locally and have no deploy command.
+These six contracts are valid programs. Each one breaks a rule in its
+specification. Compare both build modes on the same source, without
+editing the [working counter](../verified-counter/counter.rt).
 
-## Try both builds
+## 1. Run a verified build
 
-Check the [requirements](../README.md#requirements), then run these commands
-one at a time from `examples/verification-failures/`.
-
-```sh
-make build              # Expected to fail verification
-make build-unverified   # Compile the same file without checking its rules
-make inspect            # Show the unverified Wasm interface
-```
-
-The first command checks [wrong-increment.rt](wrong-increment.rt) and exits
-with an error. The second passes `--unverified` to the compiler.
-
-```text
-Building wrong-increment.rt
-
-  ! Verification skipped (--unverified).
-  ✓ Built out/unverified/wrong-increment.wasm (390 bytes)
-```
-
-The bug is still present. `make inspect` shows which functions the module
-exports. It cannot tell you whether their results are correct.
-
-If you built the compiler with `cargo build --locked` at the repository root,
-you can also run it directly from this directory.
+Check the [local requirements](../README.md#requirements) and start at the
+repository root. The last command **should fail**.
 
 ```sh
-../../target/debug/rattle-soroban build wrong-increment.rt
-../../target/debug/rattle-soroban build wrong-increment.rt --unverified
+cd examples/verification-failures
+make build
 ```
 
-## Compare two counterexamples
-
-A counterexample is one possible call that breaks the highlighted rule.
-The default `make build` shows what happens when the counter is missing.
+[`wrong-increment.rt`](wrong-increment.rt) adds two. Line 8 promises to
+return the old count plus one. The compiler shows an input that breaks
+that promise.
 
 ```text
 Verifying wrong-increment.rt
@@ -58,12 +35,36 @@ Verifying wrong-increment.rt
 Build failed. No new Wasm written.
 ```
 
-`count` is the storage key. Since it is absent, `old(count)` is zero.
-The rule requires a return value of one. The function adds two, returns
-two and writes two to `count` in a single operation.
+On the first call, `count` is absent and `old(count)` is zero. The expected
+result is one. The function returns two and writes two to storage.
+A failed build leaves any previous Wasm in place.
 
-Now try `make build EXAMPLE=wrong-total`. This function takes a price and
-a fee and returns just the price. It uses no storage.
+## 2. Compile the same source without verification
+
+Stay in `examples/verification-failures/` and run the unverified build.
+
+```sh
+make build-unverified
+```
+
+```text
+Building wrong-increment.rt
+
+  ! Verification skipped (--unverified).
+  ✓ Built out/unverified/wrong-increment.wasm (261 bytes)
+```
+
+The file now exists, and it still adds two. If you have Stellar CLI,
+`make inspect` displays the module's exported functions.
+
+## Compare two counterexamples
+
+The first report used storage values. To see a failure that depends only
+on arguments, try [`wrong-total.rt`](wrong-total.rt).
+
+```sh
+make build EXAMPLE=wrong-total
+```
 
 ```text
 Verifying wrong-total.rt
@@ -81,25 +82,26 @@ Verifying wrong-total.rt
 Build failed. No new Wasm written.
 ```
 
-Here the two argument values explain the failure. The fee adds one to the
-expected total. See [how to read a counterexample](../../compiler/README.md#how-to-read-a-counterexample)
-for the other fields.
+The function returns only `price`. A fee of one is enough to expose the
+missing addition. See [how to read a counterexample](../../compiler/README.md#how-to-read-a-counterexample)
+for the meaning of each row.
 
 ## Choose a failure
 
-Set `EXAMPLE` to the file name without `.rt`. The default is `wrong-increment`.
+Pass the file name without `.rt` as `EXAMPLE`. Use the same name for each
+command to keep the source and inspected module in sync.
 
-| Example | Why verification fails |
+| Source | Rule violated |
 | --- | --- |
-| [wrong-increment](wrong-increment.rt) | The function adds two while its postcondition requires one more than the old value. |
-| [wrong-total](wrong-total.rt) | The return value leaves out the fee. |
-| [extra-read](extra-read.rt) | The getter returns the right value but also looks up `bonus`, outside `reads { count }`. |
-| [missing-modifies](missing-modifies.rt) | The function writes `count` without `modifies { count }`. Mentioning `count` in `ensures` grants no write permission. |
-| [missing-auth](missing-auth.rt) | The function resets the count without calling `auth::require("owner")`. |
-| [wrong-event](wrong-event.rt) | The `Saved` event always carries zero, even when the function returns a different value. |
+| [wrong-increment](wrong-increment.rt) | `increment` adds two instead of one. This is the default. |
+| [wrong-total](wrong-total.rt) | `total` leaves the fee out of its return value. |
+| [extra-read](extra-read.rt) | `get` reads `bonus` outside `reads { count }`. |
+| [missing-modifies](missing-modifies.rt) | `save` writes `count` without declaring `modifies { count }`. |
+| [missing-auth](missing-auth.rt) | `reset` writes without calling `auth::require("owner")`. |
+| [wrong-event](wrong-event.rt) | The `Saved` event carries zero even when the method returns a different value. |
 
-To check the read restriction and inspect the resulting unverified Wasm,
-run these commands one at a time.
+For example, run these commands one at a time. The first fails, the second
+builds the unverified Wasm and the third inspects it.
 
 ```sh
 make build EXAMPLE=extra-read
@@ -107,5 +109,5 @@ make build-unverified EXAMPLE=extra-read
 make inspect EXAMPLE=extra-read
 ```
 
-Each unverified build writes its own file under `out/unverified/`. A failed
-verification leaves any previous files in place.
+Use `make build VERBOSE=1` for the proof input and diagnostics.
+All examples here run locally.

@@ -91,9 +91,9 @@ fn accepts_new_exports_and_composed_expressions() {
             storage::set("round2", base + (2 + 3));
             base + 5
         }"#;
-    let object = compile(src, false).unwrap().object;
+    let wasm = compile(src, false).unwrap().wasm;
     let exports = wasmparser::Parser::new(0)
-        .parse_all(&object)
+        .parse_all(&wasm)
         .find_map(|section| {
             if let wasmparser::Payload::ExportSection(exports) = section.unwrap() {
                 Some(exports)
@@ -112,7 +112,7 @@ fn accepts_inline_operators_and_preserves_source_lines() {
         .replace(" > ", " ≥ ")
         .replace("x ≡ result", "x ≠ (result + 1)");
     let checks = compile(&src, false).unwrap().checks.unwrap();
-    let spec = serde_json::to_value(checks).unwrap();
+    let spec = serde_json::to_value(checks.contracts).unwrap();
     let clauses = &spec[0]["clauses"];
     assert_eq!(clauses[0]["op"], "<=");
     assert_eq!(clauses[1]["op"], ">=");
@@ -128,8 +128,8 @@ fn leaves_math_operators_in_raw_strings_unchanged() {
         "\u{2261} \u{2260} \u{2265} \u{2264}"
     }"#;
     assert_eq!(
-        compile(src, false).unwrap().object,
-        compile(escaped, false).unwrap().object
+        compile(src, false).unwrap().wasm,
+        compile(escaped, false).unwrap().wasm
     );
 }
 

@@ -7,7 +7,6 @@ description = "Compile Rattle contracts for Stellar Soroban and verify the optim
 repository = "https://github.com/fazzatti/rattle-soroban"
 include = [
     "/src/**/*.rs",
-    "/src/link/*.in",
     "/Cargo.lock",
     "/README.md",
 ]

@@ -56,7 +56,7 @@ pub fn satisfiable(solver: &Solver, label: &str) -> Result<bool> {
         SatResult::Sat => Ok(true),
         SatResult::Unsat => Ok(false),
         SatResult::Unknown => Err(format!(
-            "  ? {label:<20}  Verification inconclusive\n\n    Z3 could not decide ({}).",
+            "  ? {label:<20}  Verification inconclusive\n\n    Could not finish the proof ({}).",
             solver
                 .get_reason_unknown()
                 .unwrap_or_else(|| "no reason provided".into())

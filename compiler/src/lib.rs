@@ -1,15 +1,20 @@
 //! Compiler front end and native verification for the supported Rattle dialect.
 mod compiler;
-mod object;
+mod rattle;
 pub mod report;
 mod spec;
 pub mod verifier;
+mod wasm;
 
-/// A relocatable object and optional obligations for the final linked module.
-/// Only the optimized Wasm can discharge these obligations.
+/// Compilation prepares the two proof inputs. It does not run either prover.
 pub struct Compilation {
-    pub object: Vec<u8>,
-    pub checks: Option<Vec<verifier::Contract>>,
+    pub wasm: Vec<u8>,
+    pub checks: Option<Checks>,
+}
+
+pub struct Checks {
+    pub rattle_source: String,
+    pub contracts: Vec<verifier::Contract>,
 }
 
 /// Collect checks for annotated contracts, or require them for every export.
@@ -28,11 +33,17 @@ pub fn compile(source: &str, require_proof: bool) -> Result<Compilation, String>
                 )
             })
     });
-    let checks = (require_proof || annotated)
-        .then(|| program.manifest())
-        .transpose()?;
+    let checks = if require_proof || annotated {
+        let contracts = program.manifest()?;
+        Some(Checks {
+            rattle_source: rattle::source(&program, &contracts, source)?,
+            contracts,
+        })
+    } else {
+        None
+    };
     Ok(Compilation {
-        object: object::emit(&program),
+        wasm: wasm::emit(&program),
         checks,
     })
 }
@@ -42,7 +53,7 @@ pub fn compile(source: &str, require_proof: bool) -> Result<Compilation, String>
 pub fn compile_unverified(source: &str) -> Result<Compilation, String> {
     let program = compiler::parse(source).map_err(|err| report::parse_error(source, err))?;
     Ok(Compilation {
-        object: object::emit(&program),
+        wasm: wasm::emit(&program),
         checks: None,
     })
 }

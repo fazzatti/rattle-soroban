@@ -1,3 +1,5 @@
+mod prover;
+
 use rattle_soroban::{
     compile, compile_unverified,
     report::{self, Report},
@@ -7,6 +9,7 @@ use rattle_soroban::{
 use std::{
     env, fs,
     io::Write,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -17,11 +20,12 @@ const USAGE: &str = "Rattle Soroban
   rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
   rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
 
-  Build verifies every function by default.
+  Build checks the Rattle model and optimized Wasm by default.
+  Verify rechecks only the Wasm against a saved specification.
   --unverified      Skip verification and write to out/unverified/ by default
   --smt-dir <dir>   Save proof queries and the specification after verification
   -o <file.wasm>    Choose where to write the compiled Wasm
-  --verbose         Show the Wasm hash, Z3 version and proof details";
+  --verbose         Show Rattle / AnTT diagnostics, Wasm hash, Z3 version and proof details";
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
@@ -61,12 +65,14 @@ fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
             _ => return Err(USAGE.into()),
         }
     }
-    println!("Verifying {wasm} against {spec}\n");
+    println!("Verifying {wasm} against {spec} (Wasm only)\n");
     let manifest = fs::read(&spec).map_err(|e| format!("Cannot read {spec}. {e}"))?;
     let declarations: Vec<Contract> = serde_json::from_slice(&manifest)
         .map_err(|e| format!("Invalid specification in {spec}. {e}"))?;
     let bytes = fs::read(&wasm).map_err(|e| format!("Cannot read {wasm}. {e}"))?;
-    verify_with_report(&bytes, &declarations, output.as_deref(), report)
+    verify_with_report(&bytes, &declarations, output.as_deref(), report)?;
+    report::complete(output.as_deref());
+    Ok(())
 }
 
 fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
@@ -127,12 +133,43 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
         report::skipped();
     }
     let temp = env::temp_dir().join(format!("rattle-soroban-{}", std::process::id()));
-    fs::create_dir(&temp)?;
-    let linked = link(&temp, &compilation.object);
+    fs::DirBuilder::new().mode(0o700).create(&temp)?;
+    let built = (|| -> BuildResult<_> {
+        let temp = temp.canonicalize()?;
+        let proof = compilation
+            .checks
+            .map(|checks| {
+                prover::prove(&checks.rattle_source, &temp, report.verbose)
+                    .map(|verdict| (checks, verdict))
+            })
+            .transpose()?;
+        Ok((optimize(&temp, &compilation.wasm)?, proof))
+    })();
     fs::remove_dir_all(temp)?;
-    let wasm = linked?;
-    if let Some(checks) = compilation.checks {
-        verify_with_report(&wasm, &checks, smt.as_deref(), report)?;
+    let (wasm, proof) = built?;
+    if let Some((checks, verdict)) = proof {
+        if let prover::Verdict::Unproved(error) = verdict {
+            // A failed tactic need not mean the property is false. Try to
+            // supply an independent Wasm counterexample, never publish files.
+            if report.verbose {
+                println!("  Optimized Wasm");
+                if let Err(witness) = verify_with_report(&wasm, &checks.contracts, None, report) {
+                    return Err(format!("{witness}\n\n{error}").into());
+                }
+            } else {
+                rattle_soroban::verifier::verify(&wasm, &checks.contracts, None)?;
+            }
+            return Err(error.into());
+        }
+        if report.verbose {
+            report::success("  ✓ Rattle / AnTT         Numeric model verified");
+            println!("\n  Optimized Wasm");
+        }
+        verify_with_report(&wasm, &checks.contracts, smt.as_deref(), report)?;
+        if let Some(dir) = &smt {
+            fs::write(dir.join("model.rt"), checks.rattle_source)?;
+        }
+        report::complete(smt.as_deref());
     } else if report.verbose {
         println!("  SHA-256  {}\n", digest(&wasm));
     }
@@ -145,42 +182,38 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
     Ok(())
 }
 
-/// Give the Stellar CLI an isolated Cargo link target. No generated Rust source,
-/// stale contract artifact or shared target directory enters the build.
-fn link(dir: &Path, object: &[u8]) -> BuildResult<Vec<u8>> {
-    let dir = dir.canonicalize()?;
-    fs::create_dir(dir.join("src"))?;
-    fs::write(dir.join("Cargo.toml"), include_str!("link/Cargo.toml.in"))?;
-    fs::write(dir.join("Cargo.lock"), include_str!("link/Cargo.lock.in"))?;
-    fs::write(dir.join("build.rs"), include_str!("link/build.rs"))?;
-    fs::write(dir.join("src/lib.rs"), include_str!("link/lib.rs"))?;
-    fs::write(dir.join("contract.o"), object)?;
-    let build = Command::new("stellar")
+fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
+    fs::write(dir.join("input.wasm"), wasm)?;
+    let bundled = env::current_exe()?.with_file_name("stellar");
+    let optimizer = if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from("stellar")
+    };
+    let build = Command::new(optimizer)
         .args([
             "contract",
-            "build",
-            "--optimize",
-            "--locked",
-            "--out-dir",
-            "dist",
+            "optimize",
+            "--wasm",
+            "input.wasm",
+            "--wasm-out",
+            "output.wasm",
         ])
-        .env("RATTLE_OBJECT", dir.join("contract.o"))
-        .env("CARGO_TARGET_DIR", dir.join("target"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .output()
         .map_err(|err| {
             format!("Cannot run the Stellar CLI. Check that stellar is on your PATH. {err}")
         })?;
     if !build.status.success() {
         return Err(format!(
-            "  ✗ Stellar CLI could not link the contract ({}).\n\n{}{}",
+            "  ✗ Stellar CLI could not optimize the contract ({}).\n\n{}{}",
             build.status,
             String::from_utf8_lossy(&build.stdout),
             String::from_utf8_lossy(&build.stderr)
         )
         .into());
     }
-    Ok(fs::read(dir.join("dist/rattle_contract.wasm"))?)
+    Ok(fs::read(dir.join("output.wasm"))?)
 }
 
 /// Avoid replacing a previous successful build with a partial file.

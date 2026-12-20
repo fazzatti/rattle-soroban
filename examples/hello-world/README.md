@@ -1,26 +1,42 @@
 # Hello World
 
-Check the [example requirements](../README.md#requirements), then run
-these commands from `examples/hello-world/` on Stellar Testnet.
+[`hello.rt`](hello.rt) exports one function, `hello()`, which returns
+`Hello, World!`. Use this example to try the deploy and invoke commands.
+
+## Build locally
+
+Check the [requirements](../README.md#requirements) and start at the
+repository root.
+
+```sh
+cd examples/hello-world
+make build
+```
+
+The compiler writes `out/hello.wasm`. Expect `Verification skipped` because
+the verifier currently checks numeric results. The Makefile uses
+`--unverified` for this string contract, so `make build-unverified` produces
+the same file. Use the [verified counter](../verified-counter/README.md)
+to try a checked build.
+
+With Stellar CLI installed, `make inspect` shows the `hello` signature.
+
+## Deploy and invoke
+
+Stay in `examples/hello-world/`. These commands submit Stellar Testnet
+transactions using the `rattle-hello` identity.
 
 ```sh
 make deploy
 make hello
 ```
 
-`make deploy` builds [hello.rt](hello.rt), deploys a fresh instance and
-saves its ID in `out/contract-id.txt`. The [script](testnet.sh) uses the CLI
-identity `rattle-hello` and creates and funds it if missing.
+The [invocation script](testnet.sh) checks that the response matches
+the greeting below.
 
-`make hello` submits one call to `hello()` on the saved instance. It checks
-the result and prints `Hello, World!`.
+```text
+Hello, World!
+```
 
-## Local tools
-
-- `make build` and `make build-unverified` both write `out/hello.wasm` without deploying.
-- `make inspect` shows the contract interface in the existing Wasm.
-
-The verifier supports `u32` results only. Hello World returns a string, so
-the Makefile passes `--unverified -o out/hello.wasm` explicitly. The message
-`Verification skipped` is expected, including during `make deploy`.
-See the [verified counter](../verified-counter/README.md) for inline proofs.
+Run `make hello` again to reuse the contract ID in `out/contract-id.txt`.
+See [Testnet setup](../README.md#deploy-to-testnet) for identity and funding details.

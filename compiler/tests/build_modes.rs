@@ -1,4 +1,4 @@
-//! The same source must reach the linker in both modes. Only the default
+//! The same source must reach the optimizer in both modes. Only the default
 //! build may report a proof or publish to the default verified location.
 #[path = "support/case.rs"]
 mod case;
@@ -89,6 +89,10 @@ fn the_unverified_increment_is_written_separately_and_labeled() {
 fn the_default_build_requires_the_owner_check() {
     let case = Case::new();
     let error = case.build(MISSING_AUTH, &[], Some("requires_auth { owner }"));
+    assert!(
+        error.contains("Call auth::require(\"owner\") before any write or event."),
+        "{error}"
+    );
     assert!(error.contains("Auth calls     0"), "{error}");
     assert!(!case.out().exists());
 }
@@ -142,6 +146,10 @@ fn the_unverified_build_accepts_an_undeclared_write() {
 fn the_default_build_checks_the_event_payload() {
     let case = Case::new();
     let error = case.build(WRONG_EVENT, &[], Some("emits { Saved(result) }"));
+    assert!(
+        error.contains("The event must carry the returned value."),
+        "{error}"
+    );
     assert!(error.contains("Event Saved"), "{error}");
     assert!(!case.out().exists());
 }
