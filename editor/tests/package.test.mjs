@@ -47,6 +47,12 @@ test('the VSIX has one platform-neutral server and no runtime npm installation',
   assert.ok(!manifest.files.some(f => f.includes('*') || f.includes('node_modules')));
 });
 
+test('the bundled client does not ship the external server launcher or process-tree utilities', async () => {
+  const client = (await file('dist/extension.js')).toString();
+  assert.doesNotMatch(client, /vscode-languageclient\/lib\/node\/|taskkill|terminateTree|\/bin\/sh/);
+  assert.deepEqual(client.match(/require\("(?:node:)?child_process"\)/g), ['require("node:child_process")']);
+});
+
 test('the verification theme is confined to the output channel', () => {
   const output = manifest.contributes.languages.find(lang => lang.id === 'rattle-verification');
   assert.deepEqual(output.extensions, []);

@@ -1,7 +1,7 @@
 {
   "name": "rattle-soroban",
   "displayName": "Rattle for Soroban",
-  "description": "Write Rattle smart contracts for Stellar with live diagnostics, IntelliSense, navigation and foldable verification clauses.",
+  "description": "Language support for Rattle (.rt) on Soroban with live diagnostics, code completion, SDK navigation and on-demand verification.",
   "version": "0.1.0",
   "publisher": "fazzatti",
   "license": "MIT",
@@ -10,7 +10,7 @@
     "url": "https://github.com/fazzatti/rattle-soroban.git",
     "directory": "editor"
   },
-  "homepage": "https://github.com/fazzatti/rattle-soroban",
+  "homepage": "https://github.com/fazzatti/rattle-soroban/tree/main/editor",
   "bugs": {
     "url": "https://github.com/fazzatti/rattle-soroban/issues"
   },
@@ -19,16 +19,13 @@
   },
   "categories": [
     "Programming Languages",
-    "Linters",
     "Snippets"
   ],
   "keywords": [
-    "Rattle",
-    "Stellar",
-    "Soroban",
-    "smart contracts",
-    "formal verification",
-    "IntelliSense"
+    "soroban",
+    "stellar",
+    "language server",
+    "formal verification"
   ],
   "icon": "assets/icon.png",
   "galleryBanner": {
@@ -205,7 +202,7 @@
     "test": "cargo test --locked --manifest-path server/Cargo.toml && npm run build && npm run test:client",
     "test:client": "node --test tests/*.test.mjs",
     "test:host": "node scripts/test-host.mjs",
-    "package": "vsce package --no-dependencies --out ../target/rattle-soroban.vsix"
+    "package": "npm run build && node scripts/package.mjs"
   },
   "overrides": {
     "@vscode/vsce": {

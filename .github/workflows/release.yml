@@ -111,7 +111,7 @@ jobs:
           cargo clippy --manifest-path server/Cargo.toml --locked --all-targets -- -D warnings
           npm run package
           npm run test:client
-      - name: Check the extension identity and version
+      - name: Check VSIX contents and report SHA-256
         run: python3 release/marketplace.py check target/rattle-soroban.vsix
       - name: Install and test the packaged extension in VS Code
         working-directory: editor

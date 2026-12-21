@@ -1,13 +1,18 @@
 # Rattle for Soroban
 
-Write Stellar smart contracts in `.rt` files. See syntax and type errors as you
-edit, complete Soroban calls and fold a method’s verification rules without
-hiding the implementation.
+Edit Rattle contracts for Soroban on Stellar in `.rt` files. See syntax and
+type errors as you type, complete SDK calls and fold a method’s verification
+rules without hiding its implementation.
 
-The extension includes its own language server. Editing works offline in
-desktop VS Code 1.110 and later, including Restricted Mode. You only need
-the [Rattle Soroban compiler](https://github.com/fazzatti/rattle-soroban#quick-start)
-to run formal verification.
+Editing works offline in desktop VS Code 1.110 and later, including
+Restricted Mode. A worker runs the bundled WebAssembly language server
+locally. SDK definitions come from a read-only copy of the Rust source.
+
+Formal verification is optional. When you choose **Verify** on a saved
+file in a trusted workspace, the extension runs the separately installed
+[Rattle Soroban compiler](https://github.com/fazzatti/rattle-soroban#quick-start)
+with the file path and, for a single method, its name. The extension
+does not install the compiler, upload your source or submit transactions.
 
 ## Try it
 

@@ -39,6 +39,14 @@ async function start() {
   assert.ok(realpathSync(extension.extensionPath).startsWith(realpathSync(process.env.RATTLE_EXTENSIONS_DIR)));
   await eventually('activation on .rt', () => extension.isActive);
   assert.equal(extension.packageJSON.main, './dist/extension.js');
+  assert.equal(extension.packageJSON.scripts, undefined);
+  assert.equal(extension.packageJSON.devDependencies, undefined);
+  assert.equal(extension.packageJSON.overrides, undefined);
+  assert.equal(extension.packageJSON.files, undefined);
+  assert.equal(extension.packageJSON.license, 'SEE LICENSE IN LICENSE.txt');
+  const license = await workspace.fs.readFile(Uri.joinPath(extension.extensionUri, 'LICENSE.txt'));
+  assert.match(Buffer.from(license).toString(), /^MIT License/);
+  console.log('PASS  Installed manifest has no build hooks and points to the bundled MIT license');
   const rattle = extension.packageJSON.contributes.languages.find(lang => lang.id === editor.document.languageId);
   const dark = await workspace.fs.readFile(Uri.joinPath(extension.extensionUri, rattle.icon.dark));
   const light = await workspace.fs.readFile(Uri.joinPath(extension.extensionUri, rattle.icon.light));

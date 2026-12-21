@@ -3,7 +3,9 @@ const { Worker, MessageChannel } = require('node:worker_threads');
 const { join, basename } = require('node:path');
 const { readFile } = require('node:fs/promises');
 const { PortMessageReader, PortMessageWriter } = require('vscode-jsonrpc/node');
-const { LanguageClient, State } = require('vscode-languageclient/node');
+// The common client accepts our message ports directly. The Node client
+// also bundles launchers and process-tree termination for external servers.
+const { LanguageClient, State } = require('vscode-languageclient');
 const { findCompiler, unavailable, currentTarget, verify } = require('./verify');
 const { registerConditions } = require('./conditions');
 
@@ -190,7 +192,10 @@ async function activate(context) {
     vscode.commands.registerCommand('rattle.unfoldSpecifications', () => foldSpecifications(false)),
     vscode.commands.registerCommand('rattle.verify', () => verifyCurrent(output)),
     vscode.commands.registerCommand('rattle.verifyFunction', target => verifyCurrent(output, target ?? null)),
-    vscode.commands.registerCommand('rattle.restartServer', () => client.restart()),
+    vscode.commands.registerCommand('rattle.restartServer', async () => {
+      await client.stop();
+      await client.start();
+    }),
   );
   await client.start();
   registerConditions(context, vscode, client, log);
