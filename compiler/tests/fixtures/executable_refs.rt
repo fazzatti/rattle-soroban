@@ -1,0 +1,68 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A publisher updates code shared by all deployments that follow a tag.
+// Use a separate publisher per trust domain.
+#[instance] static Publisher: Address;
+#[executable_ref] static Release: Table<String, BytesN<32>>;
+
+#[contract]
+pub fn __constructor(owner: Address)
+    modifies { Publisher }
+    ensures { Publisher == owner }
+{
+    Publisher.set(owner);
+}
+
+#[contract]
+pub fn publish(tag: String, hash: BytesN<32>)
+    requires_auth { Publisher }
+    modifies { Release[tag] }
+    ensures { Release.has(tag) && Release[tag] == hash }
+{
+    Publisher.get().require_auth();
+    Release.set(tag, hash);
+}
+
+#[contract]
+pub fn lookup(tag: String) -> Option<BytesN<32>>
+    reads { Release[tag] }
+    ensures { result.is_some() == Release.has(tag) }
+    ensures { !Release.has(tag) || result.unwrap() == Release[tag] }
+{
+    if Release.has(tag) { Some(Release.get(tag)) } else { None }
+}
+
+#[contract]
+pub fn renew(tag: String)
+    requires_auth { Publisher }
+    modifies { Release[tag] }
+    ensures { Release[tag] == old(Release[tag]) }
+{
+    Publisher.get().require_auth();
+    ensure!(Release.has(tag), 1);
+    Release.extend_ttl_v2(tag, 50_000, 100, 40_000);
+}
+
+#[contract]
+pub fn deploy(tag: String, salt: BytesN<32>, args: Vec<Val>) -> Address
+    requires_auth { Publisher }
+    traps_if { !Release.has(tag) }
+    uses { deployer::create_external_ref_contract(env::current_contract_address(), env::current_contract_address(), tag, salt, args) }
+{
+    Publisher.get().require_auth();
+    ensure!(Release.has(tag), 1);
+    let parent = env::current_contract_address();
+    deployer::create_external_ref_contract(parent, parent, tag, salt, args)
+}
+
+#[contract]
+pub fn follow(owner: Address, tag: String)
+    requires_auth { Publisher }
+    traps_if { owner == env::current_contract_address() }
+    uses { deployer::update_current_contract_executable_ref(owner, tag) }
+{
+    Publisher.get().require_auth();
+    ensure!(owner != env::current_contract_address(), 2);
+    deployer::update_current_contract_executable_ref(owner, tag);
+}

@@ -1,0 +1,171 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A SAC administrator wrapper with a cumulative issuance cap, optional
+// allowlist, blocklist and checkpointed delegated voting units.
+#[instance] static Asset: Address;
+#[instance] static Admin: Address;
+#[instance] static Cap: i128;
+#[instance] static Issued: i128;
+#[instance] static Paused: bool;
+#[instance] static Restricted: bool;
+#[persistent] static Allowed: Table<Address, bool>;
+#[persistent] static Blocked: Table<Address, bool>;
+#[persistent] static Delegate: Table<Address, Address>;
+#[persistent] static Votes: Table<(Address, u32), i128>;
+#[persistent] static Last: Table<Address, u32>;
+#[persistent] static Units: Table<Address, i128>;
+
+#[contract] pub fn __constructor(admin: Address, asset: Address, cap: i128, restricted: bool)
+    modifies { Admin, Asset, Cap, Issued, Paused, Restricted }
+    ensures { Cap == cap && Issued == 0 && Admin == admin && Asset == asset }
+    traps_if { cap <= 0 }
+{
+    ensure!(cap > 0, 1);
+    Admin.set(admin);
+    Asset.set(asset);
+    Cap.set(cap);
+    Issued.set(0);
+    Paused.set(false);
+    Restricted.set(restricted);
+}
+
+#[contract] pub fn set_policy(account: Address, allow: bool, block: bool)
+    requires_auth { Admin }
+    modifies { Allowed[account], Blocked[account] }
+    calls { token::set_authorized(Asset, account, (!Restricted || allow) && !block) }
+    ensures { Allowed[account] == allow && Blocked[account] == block }
+{
+    Admin.get().require_auth();
+    Allowed.set(account,allow);
+    Blocked.set(account,block);
+    token::set_authorized(Asset.get(), account, (!Restricted.get() || allow) && !block);
+}
+
+#[contract] pub fn pause(stop: bool)
+    requires_auth { Admin }
+    modifies { Paused }
+    ensures { Paused == stop }
+{
+    Admin.get().require_auth();
+    Paused.set(stop);
+}
+
+fn checkpoint(account: Address, delta: i128) {
+    let next = Votes.get_or((account,Last.get_or(account,0)),0) + delta;
+    ensure!(next >= 0, 1);
+    let now = ledger::sequence();
+    Last.set(account, now);
+    Votes.set((account, now), next);
+}
+
+#[contract] pub fn mint(to: Address, amount: i128)
+    requires_auth { Admin }
+    modifies { Issued, Units[to], Last, Votes }
+    calls { token::mint(Asset, to, amount) }
+    traps_if { Paused || Blocked[to] || Restricted && !Allowed[to] }
+    traps_if { amount <= 0 || Issued + amount > Cap }
+    ensures { Issued == old(Issued) + amount }
+    ensures { Issued <= Cap }
+    ensures { Units[to] == old(Units[to]) + amount }
+{
+    Admin.get().require_auth();
+    ensure!(!Paused.get() && !Blocked.get_or(to,false), 2);
+    ensure!(!Restricted.get() || Allowed.get_or(to,false), 3);
+    let next = Issued.get() + amount;
+    ensure!(amount > 0 && next <= Cap.get(), 4);
+    Issued.set(next);
+    Units.set(to,Units.get_or(to,0) + amount);
+    checkpoint(Delegate.get_or(to,to),amount);
+    token::mint(Asset.get(),to,amount);
+}
+
+#[contract] pub fn delegate(account: Address, to: Address)
+    requires_auth { account }
+    modifies { Delegate[account], Last, Votes }
+    ensures { Delegate[account] == to }
+{
+    account.require_auth();
+    let previous = Delegate.get_or(account,account);
+    ensure!(previous != to, 5);
+    let amount = Units.get_or(account,0);
+    checkpoint(previous,-amount);
+    checkpoint(to,amount);
+    Delegate.set(account,to);
+}
+
+#[contract] pub fn units_at_checkpoint(account: Address, at: u32) -> i128
+    reads { Votes[(account,at)] }
+    traps_if { at >= ledger::sequence() }
+    ensures { result == Votes[(account,at)] }
+{
+    ensure!(at < ledger::sequence(),6);
+    Votes.get((account,at))
+}
+
+#[contract] pub fn clawback(account: Address, amount: i128)
+    requires_auth { Admin }
+    modifies { Units[account], Last, Votes }
+    calls { token::clawback(Asset, account, amount) }
+    ensures { Units[account] == old(Units[account]) - amount }
+    traps_if { amount <= 0 || amount > Units[account] }
+{
+    Admin.get().require_auth();
+    let current = Units.get_or(account,0);
+    ensure!(amount > 0 && current >= amount, 1);
+    checkpoint(Delegate.get_or(account,account),-amount);
+    Units.set(account,current - amount);
+    token::clawback(Asset.get(),account,amount);
+}
+
+#[contract] pub fn migrate(next: Address)
+    requires_auth { Admin }
+    calls { token::set_admin(Asset,next) }
+    modifies { Admin }
+    ensures { Admin == next }
+{
+    Admin.get().require_auth();
+    token::set_admin(Asset.get(),next);
+    Admin.set(next);
+}
+
+
+#[contract] pub fn info(account: Address) -> (Address, bool)
+    reads { Asset }
+    calls { token::admin(Asset), token::authorized(Asset, account) }
+    ensures { result.0 == response(0) && result.1 == response(1) }
+{
+    let asset = Asset.get();
+    (token::admin(asset),token::authorized(asset,account))
+}
+
+#[contract] pub fn mandate(holder: Address, amount: i128, until: u32) -> i128
+    requires_auth { holder }
+    reads { Asset }
+    calls {
+        token::approve(Asset, holder, env::current_contract_address(), amount, until),
+        token::allowance(Asset, holder, env::current_contract_address())
+    }
+    ensures { result == response(1) && result == amount }
+{
+    holder.require_auth();
+    let me = env::current_contract_address();
+    token::approve(Asset.get(), holder, me, amount, until);
+    let allowance = token::allowance(Asset.get(),holder,me);
+    assert!(allowance == amount);
+    allowance
+}
+
+#[contract] pub fn burn_allowed(holder: Address, amount: i128)
+    requires_auth { Admin }
+    modifies { Units[holder], Last, Votes }
+    calls { token::burn_from(Asset, env::current_contract_address(), holder, amount) }
+    traps_if { Paused || amount <= 0 || amount > Units[holder] }
+    ensures { Units[holder] == old(Units[holder]) - amount }
+{
+    Admin.get().require_auth();
+    ensure!(!Paused.get() && amount > 0 && amount <= Units.get_or(holder,0), 1);
+    Units.set(holder, Units.get(holder) - amount);
+    checkpoint(Delegate.get_or(holder,holder), -amount);
+    token::burn_from(Asset.get(), env::current_contract_address(), holder, amount);
+}

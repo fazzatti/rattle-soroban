@@ -1,0 +1,49 @@
+[workspace]
+members = [
+    "access",
+    "account",
+    "amounts",
+    "arithmetic",
+    "buffer",
+    "clients",
+    "cross",
+    "diagnostics",
+    "factory",
+    "fallible",
+    "fixed",
+    "groups",
+    "journal",
+    "leases",
+    "limits",
+    "literals",
+    "maps",
+    "nested",
+    "payloads",
+    "random",
+    "records",
+    "representations",
+    "routing",
+    "scalars",
+    "signatures",
+    "state",
+    "tokens",
+    "values",
+    "vectors",
+    "wide",
+    "words",
+]
+resolver = "2"
+
+[workspace.dependencies]
+soroban-sdk = "=30.1.0"
+
+# Match Soroban's release profile, including checked arithmetic.
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+panic = "abort"
+codegen-units = 1
+lto = true
+debug-assertions = false

@@ -1,6 +1,6 @@
 //! Symbolic execution of validated integer Wasm with Soroban instance storage.
 //! Values on the stack retain their actual Wasm widths throughout execution.
-use super::wasm::{Host, Module};
+use super::wasm::{Host, Module, StorageOp};
 use super::{require, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use wasmparser::Operator;
@@ -61,14 +61,12 @@ struct State {
 
 impl State {
     fn pop(&mut self) -> Result<BV> {
-        self.stack
-            .pop()
-            .ok_or_else(|| "missing Wasm operand".into())
+        Ok(self.stack.pop().ok_or("missing Wasm operand")?)
     }
 
     fn host(&mut self, call: Host) -> Result<()> {
         match call {
-            Host::Has | Host::Get | Host::Put => return self.ledger(call),
+            Host::Storage(access) => return self.ledger(access),
             Host::Auth => {
                 let owner = self.pop()?;
                 self.out.late_auth |= !self.out.writes.is_empty() || !self.out.events.is_empty();
@@ -114,9 +112,9 @@ impl State {
             .ok_or_else(|| "unrecognized event topics vector".into())
     }
 
-    fn ledger(&mut self, call: Host) -> Result<()> {
+    fn ledger(&mut self, call: StorageOp) -> Result<()> {
         let kind = self.pop()?;
-        let new = (call == Host::Put).then(|| self.pop()).transpose()?;
+        let new = (call == StorageOp::Put).then(|| self.pop()).transpose()?;
         let key = self
             .pop()?
             .simplify()
@@ -124,7 +122,7 @@ impl State {
             .ok_or("dynamic storage key")?;
         let s = &mut self.out;
         // Probing a key for presence reveals storage even on the absent path.
-        if matches!(call, Host::Has | Host::Get) {
+        if matches!(call, StorageOp::Has | StorageOp::Get) {
             s.reads.insert(key);
         }
         // A bad access makes the path a counterexample. Keep a dummy value
@@ -146,13 +144,13 @@ impl State {
             }
         };
         let result = match call {
-            Host::Has => slot.present.ite(&BV::from_u64(1, 64), &BV::from_u64(0, 64)),
-            Host::Get => {
+            StorageOp::Has => slot.present.ite(&BV::from_u64(1, 64), &BV::from_u64(0, 64)),
+            StorageOp::Get => {
                 s.accesses_ok = Bool::and(&[&s.accesses_ok, &slot.present]);
                 s.invalid_read = Bool::or(&[&s.invalid_read, &correct_type(&slot.raw).not()]);
                 slot.raw.clone()
             }
-            Host::Put => {
+            StorageOp::Put => {
                 let raw = new.ok_or("missing storage value")?;
                 s.accesses_ok = Bool::and(&[&s.accesses_ok, &correct_type(&raw)]);
                 *slot = Slot {
@@ -162,34 +160,47 @@ impl State {
                 s.writes.push(key);
                 BV::from_u64(2, 64) // Soroban Void
             }
-            _ => unreachable!("only storage calls reach ledger"),
         };
         self.stack.push(result);
         Ok(())
     }
 
     fn binary(&mut self, op: &Operator<'_>) -> Result<()> {
-        use Operator::*;
+        let instruction = binary_operation(op)?;
         let b = self.pop()?;
         let a = self.pop()?;
-        let result = match op {
-            I32Eq | I64Eq => boolean(a.eq(&b)),
-            I32Ne | I64Ne => boolean(a.eq(&b).not()),
-            I64LtU => boolean(a.bvult(&b)),
-            I64GtU => boolean(a.bvugt(&b)),
-            I64LeU => boolean(a.bvule(&b)),
-            I64GeU => boolean(a.bvuge(&b)),
-            I64Add => a.bvadd(&b),
-            I64And => a.bvand(&b),
-            I64Or => a.bvor(&b),
-            // Wasm masks shift counts, while SMT bit-vector shifts do not.
-            I64Shl => a.bvshl(b.bvand(63u64)),
-            I64ShrU => a.bvlshr(b.bvand(63u64)),
-            _ => return Err(format!("unmodeled instruction {op:?}").into()),
-        };
-        self.stack.push(result);
+        self.stack.push(instruction(a, b));
         Ok(())
     }
+
+    fn finish(&mut self) -> Result<()> {
+        let result = self.pop()?;
+        let valid = self.stack.is_empty() && result.get_size() == 64;
+        require(valid, "expected one i64 result")?;
+        self.out.result = Some(result);
+        Ok(())
+    }
+}
+
+/// The decoder and interpreter use the same closed set of binary
+/// operations. An instruction cannot pass validation without a model.
+pub(super) fn binary_operation(op: &Operator<'_>) -> Result<fn(BV, BV) -> BV> {
+    use Operator::*;
+    Ok(match op {
+        I32Eq | I64Eq => |a, b| boolean(a.eq(&b)),
+        I32Ne | I64Ne => |a, b| boolean(a.eq(&b).not()),
+        I64LtU => |a, b| boolean(a.bvult(&b)),
+        I64GtU => |a, b| boolean(a.bvugt(&b)),
+        I64LeU => |a, b| boolean(a.bvule(&b)),
+        I64GeU => |a, b| boolean(a.bvuge(&b)),
+        I64Add => |a, b| a.bvadd(&b),
+        I64And => |a, b| a.bvand(&b),
+        I64Or => |a, b| a.bvor(&b),
+        // Wasm masks shift counts, while SMT bit-vector shifts do not.
+        I64Shl => |a, b| a.bvshl(b.bvand(63u64)),
+        I64ShrU => |a, b| a.bvlshr(b.bvand(63u64)),
+        _ => return Err(format!("unsupported opcode {op:?} (unmodeled instruction)").into()),
+    })
 }
 
 impl Module<'_> {
@@ -301,11 +312,7 @@ impl Module<'_> {
                 }
             }
             if pc == f.ops.len() {
-                require(
-                    state.stack.len() == 1 && state.stack[0].get_size() == 64,
-                    "expected one i64 result",
-                )?;
-                state.out.result = Some(state.pop()?);
+                state.finish()?;
             }
             paths.push(state.out);
         }

@@ -1,0 +1,304 @@
+//! Frame conditions are upper bounds. Authorizations, typed contract calls
+//! and published events are ordered, exact traces on every successful path.
+use super::*;
+
+fn label(rule: &Rule) -> String {
+    format!("Line {}   {} {{ {} }}", rule.line, rule.kind, rule.text)
+}
+
+// A suggested frame must be valid in a specification. A body's local
+// variables are out of scope there, so never guess an indexed key.
+fn frame_hint(defs: &Defs, method: &str, key: &str) -> Option<String> {
+    let slot = &defs.storage[key];
+    if !slot.keys.is_empty() {
+        return None;
+    }
+    match &slot.layout {
+        KeyLayout::Declared => Some(key.into()),
+        KeyLayout::Symbol(symbol) => {
+            let domain = ["temporary", "persistent", "instance"][slot.domain as usize];
+            let args = &defs.functions[method].args;
+            for (id, (ty, expr)) in &defs.constants {
+                if *ty != Ty::Symbol || args.iter().any(|(name, _)| name == id) {
+                    continue;
+                }
+                if let syn::Expr::Macro(m) = expr {
+                    if m.mac
+                        .parse_body::<syn::LitStr>()
+                        .is_ok_and(|s| s.value() == *symbol)
+                    {
+                        return Some(format!("{domain}[{id}]"));
+                    }
+                }
+            }
+            let literal = if symbol.len() <= 9 {
+                "symbol_short"
+            } else {
+                "symbol"
+            };
+            Some(format!("{domain}[{literal}!({symbol:?})]"))
+        }
+        _ => None,
+    }
+}
+
+// Ordinary frames allow the named key in the selected reads/modifies
+// group. A keyed lifetime call pins the operation as well as its arguments.
+pub(super) fn matches_frame(op: &Op, permission: &Op) -> bool {
+    match (op, permission) {
+        (Op::Storage(name, _), Op::Storage(key, access))
+            if matches!(access.as_str(), "read" | "any") =>
+        {
+            name == key
+        }
+        _ => op == permission,
+    }
+}
+
+fn permitted(op: &Op, args: &[Value], allowed: &Effect) -> Bool {
+    if !matches_frame(op, &allowed.op) {
+        return boolean(false);
+    }
+    match &allowed.op {
+        Op::Storage(_, access) if access == "any" => return boolean(true),
+        // A storage frame names just the key. A complete operation also
+        // compares the threshold, extension period and any supplied limits.
+        Op::Storage(_, access) if access == "read" => {}
+        _ if args.len() != allowed.args.len() => return boolean(false),
+        _ => {}
+    }
+    all(&args
+        .iter()
+        .zip(&allowed.args)
+        .map(|(a, b)| {
+            if a.ty == b.ty {
+                a.eq(b)
+            } else {
+                boolean(false)
+            }
+        })
+        .collect::<Vec<_>>())
+}
+
+impl Execution<'_> {
+    // Index the declarations, even when an earlier call is skipped. A single
+    // declaration can be implemented by distinct sites on different paths.
+    // Compare their positions in the executed trace, as in check_effects.
+    fn bind_response(&self, declaration: &Effect, position: &Int) -> Option<(Bool, Value)> {
+        let mut index = Int::from(0);
+        let mut choices = Vec::new();
+        let mut result = None;
+        let calls = self
+            .effects
+            .iter()
+            .filter(|e| matches!(e.op, Op::External(_)));
+        for (call, value) in calls.zip(&self.responses) {
+            if call.op == declaration.op {
+                let selected = all(&[call.active.clone(), index.eq(position)]).simplify();
+                result = Some(match result {
+                    None => value.clone(),
+                    Some(previous) => Value::branch(&selected, value, &previous),
+                });
+                choices.push(selected);
+            }
+            index += call.active.ite(&Int::from(1), &Int::from(0));
+        }
+        // Even if a later call occupies the same position, a skipped
+        // declaration has no response. check_effects also proves arguments.
+        result.map(|v| {
+            (
+                all(&[declaration.active.clone(), any(&choices)]).simplify(),
+                v,
+            )
+        })
+    }
+
+    pub(super) fn check_effects(&mut self) -> Res<()> {
+        let success = all(&self.guards);
+        let mut expected: BTreeMap<&str, Vec<Effect>> = BTreeMap::new();
+        let mut labels = BTreeMap::new();
+        let mut call_position = Int::from(0);
+        for rule in &self.method.rules {
+            let kind = rule.kind.as_str();
+            labels.insert(kind, label(rule));
+            match kind {
+                "requires" => {
+                    let v = self
+                        .spec(&rule.condition, Phase::Precondition)?
+                        .pop()
+                        .unwrap();
+                    self.premises.push(v.test());
+                    self.equalities.extend(v.equalities());
+                }
+                "traps_if" => {
+                    let v = self.spec(&rule.condition, Phase::Before)?.pop().unwrap();
+                    self.obligations.push(Obligation {
+                        label: label(rule),
+                        holds: success.implies(v.test().not()),
+                    });
+                }
+                "ensures" => {}
+                _ => {
+                    let target = expected.entry(kind).or_default();
+                    for limit in &rule.limits {
+                        let ok = self.spec(limit, Phase::Before)?.pop().unwrap().test();
+                        self.obligations.push(Obligation {
+                            label: format!("{} exceeds the stated bound", label(rule)),
+                            holds: success.implies(ok),
+                        });
+                    }
+                    for entry in &rule.effects {
+                        let active = if entry.when.is_empty() {
+                            boolean(true)
+                        } else {
+                            self.spec(&entry.when, Phase::Before)?.pop().unwrap().test()
+                        };
+                        let args = self.spec_on(&entry.args, Phase::Before, active.clone())?;
+                        let effect = Effect {
+                            active,
+                            op: entry.op.clone(),
+                            args,
+                        };
+                        if kind == "calls" {
+                            let response = self.bind_response(&effect, &call_position);
+                            self.declared_responses.push(response);
+                            call_position += effect.active.ite(&Int::from(1), &Int::from(0));
+                        }
+                        target.push(effect);
+                    }
+                }
+            }
+        }
+        let pre = all(&self.premises);
+        if !self.premises.is_empty() {
+            self.obligations.push(Obligation {
+                label: "a local guard or checked operation fails under the stated preconditions"
+                    .into(),
+                holds: pre.implies(&success),
+            });
+        }
+        for rule in self.method.rules.iter().filter(|r| r.kind == "ensures") {
+            let v = self.spec(&rule.condition, Phase::After)?.pop().unwrap();
+            self.obligations.push(Obligation {
+                label: label(rule),
+                holds: all(&[pre.clone(), success.clone()]).implies(v.test()),
+            });
+            self.claims.push(v);
+        }
+        let mut prior = vec![];
+        for e in &self.effects {
+            let group = e.op.category();
+            if matches!(group, "requires_auth" | "validates") {
+                self.obligations.push(Obligation {
+                    label: "authorization must precede writes, events and external calls".into(),
+                    holds: all(&[success.clone(), e.active.clone()]).implies(any(&prior).not()),
+                });
+            } else if group != "reads" {
+                prior.push(e.active.clone())
+            }
+            if matches!(group, "modifies" | "reads" | "uses") {
+                if group == "reads" && !expected.contains_key(group) {
+                    continue;
+                }
+                let allowed = expected
+                    .get(group)
+                    .into_iter()
+                    .flatten()
+                    .map(|a| {
+                        let matched = if group == "uses" && a.args.is_empty() {
+                            boolean(a.op == e.op)
+                        } else {
+                            permitted(&e.op, &e.args, a)
+                        };
+                        all(&[a.active.clone(), matched])
+                    })
+                    .collect::<Vec<_>>();
+                let mut reason = labels.get(group).cloned().unwrap_or_else(|| {
+                    if self.program.defs.contract.is_some() {
+                        format!("Missing {group} rule")
+                    } else {
+                        format!("undeclared {group} effect")
+                    }
+                });
+                if let Op::Storage(key, op) = &e.op {
+                    let name = self.storage_label(key);
+                    if matches!(op.as_str(), "extend_ttl" | "extend_ttl_v2") {
+                        let operation = if op == "extend_ttl" {
+                            "extend_ttl"
+                        } else {
+                            "extend_ttl_with_limits"
+                        };
+                        reason.push_str(&format!("\n    Unexpected lifetime extension of '{name}'. Check the key and arguments to {operation} in modifies."));
+                    } else {
+                        let what = if group == "reads" {
+                            "read of"
+                        } else {
+                            "write to"
+                        };
+                        reason.push_str(&format!("\n    Unexpected {what} '{name}'."));
+                        if !labels.contains_key(group) {
+                            if let Some(entry) =
+                                frame_hint(&self.program.defs, &self.method.name, key)
+                            {
+                                reason.push_str(&format!(
+                                    " Declare {group} {{ {entry} }} if intended."
+                                ));
+                            }
+                        }
+                    }
+                }
+                self.obligations.push(Obligation {
+                    label: reason,
+                    holds: all(&[success.clone(), e.active.clone()]).implies(any(&allowed)),
+                });
+            }
+        }
+        for group in ["requires_auth", "calls", "emits", "validates", "authorizes"] {
+            let declared = expected.get(group).map(Vec::as_slice).unwrap_or_default();
+            // Only enabled declarations occupy a position. Match actual and
+            // expected effects at the same position even when guards differ.
+            let mut size = Int::from(0);
+            let mut positions = Vec::new();
+            for item in declared {
+                positions.push(size.clone());
+                size += item.active.ite(&Int::from(1), &Int::from(0));
+            }
+            let mut index = Int::from(0);
+            let mut checks = vec![];
+            for actual in self.effects.iter().filter(|e| e.op.category() == group) {
+                let options = declared
+                    .iter()
+                    .enumerate()
+                    .map(|(pos, item)| {
+                        all(&[
+                            item.active.clone(),
+                            index.eq(&positions[pos]),
+                            permitted(&actual.op, &actual.args, item),
+                        ])
+                    })
+                    .collect::<Vec<_>>();
+                checks.push(actual.active.implies(any(&options)));
+                index += actual.active.ite(&Int::from(1), &Int::from(0));
+            }
+            checks.push(index.eq(&size));
+            let mut reason = labels
+                .get(group)
+                .cloned()
+                .unwrap_or_else(|| format!("undeclared {group} effect"));
+            if group == "emits"
+                && self.method.rules.iter().any(|rule| {
+                    rule.kind == group
+                        && rule.effects.len() == 1
+                        && matches!(&*rule.effects[0].args, [Step::Result])
+                })
+            {
+                reason.push_str("\n    The event must carry the returned value.");
+            }
+            self.obligations.push(Obligation {
+                label: reason,
+                holds: success.implies(all(&checks)),
+            });
+        }
+        Ok(())
+    }
+}

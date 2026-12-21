@@ -1,0 +1,45 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Delegate one specific call to a second account. The delegate receives
+// the same domain-separated payload and verifies both Ed25519 signatures.
+#[contracttype] struct ContractContext { contract: Address, fn_name: Symbol, args: Vec<Val> }
+#[contracttype] enum Context { Contract(ContractContext) }
+#[instance] static Delegate: Address;
+#[instance] static Target: Address;
+#[instance] static Action: Symbol;
+
+#[contract]
+pub fn __constructor(delegate: Address, target: Address, action: Symbol)
+    modifies { Delegate, Target, Action }
+    traps_if { delegate == env::current_contract_address() }
+    ensures { Delegate == delegate && Target == target && Action == action }
+{
+    ensure!(delegate != env::current_contract_address(), 1);
+    Delegate.set(delegate);
+    Target.set(target);
+    Action.set(action);
+}
+
+#[view]
+fn permitted(context: Context) -> bool {
+    match context {
+        Context::Contract(call) => call.contract == Target.get() && call.fn_name == Action.get(),
+        _ => false,
+    }
+}
+
+#[contract]
+pub fn __check_auth(payload: BytesN<32>, signature: (), contexts: Vec<Context>)
+    reads { Delegate, Target, Action }
+    traps_if { contexts.len() != 1 }
+    authorizes { custom_account::delegate_auth(Delegate) }
+    ensures { permitted(contexts[0]) }
+    ensures { custom_account::get_delegated_signers().len() == 1 }
+    ensures { custom_account::get_delegated_signers()[0] == Delegate }
+{
+    ensure!(contexts.len() == 1 && permitted(contexts[0]), 2);
+    let signers = custom_account::get_delegated_signers();
+    ensure!(signers.len() == 1 && signers[0] == Delegate.get(), 3);
+    custom_account::delegate_auth(Delegate.get());
+}

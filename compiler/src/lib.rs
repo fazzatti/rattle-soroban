@@ -2,14 +2,18 @@
 mod compiler;
 mod rattle;
 pub mod report;
+mod soroban;
 mod spec;
 pub mod verifier;
 mod wasm;
+pub use soroban::{client, interface, Interface};
 
 /// Compilation prepares the two proof inputs. It does not run either prover.
 pub struct Compilation {
     pub wasm: Vec<u8>,
     pub checks: Option<Checks>,
+    /// Typed modules are already in the canonical form checked by replay.
+    pub canonical: bool,
 }
 
 pub struct Checks {
@@ -20,18 +24,17 @@ pub struct Checks {
 /// Collect checks for annotated contracts, or require them for every export.
 /// The build CLI passes true unless the caller explicitly opts out.
 pub fn compile(source: &str, require_proof: bool) -> Result<Compilation, String> {
-    let program = compiler::parse(source).map_err(|err| report::parse_error(source, err))?;
+    let program = match compiler::parse(source) {
+        Ok(program) => program,
+        Err(err) => return typed(source, require_proof, false, err),
+    };
     let annotated = program.0.iter().any(|f| {
         !f.clauses.is_empty()
             || !f.effects.is_empty()
-            || f.body.iter().any(|op| {
-                matches!(
-                    op,
-                    compiler::Op::InitOwner(_)
-                        | compiler::Op::RequireAuth(_)
-                        | compiler::Op::Emit(_)
-                )
-            })
+            || matches!(f.output, compiler::Output::Constructor)
+            || f.body
+                .iter()
+                .any(|op| matches!(op, compiler::Op::RequireAuth(_) | compiler::Op::Emit(_)))
     });
     let checks = if require_proof || annotated {
         let contracts = program.manifest()?;
@@ -45,15 +48,32 @@ pub fn compile(source: &str, require_proof: bool) -> Result<Compilation, String>
     Ok(Compilation {
         wasm: wasm::emit(&program),
         checks,
+        canonical: false,
     })
 }
 
 /// Parse the same language and emit the same instructions, skipping proof
 /// obligations. Executable authorization and event calls stay in the Wasm.
 pub fn compile_unverified(source: &str) -> Result<Compilation, String> {
-    let program = compiler::parse(source).map_err(|err| report::parse_error(source, err))?;
+    let program = match compiler::parse(source) {
+        Ok(program) => program,
+        Err(err) => return typed(source, false, true, err),
+    };
     Ok(Compilation {
         wasm: wasm::emit(&program),
         checks: None,
+        canonical: false,
     })
+}
+
+fn typed(
+    source: &str,
+    verify: bool,
+    skip: bool,
+    legacy: syn::Error,
+) -> Result<Compilation, String> {
+    match soroban::compile(source, verify, skip) {
+        Err(_) if !soroban::explicit(source) => Err(report::parse_error(source, legacy)),
+        result => result,
+    }
 }

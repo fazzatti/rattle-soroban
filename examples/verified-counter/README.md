@@ -3,6 +3,10 @@
 [`counter.rt`](counter.rt) stores two independent counts. Anyone can read
 both. Anyone can increment `count`, but only the owner can increment `guarded`.
 
+`#[contract]` names the contract. The public functions in `#[contractimpl]`
+are its entry points. Soroban supplies `env: Env` when you invoke a method.
+The caller supplies only the remaining arguments.
+
 ## Build and verify
 
 Start at the repository root with the [local build requirements](../README.md#requirements)
@@ -25,15 +29,20 @@ the call traps before it can write or emit an event.
 
 | Rule in `counter.rt` | What the verifier checks |
 | --- | --- |
-| `requires_auth { owner }` | The method requests authorization from the stored owner before any write or event. |
-| `reads { owner, guarded }` | The method can read only the owner and the restricted count. |
-| `modifies { guarded }` | Only the restricted count can change. |
+| `requires_auth { instance[OWNER].unwrap() }` | The method calls `owner.require_auth()` on the stored address before any write or event. |
+| `reads { instance[OWNER], instance[GUARDED] }` | The method can read only the owner and the restricted count. |
+| `modifies { instance[GUARDED] }` | Only the restricted count can change. |
 | `emits { Increment(result) }` | A successful call emits one `Increment` event carrying the returned value. |
 
 Both getters omit `modifies`, so writing to storage would fail verification.
-See [Soroban effects](../../compiler/README.md#soroban-effects) for the rules
+See [typed specifications](../../compiler/soroban.md#specifications) for the rules
 and [verification failures](../verification-failures/README.md) to try a
 contract that breaks one.
+
+The storage keys are still the bare symbols `count`, `guarded` and `owner`.
+The [upgrade test](../../compiler/tests/host/tests/native/) checks the
+previous counter's values, owner authorization and event encoding. The
+current interface also describes the existing `Increment` event.
 
 ## Deploy and invoke on Testnet
 
@@ -43,6 +52,7 @@ public address of `rattle-counter` to `__constructor` as the owner.
 
 ```sh
 make deploy
+make verify-deployed
 ```
 
 The [script](testnet.sh) saves the contract ID in `out/contract-id.txt`.

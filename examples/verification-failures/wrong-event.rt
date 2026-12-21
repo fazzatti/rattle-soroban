@@ -1,13 +1,28 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractevent, contractimpl, symbol_short, Env, Symbol};
+
+const COUNT: Symbol = symbol_short!("count");
+
+#[contractevent(topics = ["Saved"], data_format = "single-value")]
+struct Saved {
+    value: u32,
+}
 
 #[contract]
-pub fn save(value: u32) -> u32
-    modifies { count }
-    emits { Saved(result) }
-    ensures { count == result }
-    ensures { result == value }
-{
-    storage::set("count", value);
-    events::emit("Saved", 0);
-    value
+pub struct Example;
+
+#[contractimpl]
+impl Example {
+    pub fn save(env: Env, value: u32) -> u32
+        modifies { instance[COUNT] }
+        emits { Saved(result) }
+        ensures { instance[COUNT] == Some(result) }
+        ensures { result == value }
+    {
+        env.storage().instance().set(&COUNT, &value);
+        Saved { value: 0 }.publish(&env);
+        value
+    }
 }

@@ -59,7 +59,8 @@ pub fn satisfiable(solver: &Solver, label: &str) -> Result<bool> {
             "  ? {label:<20}  Verification inconclusive\n\n    Could not finish the proof ({}).",
             solver
                 .get_reason_unknown()
-                .unwrap_or_else(|| "no reason provided".into())
+                .as_deref()
+                .unwrap_or("no reason provided")
         )
         .into()),
     }
@@ -81,6 +82,10 @@ pub struct Contract {
     pub(crate) clauses: Vec<Clause>,
     #[serde(default, skip_serializing_if = "Effects::is_empty")]
     pub(crate) effects: Effects,
+    /// Canonical typed modules include their source for reproducible
+    /// translation validation. The v1 format remains replayable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) typed: Option<String>,
 }
 
 fn identifier(name: &str, limit: usize) -> bool {
@@ -193,3 +198,7 @@ impl Contract {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/machine.rs"]
+mod machine_tests;

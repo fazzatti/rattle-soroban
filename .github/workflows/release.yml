@@ -1,0 +1,259 @@
+name: Verify and release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rattle-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: 1.88.0
+  SDK_TOOLCHAIN: 1.96.0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        name: Check the compiler version and existing tags
+        run: |
+          tag=$(bash release/version.sh)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [[ $GITHUB_EVENT_NAME == push ]] && ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare x86-64 proof and SDK toolchains
+        run: |
+          grep -qw avx2 /proc/cpuinfo
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libdbus-1-3 libudev1 libssl3t64 zstd
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools-preview
+          rustup toolchain install "$SDK_TOOLCHAIN" --profile minimal --component rustfmt,clippy --target wasm32v1-none
+          bash release/toolchain.sh "$RUNNER_TEMP/guest-tools"
+          cargo fetch --locked
+          python3 release/notices.py "$RUNNER_TEMP/notices"
+          echo "RATTLE_NOTICES=$RUNNER_TEMP/notices" >> "$GITHUB_ENV"
+      - name: Check compiler, examples and release safeguards
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo "+$SDK_TOOLCHAIN" fmt --manifest-path compiler/tests/host/Cargo.toml --all -- --check
+          cargo "+$SDK_TOOLCHAIN" fmt --manifest-path compiler/tests/parity/Cargo.toml --all -- --check
+          cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/parity/Cargo.toml --locked --workspace -- -D warnings
+          CARGO_TARGET_DIR="$PWD/target/parity/cargo" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --package 'example-*' -- -D warnings
+          CARGO_TARGET_DIR="$PWD/target/host" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --all-targets --features openzeppelin,stellar-examples,upgrades -- -D warnings
+          make test-release
+      - name: Run upstream proofs and require full line and function coverage
+        run: make coverage
+      - name: Run the Stellar host inventory and application upgrades
+        run: RUSTUP_TOOLCHAIN="$SDK_TOOLCHAIN" make test-host
+      - name: Check out the OpenZeppelin reference applications
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: OpenZeppelin/stellar-contracts
+          ref: 2aedba571991ca2f13056146ef51ab73bb46f58d
+          path: target/openzeppelin
+          persist-credentials: false
+      - name: Build the pinned OpenZeppelin contracts
+        run: |
+          export OZ_WASM="$RUNNER_TEMP/openzeppelin-wasm"
+          mkdir -p "$OZ_WASM"
+          cd target/openzeppelin
+          RUSTUP_TOOLCHAIN="$SDK_TOOLCHAIN" stellar contract build --locked --out-dir "$OZ_WASM"
+          echo "OZ_WASM=$OZ_WASM" >> "$GITHUB_ENV"
+          echo "HOST_TOOLCHAIN=$SDK_TOOLCHAIN" >> "$GITHUB_ENV"
+      - name: Compare complete RWA, vault and collectible applications
+        run: make test-openzeppelin
+      - name: Check every generated client against the original contracts
+        run: make test-openzeppelin-clients
+      - name: Compare SDK Wasm with verified and migrated Rattle contracts
+        run: make test-parity
+      - name: Compare pinned Stellar examples with their migrated guests
+        run: make test-stellar
+      - name: Package and test the Linux compiler and plugin
+        run: |
+          make package
+          bash release/tests/replay.sh
+          RATTLE=target/dist/rattle-soroban bash plugin/tests/run.sh
+          mv target/dist/rattle-soroban target/dist/rattle-soroban-linux-x86_64
+      - name: Save the exact Linux outputs for macOS replay
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reference
+          path: |
+            target/parity/pairs.tsv
+            target/parity/rust/*.wasm
+            target/parity/rattle/*.wasm
+            target/parity/proofs/*/spec.json
+            target/parity/migrated/rust/*.wasm
+            target/parity/migrated/rattle/*.wasm
+            target/parity/migrated/source/**/*.rt
+            target/parity/catalog.txt
+            target/parity/public.txt
+            target/parity/migrated/public.txt
+            target/parity/sizes.csv
+            target/parity/arguments.csv
+            target/parity/shapes.csv
+            target/parity/invocations.csv
+            target/parity/sha256.txt
+            target/parity/migrated/*.csv
+            target/parity/migrated/sha256.txt
+            target/stellar/latest/contracts
+            target/stellar/latest/rust/*.wasm
+            target/stellar/latest/rattle/*.wasm
+            target/stellar/latest/source/*.rt
+            target/stellar/latest/*.csv
+            target/stellar/latest/sha256.txt
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-linux
+          path: target/dist/rattle-soroban-linux-x86_64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  macos:
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: reference
+          path: target
+      - name: Prepare the Apple Silicon toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools-preview
+          bash release/toolchain.sh "$RUNNER_TEMP/guest-tools"
+          cargo fetch --locked
+          python3 release/notices.py "$RUNNER_TEMP/notices"
+          echo "RATTLE_NOTICES=$RUNNER_TEMP/notices" >> "$GITHUB_ENV"
+      # Hosted Apple Silicon runners cannot launch a nested hypervisor.
+      # Compare the exact bytes and replay Z3 against the Linux proof specs.
+      - name: Package the compiler and replay Linux artifacts
+        run: |
+          make target/prover/ready
+          bash compiler/prover/package.sh
+          bash release/tests/replay.sh
+          RATTLE=target/dist/rattle-soroban bash plugin/tests/run.sh --without-vm
+          mv target/dist/rattle-soroban target/dist/rattle-soroban-macos-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: binary-macos
+          path: target/dist/rattle-soroban-macos-arm64
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  installation:
+    needs: [linux, macos]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: target/release-assets
+      - name: Test the plugin and standalone quick starts in separate homes
+        run: |
+          bash release/assemble.sh target/release-assets
+          if [[ $RUNNER_OS == macOS ]]; then
+            bash release/tests/artifacts.sh target/release-assets --without-vm
+          else
+            bash release/tests/artifacts.sh target/release-assets
+          fi
+
+  checks:
+    name: Rattle checks
+    needs: [version, linux, macos, installation]
+    # GitHub can accept a skipped job as a required check. Run even after a
+    # failed prerequisite, and accept only an explicit success from each job.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every validation job to succeed
+        env:
+          VERSION: ${{ needs.version.result }}
+          LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
+          INSTALLATION: ${{ needs.installation.result }}
+        run: |
+          echo "version=$VERSION linux=$LINUX macos=$MACOS installation=$INSTALLATION"
+          [[ "$VERSION" == success && "$LINUX" == success &&
+             "$MACOS" == success && "$INSTALLATION" == success ]]
+
+  release:
+    needs: [version, checks]
+    if: >-
+      needs.checks.result == 'success' && needs.version.outputs.publish == 'true' &&
+      github.repository == 'fazzatti/rattle-soroban' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: binary-*
+          merge-multiple: true
+          path: target/release-assets
+      - name: Assemble the installer and checksums
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          test "$TAG" = "$(bash release/version.sh)"
+          bash release/assemble.sh target/release-assets
+      - name: Tag the tested commit and publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash release/publish.sh target/release-assets

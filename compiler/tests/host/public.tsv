@@ -1,0 +1,8 @@
+hello	examples/hello-world/hello.rt
+counter	examples/verified-counter/counter.rt
+invoice	examples/invoice/invoice.rt
+membership	examples/membership/membership.rt
+policy	examples/rwa/policy.rt
+rwa	examples/rwa/rwa.rt
+vault	examples/vault/vault.rt
+collectible	examples/collectible/collectible.rt

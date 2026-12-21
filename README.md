@@ -2,114 +2,169 @@
 
 Rattle Soroban compiles a subset of [Rattle](https://github.com/anthropics/rattle)
 to WebAssembly (Wasm) for Stellar smart contracts. Write a function and its
-rules in the same `.rt` file. By default, the compiler verifies the rules
-before writing the optimized contract.
+rules in the same `.rt` file. A default build runs the upstream Rattle
+prover and checks the final Wasm before it writes a contract.
 
 > [!WARNING]
 > **Experimental.** Use this compiler for local development and Stellar Testnet.
-> Verification covers the rules you declare under [specific assumptions](compiler/README.md#implementation).
-> The compiler itself has not been formally verified.
+> Verification covers the rules you declare under [specific assumptions](compiler/soroban.md#proof-boundaries).
+> The compiler itself has not been formally verified. Keep real funds out of these examples.
 
 ## Requirements
 
-The examples use **Make** on both supported platforms. Choose one setup.
+Both installation options run on the same platforms.
 
-| Starting point | Requirements | Setup |
-| --- | --- | --- |
-| Source checkout | Rust and Cargo, Z3 development files and Stellar CLI | [x86-64 Linux](compiler/README.md#linux) · [Apple Silicon macOS](compiler/README.md#macos) |
-| Single-file compiler | The executable for your platform on `PATH` | [Check runtime requirements](compiler/README.md#single-file-compiler) |
+- **Linux** needs an x86-64 CPU with AVX2 and glibc 2.39 or newer.
+- **macOS 15 or newer** needs Apple Silicon, hardware virtualization and
+  Rosetta for Linux.
 
-To [create a single-file compiler](compiler/README.md#create-a-package), run
-`make package` on the target platform. Local verification needs no Docker,
-background service or Stellar account.
+The [packaged compiler](compiler/README.md#single-file-compiler) includes the
+provers and optimizer. You can build offline without Rust, Docker or a
+Stellar account.
 
 ## Quick start
 
-Run these commands from the repository root.
+Choose **one** installation. The [Stellar CLI plugin](#stellar-cli-plugin)
+includes the compiler. Choose [standalone](#standalone-compiler) if you
+only want the `rattle-soroban` command.
 
-### 1. Build the compiler
+> The commands below use the [v0.1.0 release](https://github.com/fazzatti/rattle-soroban/releases).
+> Until it’s published, [build locally](#build-locally).
 
-Skip this step if you already have the packaged compiler. The first source
-build downloads the prover and its libraries (about 925 MB).
+Both options install to `~/.local/bin`. If the installer prints an
+`export PATH` command, run it once in your current terminal.
+
+### Stellar CLI plugin
+
+Install [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli)
+first. It [discovers plugins on `PATH`](https://developers.stellar.org/docs/tools/cli/plugins).
+Run this command to install the plugin and its matching compiler.
+
+```sh
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.1.0/install.sh | bash
+```
+
+Check the installation, then create and verify a Hello World contract.
+
+```sh
+stellar rattle --version
+stellar rattle new greeting
+cd greeting
+stellar rattle build
+```
+
+Look for `All functions verified.` and `out/contract.wasm`. After editing
+`contract.rt`, run `stellar rattle verify` to check your changes without
+replacing the Wasm. The [plugin guide](plugin/) also covers Rust migration.
+
+### Standalone compiler
+
+Use `--standalone` to install just the compiler. This option works without
+Stellar CLI.
+
+```sh
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.1.0/install.sh | bash -s -- --standalone
+```
+
+Save [hello.rt](examples/hello-world/hello.rt) in an empty directory.
+From that directory, check the installation and build the contract.
+
+```sh
+rattle-soroban --version
+rattle-soroban build hello.rt
+```
+
+The compiler verifies the contract and writes `out/hello.wasm`.
+See [installation options](compiler/README.md#installation-options) to
+choose a directory or verify a download.
+
+## Build locally
+
+To work from source, follow the [Linux](compiler/README.md#linux) or
+[macOS](compiler/README.md#macos) setup. Then run these commands at the
+repository root. The first build downloads about 925 MB of prover resources.
 
 ```sh
 make compiler
-```
-
-### 2. Verify a contract
-
-Build the [counter contract](examples/verified-counter/counter.rt) locally.
-
-```sh
+export PATH="$PWD/plugin:$PWD/target/debug:$PATH"
 make -C examples/verified-counter build
 ```
 
-The compiler checks the constructor and four methods. A successful build
-prints a summary like this one.
+The build checks the constructor and four methods. Look for
+`examples/verified-counter/out/counter.wasm` and the [proof files](examples/verified-counter/README.md#recheck-the-wasm)
+in `examples/verified-counter/out/proof/`. In this shell, `stellar rattle` and
+`rattle-soroban` use the checkout. You can [keep a release installed alongside it](plugin/README.md#use-a-development-build).
 
-```text
-All functions verified.
-  Proofs   out/proof
-  ✓ Built out/counter.wasm (756 bytes)
+## Read a verified rule
+
+In [the counter source](examples/verified-counter/counter.rt), `increment`
+makes two separate promises about the result and the ledger.
+
+```rust
+ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
+ensures { instance[COUNT] == Some(result) }
 ```
 
-Both paths are relative to `examples/verified-counter/`. The Wasm file is
-the compiled contract. Use the files in `out/proof/` to [recheck the Wasm](examples/verified-counter/README.md#recheck-the-wasm).
-
-### 3. Read a verified rule
-
-In [`counter.rt`](examples/verified-counter/counter.rt), `increment` declares
-`ensures { result == old(count) + 1 }`. If the stored count is 7, the call
-must return 8. A second rule, `ensures { count == result }`, requires the
-contract to store that same value.
+If the stored value is 7, the method must return 8 and store 8. A function
+that returned 8 but wrote 9 would fail the second rule. If the entry is
+absent, the first increment starts from zero.
 
 ## Examples
 
-Open the [examples directory](examples/) to try a failing proof or deploy
-a contract to Testnet. Each guide includes commands and expected results.
+The [examples directory](examples/) lists the contracts, Testnet requirements
+and walkthroughs. Start with a local build before deploying. Each example
+has its own Makefile and uses Bash and Stellar CLI for Testnet.
+
+## Writing a Soroban contract
+
+Use the [typed Soroban dialect](compiler/soroban.md) for new contracts.
+Put `#[contract]` on a struct and `#[contractimpl]` on its implementation.
+Use `Env` for storage and ledger access. Add Rattle rules directly to each
+public method. The [Stellar compatibility guide](compiler/compatibility.md)
+shows which SDK features, syntax and proofs are available.
+
+To call a deployed contract, generate a [typed client](compiler/soroban.md#contract-clients)
+from its Wasm. To port a Rust SDK workspace, start with
+`stellar rattle migrate --dry-run`. Review the [supported source forms](compiler/README.md#migrate-rust-source)
+and check public signatures against the [existing interface](compiler/soroban.md#implement-an-existing-interface).
 
 ## How a build works
 
-```mermaid
-flowchart TD
-    parse["Parse .rt source"]
-    parse --> plain["Plain Rattle<br/>Keep source"]
-    parse --> model["Soroban syntax<br/>Model storage"]
-    plain --> rattle["Rattle + AnTT<br/>Numeric proof"]
-    model --> rattle
-    parse --> emit["Emit Wasm<br/>Link host calls"]
-    emit --> optimize["Stellar CLI<br/>Optimize Wasm"]
-    optimize --> z3["Z3<br/>Wasm proof"]
-    rattle --> gate(["Both checks pass?"])
-    z3 --> gate
-    gate -->|Yes| write["Write .wasm"]
-    gate -->|No| stop["Report failure<br/>Keep prior build"]
+![Rattle and AnTT check the source, and Z3 checks the linked Wasm. Both must pass before a new file is written.](compiler/build-flow.svg)
 
-    classDef step fill:#f5f7fa,stroke:#8291a6,color:#23354b
-    classDef proof fill:#e7efff,stroke:#4766a4,color:#142d5c
-    classDef passed fill:#def7ea,stroke:#238657,color:#104b33
-    classDef failed fill:#ffe8e7,stroke:#ba4747,color:#742323
-    class parse,plain,model,emit,optimize,gate step
-    class rattle,z3 proof
-    class write passed
-    class stop failed
-```
-
-**Source verification.** Rattle uses AnTT to prove numeric properties.
-It checks [`#[total]` functions](compiler/README.md#rattle-and-soroban-source-files)
-directly. For [`#[contract]` methods](compiler/README.md#soroban-effects), the
-compiler translates numeric operations and storage updates into a Rattle model.
+**Source verification.** Rattle uses AnTT to prove properties of
+[`#[total]` functions](compiler/README.md#rattle-and-soroban-source-files).
+For Soroban methods the compiler generates a Rattle model of supported
+numeric equalities and effects. Read the exact input in `out/proof/model.rt`.
 
 **Linking and optimization.** The compiler emits Wasm directly. Linking
-connects calls such as `storage::set` to functions provided by the Soroban
-host. The Stellar CLI then optimizes the module.
+connects calls such as `env.storage().instance().set(&COUNT, &next)`
+to functions provided by the Soroban
+host. Contract compilation needs no Rust code generation or Rust linker.
+The typed backend emits a canonical module that the verifier can reconstruct.
+The numeric backend runs Stellar CLI optimization before verification.
 
-**Wasm verification.** The verifier reads the optimized instructions and
-uses Z3 to check numeric results, storage access, authorization, events and
-traps. If either check fails, the build leaves any previous Wasm in place.
+**Wasm verification.** The verifier reads the final instructions and checks
+the declared rules with Z3. These can cover results, storage keys,
+authorization, events, calls and traps. If either check fails, the compiler
+explains the problem and keeps any previous Wasm intact. When it finds a
+counterexample, it shows the inputs and state that violate the rule.
+The checks rely on [models of the host
+and compiler helpers](compiler/soroban.md#proof-boundaries).
 
-See the [compiler guide](compiler/README.md) for CLI options, language
-syntax and verification limits.
+## How we check compatibility
+
+`make test-parity` builds the same contracts with the Rust SDK and Rattle,
+then runs both Wasm files in separate Stellar hosts. The tests compare
+results, errors, authorization trees, event history, ledger changes and
+expiry. Transaction simulation checks the ledger keys and access modes.
+The same scenarios run again on the migrated sources. A second suite,
+[`make test-stellar`](compiler/tests/parity/#compare-stellars-own-examples),
+compares ports of contracts from Stellar’s own examples.
+
+Read the [comparison guide](compiler/tests/parity/) for prerequisites,
+measured SDK coverage and invocation costs. The [test guide](compiler/tests/)
+covers the compiler, protocol and OpenZeppelin reference contracts.
 
 ## License
 

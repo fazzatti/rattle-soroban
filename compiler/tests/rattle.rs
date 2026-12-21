@@ -90,7 +90,7 @@ fn a_constructor_alone_cannot_claim_a_numeric_proof() {
 
 #[test]
 fn counter_model_uses_the_actual_arithmetic_and_tracks_the_updated_slot() {
-    let src = include_str!("../../examples/verification-failures/wrong-increment.rt");
+    let src = include_str!("fixtures/legacy/wrong-increment.rt");
     let model = compile(src, true).unwrap().checks.unwrap().rattle_source;
     assert!(model.contains("requires { slot_count.old < 4294967295 }"));
     assert!(model.contains("ensures { result ≡ slot_count.old + 1 }"));

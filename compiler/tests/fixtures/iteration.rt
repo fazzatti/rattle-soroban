@@ -1,0 +1,47 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[persistent] static Balance: Table<Address, i128>;
+
+#[contract] pub fn allocate(entries: Map<Address,i128>)
+    modifies { Balance }
+    traps_if { entries.len() > 4 }
+    ensures { #[bounded(4)] for i in 0..entries.len() {
+        Balance[host::map_key_by_pos(entries, i)] == host::map_val_by_pos(entries, i)
+    } }
+{
+    #[bounded(4)]
+    for (user, amount) in entries.iter() {
+        ensure!(amount > 0);
+        Balance.set(user, amount);
+    }
+}
+
+#[contract] pub fn balance(user:Address) -> i128
+    reads { Balance[user] }
+    ensures { result == Balance[user] }
+{ Balance.get_or(user,0) }
+
+#[contract] pub fn count(items: Vec<Address>) -> u32
+    traps_if { items.len() > 8 }
+    ensures { result == items.len() }
+{
+    let mut n = 0;
+    #[bounded(8)]
+    for item in items.iter() {
+        n += 1;
+    }
+    n
+}
+
+#[contract] pub fn byte_sum(items:BytesN<4>) -> u32
+    requires { true }
+    ensures { result == items[0] + items[1] + items[2] + items[3] }
+{
+    let mut sum=0;
+    #[bounded(4)]
+    for b in items.iter() {
+        sum += b;
+    }
+    sum
+}

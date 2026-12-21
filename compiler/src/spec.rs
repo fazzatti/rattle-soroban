@@ -41,13 +41,60 @@ pub enum Term {
     Old(String),
 }
 
+/// A comparison has the same closed set of meanings in a source clause,
+/// a saved manifest and both verifiers.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String")]
+pub enum Comparison {
+    #[serde(rename = "==")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+}
+
+impl TryFrom<String> for Comparison {
+    type Error = &'static str;
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        match value.as_str() {
+            "==" => Ok(Self::Eq),
+            "!=" => Ok(Self::Ne),
+            "<" => Ok(Self::Lt),
+            "<=" => Ok(Self::Le),
+            ">" => Ok(Self::Gt),
+            ">=" => Ok(Self::Ge),
+            _ => Err("unsupported comparison"),
+        }
+    }
+}
+
+impl std::fmt::Display for Comparison {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+        })
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Clause {
     pub kind: Kind,
     pub line: usize,
     pub left: Vec<Term>,
-    pub op: String,
+    pub op: Comparison,
     pub right: Vec<Term>,
 }
 
@@ -104,22 +151,22 @@ impl Parse for Clause {
         sum(&expr, &mut left)?;
         let op = if expr.peek(Token![==]) {
             expr.parse::<Token![==]>()?;
-            "=="
+            Comparison::Eq
         } else if expr.peek(Token![!=]) {
             expr.parse::<Token![!=]>()?;
-            "!="
+            Comparison::Ne
         } else if expr.peek(Token![<=]) {
             expr.parse::<Token![<=]>()?;
-            "<="
+            Comparison::Le
         } else if expr.peek(Token![>=]) {
             expr.parse::<Token![>=]>()?;
-            ">="
+            Comparison::Ge
         } else if expr.peek(Token![<]) {
             expr.parse::<Token![<]>()?;
-            "<"
+            Comparison::Lt
         } else if expr.peek(Token![>]) {
             expr.parse::<Token![>]>()?;
-            ">"
+            Comparison::Gt
         } else {
             return Err(expr.error("expected a comparison (==, !=, <=, >=, <, >)"));
         };
@@ -129,7 +176,7 @@ impl Parse for Clause {
             kind,
             line: keyword.span().start().line,
             left,
-            op: op.to_owned(),
+            op,
             right,
         })
     }
@@ -143,9 +190,6 @@ impl Clause {
             .any(|terms| terms.is_empty() || terms.len() as u64 > (1u64 << 32))
         {
             return Err("bad specification sum".into());
-        }
-        if !matches!(self.op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=") {
-            return Err("unsupported comparison".into());
         }
         for term in self.left.iter().chain(&self.right) {
             let invalid = match term {

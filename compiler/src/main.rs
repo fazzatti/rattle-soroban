@@ -1,3 +1,4 @@
+mod migration;
 mod prover;
 
 use rattle_soroban::{
@@ -17,22 +18,45 @@ use std::{
 type BuildResult<T> = Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "Rattle Soroban
 
+  rattle-soroban migrate [file.rs | Cargo.toml | directory] [--out <dir>] [--dry-run]
   rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
+  rattle-soroban verify <file.rt> [--smt-dir <dir>] [--verbose]
   rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
+  rattle-soroban client <file.wasm> [--name Client]
+  rattle-soroban interface <file.wasm> [--name Interface]
 
-  Build checks the Rattle model and optimized Wasm by default.
-  Verify rechecks only the Wasm against a saved specification.
+  Migrate copies supported Rust SDK source into a new rattle/ directory.
+  Build checks the Rattle model and final Wasm by default.
+  Verify checks source and Wasm without writing the module.
+  With a saved spec and Wasm, verify rechecks the Wasm only.
+  --version         Show the compiler version
+  Client generates declarations to call another contract.
+  Interface generates the public declarations a new implementation must satisfy.
   --unverified      Skip verification and write to out/unverified/ by default
   --smt-dir <dir>   Save proof queries and the specification after verification
   -o <file.wasm>    Choose where to write the compiled Wasm
   --verbose         Show Rattle / AnTT diagnostics, Wasm hash, Z3 version and proof details";
 
 fn main() -> ExitCode {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
     let command = args.next();
     let (result, failure) = match command.as_deref() {
-        Some("build") => (build(args), "Build failed. No new Wasm written."),
+        Some("--version" | "-V") => {
+            println!("rattle-soroban {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("migrate") => (
+            migration::run(args),
+            "Migration stopped. Rust sources were left untouched.",
+        ),
+        Some("build") => (build(args, false), "Build failed. No new Wasm written."),
+        Some("verify") if args.peek().is_some_and(|p| p.ends_with(".rt")) => (
+            build(args, true),
+            "Verification stopped. No new Wasm written.",
+        ),
         Some("verify") => (verify(args), "Verification stopped. No proof produced."),
+        Some("client") => (declarations(args, false), "No client written."),
+        Some("interface") => (declarations(args, true), "No interface written."),
         Some("--help" | "-h") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -49,6 +73,25 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn declarations(mut args: impl Iterator<Item = String>, interface: bool) -> BuildResult<()> {
+    let wasm = args.next().ok_or(USAGE)?;
+    let rest = args.collect::<Vec<_>>();
+    let name = match rest.as_slice() {
+        [] if interface => "Interface",
+        [] => "Client",
+        [flag, id] if flag == "--name" => id,
+        _ => return Err(USAGE.into()),
+    };
+    let bytes = fs::read(&wasm).map_err(|e| format!("Cannot read {wasm}. {e}"))?;
+    let source = if interface {
+        rattle_soroban::interface(&bytes, name)?.source
+    } else {
+        rattle_soroban::client(&bytes, name)?
+    };
+    print!("{source}");
+    Ok(())
 }
 
 fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
@@ -75,7 +118,7 @@ fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
     Ok(())
 }
 
-fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
+fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResult<()> {
     let mut source = None;
     let mut verification = None;
     let mut output = None;
@@ -101,6 +144,9 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
         }
     }
     let source = source.ok_or(USAGE)?;
+    if check_only && (verification == Some(false) || output.is_some()) {
+        return Err("Source verification always checks both stages and writes no Wasm. Use build to produce a module.".into());
+    }
     let verify = verification.unwrap_or(true);
     if !verify && smt.is_some() {
         return Err(
@@ -143,16 +189,26 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
                     .map(|verdict| (checks, verdict))
             })
             .transpose()?;
-        Ok((optimize(&temp, &compilation.wasm)?, proof))
+        let wasm = if compilation.canonical {
+            compilation.wasm
+        } else {
+            optimize(&temp, &compilation.wasm)?
+        };
+        Ok((wasm, proof))
     })();
     fs::remove_dir_all(temp)?;
     let (wasm, proof) = built?;
     if let Some((checks, verdict)) = proof {
+        let module = if compilation.canonical {
+            "Canonical Wasm"
+        } else {
+            "Optimized Wasm"
+        };
         if let prover::Verdict::Unproved(error) = verdict {
             // A failed tactic need not mean the property is false. Try to
             // supply an independent Wasm counterexample, never publish files.
             if report.verbose {
-                println!("  Optimized Wasm");
+                println!("  {module}");
                 if let Err(witness) = verify_with_report(&wasm, &checks.contracts, None, report) {
                     return Err(format!("{witness}\n\n{error}").into());
                 }
@@ -162,8 +218,8 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
             return Err(error.into());
         }
         if report.verbose {
-            report::success("  ✓ Rattle / AnTT         Numeric model verified");
-            println!("\n  Optimized Wasm");
+            report::success("  ✓ Rattle / AnTT         Source model verified");
+            println!("\n  {module}");
         }
         verify_with_report(&wasm, &checks.contracts, smt.as_deref(), report)?;
         if let Some(dir) = &smt {
@@ -172,6 +228,9 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
         report::complete(smt.as_deref());
     } else if report.verbose {
         println!("  SHA-256  {}\n", digest(&wasm));
+    }
+    if check_only {
+        return Ok(());
     }
     publish(&output, &wasm).map_err(|err| format!("Cannot write {}. {err}", output.display()))?;
     report::success(format_args!(
@@ -184,7 +243,9 @@ fn build(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
 
 fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
     fs::write(dir.join("input.wasm"), wasm)?;
-    let bundled = env::current_exe()?.with_file_name("stellar");
+    let bundled = env::current_exe()?
+        .canonicalize()?
+        .with_file_name("stellar");
     let optimizer = if bundled.is_file() {
         bundled
     } else {
@@ -201,9 +262,21 @@ fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
         ])
         .current_dir(dir)
         .output()
+        .and_then(|output| {
+            // Some launchers return status 127 for a missing executable
+            // or runtime library, even when spawn itself succeeded.
+            if output.status.code() == Some(127) {
+                let detail = String::from_utf8_lossy(&output.stderr);
+                return Err(std::io::Error::other(format!("Exit status 127. {detail}")));
+            }
+            Ok(output)
+        })
         .map_err(|err| {
-            format!("Cannot run the Stellar CLI. Check that stellar is on your PATH. {err}")
+            format!(
+                "Cannot run the Stellar CLI. Check PATH and the CLI's runtime dependencies.\n{err}"
+            )
         })?;
+
     if !build.status.success() {
         return Err(format!(
             "  ✗ Stellar CLI could not optimize the contract ({}).\n\n{}{}",
@@ -218,7 +291,7 @@ fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
 
 /// Avoid replacing a previous successful build with a partial file.
 fn publish(output: &Path, wasm: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = output.parent() {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let staging = output.with_extension(format!("wasm.{}.tmp", std::process::id()));

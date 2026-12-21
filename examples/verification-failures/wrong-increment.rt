@@ -1,15 +1,27 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, symbol_short, Env, Symbol};
+
+const COUNT: Symbol = symbol_short!("count");
 
 #[contract]
-pub fn increment() -> u32
-    modifies { count }
-    requires { count < u32::MAX }
-    traps_if { count == u32::MAX }
-    ensures { result == old(count) + 1 }
-    ensures { count == result }
-{
-    let count = storage::get_or_default("count", 0);
-    let next = count + 2;
-    storage::set("count", next);
-    next
+pub struct Example;
+
+#[contractimpl]
+impl Example {
+    pub fn increment(env: Env) -> u32
+        reads { instance[COUNT] }
+        modifies { instance[COUNT] }
+        requires { instance[COUNT].unwrap_or(0) < u32::MAX }
+        traps_if { instance[COUNT] == Some(u32::MAX) }
+        ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
+        ensures { instance[COUNT] == Some(result) }
+    {
+        let storage = env.storage().instance();
+        let count: u32 = storage.get(&COUNT).unwrap_or(0);
+        let next = count + 2;
+        storage.set(&COUNT, &next);
+        next
+    }
 }

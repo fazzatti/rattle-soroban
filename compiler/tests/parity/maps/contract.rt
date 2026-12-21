@@ -1,0 +1,73 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, Env, Map, Val, Vec};
+
+#[contract]
+pub struct Dictionary;
+
+#[contractimpl]
+impl Dictionary {
+    pub fn construct(e: Env, n: i32) -> (Map<u32, i32>, Vec<u32>, Vec<i32>)
+        reads { }
+        ensures { result.0.len() == 3 }
+        ensures { result.0.get(4) == Some(n) }
+        ensures { result.1.len() == result.2.len() }
+    {
+        let mut m = Map::from_array(&e, [(4u32, 1i32), (2u32, n), (4u32, n)]);
+        m.set(3, -2);
+        (m.clone(), m.keys(), m.values())
+    }
+
+    pub fn lookup(m: Map<u32, i32>, k: u32) -> (bool, u32, bool, Option<i32>)
+        reads { }
+        ensures { result.2 == result.3.is_some() }
+    {
+        (m.is_empty(), m.len(), m.contains_key(k), m.get(k))
+    }
+
+    pub fn indexing(m: Map<u32, i32>, k: u32) -> i32
+        reads { }
+        ensures { Some(result) == m.get(k) }
+    {
+        m.get_unchecked(k)
+    }
+
+    pub fn take(m: Map<u32, i32>, k: u32) -> (bool, Map<u32, i32>)
+        reads { }
+        ensures { result.0 == m.contains_key(k) }
+        ensures { !result.1.contains_key(k) }
+    {
+        let mut v = m;
+        let had = v.remove(k).is_some();
+        (had, v)
+    }
+
+    pub fn erase(m: Map<u32, i32>, k: u32) -> Map<u32, i32>
+        reads { }
+        ensures { result.len() + 1 == m.len() }
+    {
+        let mut v = m;
+        v.remove_unchecked(k);
+        v
+    }
+
+    pub fn transform(m: Map<u32, i32>) -> Map<i32, u32>
+        reads { }
+        ensures { result.len() <= m.len() }
+    {
+        assert!(m.len() <= 4);
+        let mut out: Map<i32, u32> = Map::new(m.env());
+        #[bounded(4)]
+        for (k, v) in m.iter() {
+            out.set(v, k);
+        }
+        out
+    }
+
+    pub fn views(m: Map<u32, i32>) -> (Val, Val)
+        reads { }
+        ensures { result.0 == result.1 }
+    {
+        (*m.as_val(), m.to_val())
+    }
+}

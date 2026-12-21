@@ -19,10 +19,9 @@ pub struct Function {
     pub output: Output,
 }
 
-#[derive(Clone, Copy)]
 pub enum Output {
     U32,
-    String,
+    String(String),
     Constructor,
 }
 
@@ -34,8 +33,6 @@ pub enum Op {
     Load(u32),
     Bind(u32),
     Store(String),
-    Literal(String),
-    InitOwner(String),
     RequireAuth(String),
     Emit(String),
 }
@@ -50,7 +47,7 @@ impl Program {
     pub fn manifest(&self) -> std::result::Result<Vec<Contract>, String> {
         let mut entries = vec![];
         for f in &self.0 {
-            if matches!(f.output, Output::String) {
+            if matches!(f.output, Output::String(_)) {
                 return Err(format!(
                     "{}: verification supports u32 returns only",
                     f.name
@@ -67,6 +64,7 @@ impl Program {
                 .into_iter()
                 .collect();
             let entry = Contract {
+                typed: None,
                 name: f.name.clone(),
                 args: f.args.clone(),
                 keys,
@@ -194,13 +192,13 @@ impl Parse for Function {
             }
         }
         input.parse::<Token![->]>()?;
-        let output = if input.peek(Token![&]) {
+        let string = if input.peek(Token![&]) {
             input.parse::<Token![&]>()?;
             word(input, "str")?;
-            Output::String
+            true
         } else {
             word(input, "u32")?;
-            Output::U32
+            false
         };
         let mut clauses = vec![];
         let mut effects = Effects::default();
@@ -211,20 +209,20 @@ impl Parse for Function {
         }
         let block;
         braced!(block in input);
-        match output {
-            Output::String => {
-                let literal: LitStr = block.parse()?;
-                if literal.value().len() > 1024 {
-                    return Err(syn::Error::new(literal.span(), "string exceeds 1024 bytes"));
-                }
-                body.ops.push(Op::Literal(literal.value()));
+        let output = if string {
+            let literal: LitStr = block.parse()?;
+            if literal.value().len() > 1024 {
+                return Err(syn::Error::new(literal.span(), "string exceeds 1024 bytes"));
             }
-            Output::U32 => body.statements(&block)?,
-            Output::Constructor => unreachable!(),
-        }
+            Output::String(literal.value())
+        } else {
+            body.statements(&block)?;
+            Output::U32
+        };
         end(&block)?;
         if native
-            && (!effects.is_empty()
+            && (string
+                || !effects.is_empty()
                 || clauses.iter().any(|c: &Clause| c.kind == Kind::TrapsIf)
                 || body
                     .ops
@@ -278,8 +276,8 @@ impl Function {
         Ok(Self {
             native: false,
             name: "__constructor".into(),
-            args: vec![slot.clone()],
-            body: vec![Op::InitOwner(slot)],
+            args: vec![slot],
+            body: Vec::new(),
             output: Output::Constructor,
             locals: 1,
             clauses: Vec::new(),

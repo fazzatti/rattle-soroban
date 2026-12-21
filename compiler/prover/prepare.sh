@@ -35,7 +35,10 @@ case "$(uname -sm)" in
             echo "Install rustup component llvm-tools-preview or set OBJCOPY to llvm-objcopy." >&2
             exit 1
         fi
-        make -s -C "$work/elfuse" -j4 elfuse HOOK_INSTALLER=true OBJCOPY="$objcopy" VERSION="$rev"
+        # The pinned launcher uses Hypervisor APIs introduced in macOS 15.
+        # Keep its minimum independent of the version on the build Mac.
+        MACOSX_DEPLOYMENT_TARGET=15.0 make -s -C "$work/elfuse" -j4 elfuse \
+            HOOK_INSTALLER=true OBJCOPY="$objcopy" VERSION="$rev"
         cp "$work/elfuse/build/elfuse" "$out/"
         cp "$work/elfuse/LICENSE" "$out/elfuse-LICENSE"
         cp "$here/elfuse.patch" "$out/"

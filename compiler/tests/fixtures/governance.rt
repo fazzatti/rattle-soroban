@@ -1,0 +1,94 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Only checkpointed voting power at the proposal's snapshot counts.
+#[contractclient]
+trait Votes { fn get_votes_at_checkpoint(account: Address, ledger: u32) -> u128; }
+
+#[contracttype]
+struct Proposal {
+    snapshot: u32,
+    deadline: u32,
+    target: Address,
+    method: Symbol,
+    args: Vec<Val>,
+}
+
+#[instance] static Token: Address;
+#[persistent] static Proposals: Table<u64, Proposal>;
+#[persistent] static Voted: Table<(u64, Address), bool>;
+#[persistent] static Yes: Table<u64, u128>;
+#[persistent] static No: Table<u64, u128>;
+#[persistent] static ExecuteAt: Table<u64, u32>;
+#[persistent] static Executed: Table<u64, bool>;
+
+#[contract] pub fn __constructor(token: Address)
+    modifies { Token }
+    ensures { Token == token }
+{
+    Token.set(token);
+}
+
+#[contract]
+pub fn propose(id: u64, author: Address, target: Address, method: Symbol, args: Vec<Val>)
+    requires_auth { author }
+    modifies { Proposals[id] }
+    traps_if { Proposals.has(id) }
+    ensures { Proposals[id].snapshot == ledger::sequence() }
+    ensures { Proposals[id].deadline == ledger::sequence() + 100 }
+    ensures { Proposals[id].target == target }
+    ensures { Proposals[id].method == method }
+    ensures { Proposals[id].args == args }
+{
+    author.require_auth();
+    ensure!(!Proposals.has(id), 1);
+    let snapshot = ledger::sequence();
+    Proposals.set(id, Proposal { snapshot, deadline: snapshot + 100, target, method, args });
+}
+
+#[contract] pub fn vote(id: u64, voter: Address, support: bool)
+    requires_auth { voter }
+    calls { Votes::get_votes_at_checkpoint(Token, voter, Proposals[id].snapshot) }
+    modifies { Yes[id], No[id], Voted[(id, voter)] }
+    traps_if { Voted[(id, voter)] }
+    traps_if { ledger::sequence() <= Proposals[id].snapshot || ledger::sequence() >= Proposals[id].deadline }
+    ensures { Voted[(id, voter)] }
+    ensures { Yes[id] + No[id] == old(Yes[id]) + old(No[id]) + response(0) }
+{
+    voter.require_auth();
+    let proposal = Proposals.get(id);
+    ensure!(ledger::sequence() > proposal.snapshot && ledger::sequence() < proposal.deadline, 2);
+    ensure!(!Voted.get_or((id, voter), false), 3);
+    let weight = Votes::get_votes_at_checkpoint(Token.get(), voter, proposal.snapshot);
+    ensure!(weight > 0, 4);
+    Voted.set((id, voter), true);
+    let yes = if support { weight } else { 0 };
+    let no = if support { 0 } else { weight };
+    Yes.set(id, Yes.get_or(id, 0) + yes);
+    No.set(id, No.get_or(id, 0) + no);
+}
+
+#[contract] pub fn queue(id: u64)
+    modifies { ExecuteAt[id] }
+    traps_if { Yes[id] <= No[id] || ExecuteAt.has(id) }
+    ensures { ExecuteAt[id] == ledger::sequence() + 20 }
+{
+    ensure!(ledger::sequence() >= Proposals.get(id).deadline, 2);
+    ensure!(Yes.get_or(id, 0) > No.get_or(id, 0) && !ExecuteAt.has(id), 4);
+    ExecuteAt.set(id, ledger::sequence() + 20);
+}
+
+#[contract] pub fn execute(id: u64) -> Val
+    reads { ExecuteAt[id], Executed[id], Proposals[id] }
+    modifies { Executed[id] }
+    calls { env::invoke_contract(Proposals[id].target, Proposals[id].method, Proposals[id].args) }
+    traps_if { Executed[id] || ledger::sequence() < ExecuteAt[id] }
+    ensures { Executed[id] }
+    ensures { result == response(0) }
+{
+    let proposal = Proposals.get(id);
+    ensure!(ledger::sequence() >= ExecuteAt.get(id), 2);
+    ensure!(!Executed.get_or(id, false), 3);
+    Executed.set(id, true);
+    env::invoke_contract(proposal.target, proposal.method, proposal.args)
+}

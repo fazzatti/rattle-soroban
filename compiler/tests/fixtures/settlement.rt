@@ -1,0 +1,66 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A signed payout binds a reference to its recipient, asset and value.
+#[persistent] static Receipt: Table<BytesN<32>, i128>;
+#[contractevent(paid)] struct Paid {
+    #[topic] who: Address, #[topic] ticket: BytesN<32>, amount: i128,
+}
+
+#[view] fn ticket(from: Address, to: MuxedAddress, asset: Address, amount: i128, reference: String) -> BytesN<32> {
+    crypto::sha256((from, to, asset, amount, reference).to_xdr())
+}
+
+#[contract] pub fn settle(
+    from: Address, to: MuxedAddress, asset: Address, amount: i128, reference: String
+) -> BytesN<32>
+    requires_auth { from }
+    modifies { Receipt[ticket(from, to, asset, amount, reference)] }
+    traps_if { amount <= 0 || Receipt.has(ticket(from, to, asset, amount, reference)) }
+    calls { token::transfer(asset, from, to, amount) }
+    emits { Paid(to.address(), ticket(from, to, asset, amount, reference), amount) }
+    ensures { result == ticket(from, to, asset, amount, reference) }
+    ensures { Receipt[result] == amount }
+{
+    from.require_auth();
+    let key = ticket(from, to, asset, amount, reference);
+    ensure!(amount > 0 && !Receipt.has(key), 1);
+    Receipt.set(key, amount);
+    token::transfer(asset, from, to, amount);
+    Paid::emit(to.address(), key, amount);
+    key
+}
+
+#[contract] pub fn quote(request: i128, cap: i128) -> Map<Symbol, i128>
+    ensures { result.len() == 2 }
+    ensures { result[symbol!("request")] == request }
+    ensures { result[symbol!("available")] == request.min(cap).max(0) }
+{
+    map![(symbol!("request"), request), (symbol!("available"), request.min(cap).max(0))]
+}
+
+#[contract] pub fn identify(account: Address) -> MuxedAddress
+    ensures { result.address() == account }
+    ensures { result.id().is_none() }
+{ MuxedAddress::from_address(account) }
+
+#[contract] pub fn as_key(ref_bytes: Bytes) -> BytesN<32>
+    traps_if { ref_bytes.len() != 32 }
+    ensures { result.to_bytes() == ref_bytes }
+{
+    BytesN::from_bytes(ref_bytes)
+}
+
+#[contract] pub fn as_bytes(reference: String) -> Bytes
+    ensures { result.len() == reference.len() }
+{
+    reference.to_bytes()
+}
+
+#[contract] pub fn commission() -> i128
+    ensures { result == -2 }
+{ -7i128 / 3 }
+
+#[contract] pub fn remainder() -> i64
+    ensures { result == -1 }
+{ -7i64 % 3 }

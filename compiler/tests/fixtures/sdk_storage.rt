@@ -1,0 +1,123 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    contract, contracterror, contractevent, contractimpl, contracttype, map, symbol_short,
+    vec, Address, Bytes, Env, Map, Symbol, Vec,
+};
+
+const COUNT: Symbol = symbol_short!("Count");
+const TRIES: Symbol = symbol_short!("Tries");
+
+#[contracttype]
+enum Key {
+    Count,
+    Pair(Address, u32),
+    Nested((Address, u32)),
+}
+
+#[contracterror]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+enum SaveError {
+    Disabled = 1,
+}
+
+#[contractevent]
+struct PairSaved {
+    #[topic]
+    who: Address,
+    index: u32,
+    amount: i128,
+}
+
+#[contract]
+pub struct Record;
+
+#[contractimpl]
+impl Record {
+    pub fn distinguish(e: Env, n: u32)
+        modifies { instance[COUNT], instance[Key::Count], temporary[COUNT] }
+        ensures { instance[COUNT] == Some(n) }
+        ensures { instance[Key::Count] == Some(true) }
+        ensures { temporary[COUNT] == Some(0) }
+    {
+        let storage = e.storage();
+        storage.instance().set(&COUNT, &n);
+        storage.instance().set(&Key::Count, &true);
+        storage.temporary().set(&COUNT, &0u64);
+        storage.temporary().extend_ttl(&COUNT, 1000, 5000);
+    }
+
+    pub fn save(e: Env, who: Address, index: u32, amount: i128)
+        modifies { persistent[Key::Pair(who, index)], persistent[Key::Nested((who, index))] }
+        ensures { persistent[Key::Pair(who, index)] == Some(amount) }
+        emits { PairSaved(who, index, amount) }
+    {
+        let key = Key::Pair(who.clone(), index);
+        let storage = e.storage().persistent();
+        storage.set(&key, &amount);
+        storage.extend_ttl_with_limits(&key, 25000, 1, 25000);
+        storage.set(&Key::Nested((who.clone(), index)), &false);
+        PairSaved { amount, who, index }.publish(&e);
+    }
+
+    pub fn bump(e: Env, who: Address, index: u32) -> i128
+        reads { persistent[Key::Pair(who, index)] }
+        modifies { persistent[Key::Pair(who, index)] }
+        ensures { result == old(persistent[Key::Pair(who, index)]).unwrap_or(0) + 1 }
+        ensures { persistent[Key::Pair(who, index)] == Some(result) }
+    {
+        let key = Key::Pair(who, index);
+        e.storage().persistent().update(&key, |v: Option<i128>| v.unwrap_or(0) + 1)
+    }
+
+    pub fn attempt(e: Env, allow: bool) -> bool
+        reads { instance[COUNT], instance[TRIES] }
+        modifies { instance[COUNT], instance[TRIES] }
+        ensures { result == allow }
+        ensures { allow || instance[COUNT] == old(instance[COUNT]) }
+        ensures { !allow || instance[COUNT] == Some(9) }
+        ensures { instance[TRIES] == Some(old(instance[TRIES]).unwrap_or(0) + 1) }
+    {
+        let instance = e.storage().instance();
+        let saved = instance.try_update::<_, u32, SaveError>(&COUNT, |_| {
+            instance.update(&TRIES, |v: Option<u32>| v.unwrap_or(0) + 1);
+            if allow { Ok(9) } else { Err(SaveError::Disabled) }
+        });
+        saved.is_ok()
+    }
+
+    pub fn extend(e: Env)
+        uses { e.storage().instance().extend_ttl_with_limits(40000, 1, 40000) }
+    {
+        e.storage().instance().extend_ttl_with_limits(40000, 1, 40000);
+    }
+
+    pub fn maximum(e: Env) -> u32
+        reads {}
+        ensures { result == e.storage().max_ttl() }
+    {
+        e.storage().max_ttl()
+    }
+
+    pub fn arrays(e: Env, n: u32) -> (Vec<u32>, Vec<u32>, Map<u32, bool>, Bytes)
+        reads {}
+    {
+        let mut items = vec![&e, 5u32, 10u32];
+        let copy = items.clone();
+        items.push_back(n);
+        items.remove(0);
+        items.remove(99);
+        let mut flags = map![&e, (4u32, true)];
+        flags.set(2, false);
+        flags.remove(4);
+        flags.remove(8);
+        let mut data = Bytes::new(&e);
+        data.push_back(n as u8);
+        data.insert(0, 3);
+        data.remove(2);
+        data.remove_unchecked(0);
+        (copy, items, flags, data)
+    }
+}

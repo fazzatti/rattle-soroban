@@ -1,7 +1,7 @@
 //! Translate the declarative contract into obligations over Wasm outcomes.
 use super::{
-    canonical, counterexample, digest, require, satisfiable, smt_query, solver_for, Contract,
-    Module, Outcome, Result, Slot, Storage,
+    canonical, counterexample, digest, satisfiable, smt_query, solver_for, Contract, Module,
+    Outcome, Result, Slot, Storage,
 };
 use crate::report::{Counterexample, Report};
 use crate::spec::{Clause, Kind, Term};
@@ -197,14 +197,14 @@ impl<'a> Inputs<'a> {
     fn evaluate(&self, clause: &Clause, after: Option<&Outcome>) -> Bool {
         let left = self.sum(&clause.left, after);
         let right = self.sum(&clause.right, after);
-        match clause.op.as_str() {
-            "==" => left.eq(&right),
-            "!=" => left.eq(&right).not(),
-            "<" => left.bvult(&right),
-            "<=" => left.bvule(&right),
-            ">" => left.bvugt(&right),
-            ">=" => left.bvuge(&right),
-            _ => unreachable!("validated comparison"),
+        use crate::spec::Comparison;
+        match clause.op {
+            Comparison::Eq => left.eq(&right),
+            Comparison::Ne => left.eq(&right).not(),
+            Comparison::Lt => left.bvult(&right),
+            Comparison::Le => left.bvule(&right),
+            Comparison::Gt => left.bvugt(&right),
+            Comparison::Ge => left.bvuge(&right),
         }
     }
 
@@ -219,16 +219,21 @@ impl<'a> Inputs<'a> {
             .clauses(Kind::TrapsIf)
             .map(|c| self.evaluate(c, None))
             .collect::<Vec<_>>();
-        let possible = |label: &str, condition: &Bool| -> Result<()> {
+        let possible = |kind: Kind, label: &str, condition: &Bool| -> Result<()> {
             let solver = solver_for(&Bool::and(&[&valid, condition]))?;
-            require(
-                satisfiable(&solver, &self.contract.name)?,
-                format!("  ✗ {:<20}  Invalid specification\n\n    No valid input satisfies the {label} condition.", self.contract.name),
-            )
+            if !satisfiable(&solver, &self.contract.name)? {
+                let clauses = self
+                    .clauses(kind)
+                    .map(render)
+                    .collect::<Vec<_>>()
+                    .join("\n    ");
+                return Err(format!("  ✗ {:<20}  Invalid specification\n\n    {clauses}\n    No valid input satisfies the {label} condition.",self.contract.name).into());
+            }
+            Ok(())
         };
-        possible("requires", &pre)?;
+        possible(Kind::Requires, "requires", &pre)?;
         for trap in &traps {
-            possible("traps_if", trap)?;
+            possible(Kind::TrapsIf, "traps_if", trap)?;
         }
         let partition = (!traps.is_empty()).then(|| valid.implies(pre.xor(Bool::or(&traps))));
         let succeeds = Bool::and(&[&valid, &pre]);
@@ -439,9 +444,7 @@ impl<'a> Inputs<'a> {
                 let mut assumptions = vec![self.valid_args.clone(), storage.clone()];
                 assumptions.extend_from_slice(&small);
                 if solver.check_assumptions(&assumptions) == SatResult::Sat {
-                    return solver
-                        .get_model()
-                        .ok_or_else(|| "missing counterexample model".into());
+                    return Ok(solver.get_model().ok_or("missing counterexample model")?);
                 }
             }
         }
@@ -451,7 +454,7 @@ impl<'a> Inputs<'a> {
     // Only claim an expected return value when the equality determines it
     // from inputs alone. Other clauses can constrain final storage or ranges.
     fn expected_result(&self, clause: &Clause) -> Option<BV> {
-        if clause.op != "==" {
+        if clause.op != crate::spec::Comparison::Eq {
             return None;
         }
         let terms = match (clause.left.as_slice(), clause.right.as_slice()) {
@@ -475,6 +478,9 @@ impl<'a> Inputs<'a> {
         for (name, code) in &self.keys {
             example.initial(name, &self.before[code]);
         }
+        // Branches split on complementary conditions, so a concrete
+        // input selects at most one execution. Even a trace missing its
+        // failed clause can report the observed result and effects.
         for state in paths {
             if !example.holds(&state.path) {
                 continue;
@@ -484,9 +490,6 @@ impl<'a> Inputs<'a> {
                 .into_iter()
                 .filter_map(|(check, condition)| (!example.holds(&condition)).then_some(check))
                 .collect::<Vec<_>>();
-            if failed.is_empty() {
-                continue;
-            }
             let multiple = failed.len() > 1;
             for check in failed {
                 match check {
@@ -520,9 +523,8 @@ impl<'a> Inputs<'a> {
                 }
             }
             example.outcome(state, self.keys.iter().map(|(&name, &code)| (name, code)));
-            return example.render(&self.contract.name);
+            break;
         }
-        example.reason("The execution paths do not cover this input.");
         example.render(&self.contract.name)
     }
 
@@ -625,6 +627,9 @@ fn verify_all(
     output: Option<&Path>,
     report: Option<Report>,
 ) -> Result<()> {
+    if contracts.iter().any(|c| c.typed.is_some()) {
+        return crate::soroban::verify(wasm, contracts, output, report);
+    }
     super::validate_contracts(contracts)?;
     let signatures = contracts
         .iter()
@@ -661,3 +666,7 @@ fn verify_all(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../tests/internal/diagnostics.rs"]
+mod diagnostics_tests;

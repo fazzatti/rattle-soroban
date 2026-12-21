@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="864" height="612" viewBox="0 0 720 510"
+     role="img" aria-labelledby="title description">
+  <title id="title">How Rattle Soroban builds a contract</title>
+  <desc id="description">The compiler parses the source and prepares two checks.
+    Rattle and AnTT prove the source obligations. Z3 checks the emitted Wasm.
+    Both must pass to write a new module. A failed build reports the problem and leaves the previous module intact.</desc>
+  <style>
+    text { font: 600 20px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           text-anchor: middle; fill: #1f2937 }
+    .detail { font-size: 16px; font-weight: 400; fill: #475569 }
+    .step { fill: #f6f8fa; stroke: #c4cdd8 }
+    .link { fill: none; stroke: #78899c; stroke-width: 2; stroke-linejoin: round }
+    .arrow { fill: #78899c }
+    .proof rect { fill: #eff6ff; stroke: #9bbdea }
+    .proof text { fill: #17467f }
+    .ok rect { fill: #eaf8ef; stroke: #90cba5 }
+    .ok text { fill: #156436 }
+    .ok path { stroke: #18753e }
+    .fail rect { fill: #fff1f0; stroke: #edaeab }
+    .fail text { fill: #9b2829 }
+    .fail path { stroke: #b52b30 }
+    @media (max-width: 560px) {
+      text { font-size: 24px }
+      .detail { font-size: 20px }
+    }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e6edf3 }
+      .detail { fill: #b8c4d2 }
+      .step { fill: #1c2430; stroke: #4a5667 }
+      .link { stroke: #93a4b7 }
+      .arrow { fill: #93a4b7 }
+      .proof rect { fill: #132d4a; stroke: #406c9b }
+      .proof text { fill: #badcff }
+      .ok rect { fill: #102f24; stroke: #347650 }
+      .ok text { fill: #99e5b3 }
+      .ok path { stroke: #6bdb93 }
+      .fail rect { fill: #381e24; stroke: #8e4546 }
+      .fail text { fill: #ffb1ae }
+      .fail path { stroke: #ff938b }
+    }
+  </style>
+
+  <!-- Both lanes use the same column centres and row heights. -->
+  <g class="link">
+    <path d="M360 60v17 M180 96v-9q0-10 10-10h340q10 0 10 10v9"/>
+    <path d="M180 178v25 M540 178v25"/>
+    <path d="M180 286v12q0 10 10 10h340q10 0 10-10v-12 M360 308v14"/>
+    <path d="M360 380v17 M180 416v-9q0-10 10-10h340q10 0 10 10v9"/>
+  </g>
+  <path class="arrow" d="M174 94h12l-6 8z M534 94h12l-6 8z
+    M174 202h12l-6 8z M534 202h12l-6 8z M354 320h12l-6 8z
+    M174 414h12l-6 8z M534 414h12l-6 8z"/>
+
+  <rect class="step" x="196" y="8" width="328" height="52" rx="10"/>
+  <text x="360" y="41">Parse the .rt source</text>
+
+  <rect class="step" x="16" y="104" width="328" height="74" rx="10"/>
+  <text x="180" y="134">Prepare the proof input</text>
+  <text class="detail" x="180" y="158">Source or generated model</text>
+  <rect class="step" x="376" y="104" width="328" height="74" rx="10"/>
+  <text x="540" y="134">Emit and link Wasm</text>
+  <text class="detail" x="540" y="158">Canonical or optimized</text>
+
+  <g class="proof">
+    <rect x="16" y="212" width="328" height="74" rx="10"/>
+    <text x="180" y="242">Rattle + AnTT</text>
+    <text class="detail" x="180" y="266">Prove the source rules</text>
+    <rect x="376" y="212" width="328" height="74" rx="10"/>
+    <text x="540" y="242">Z3</text>
+    <text class="detail" x="540" y="266">Check the final Wasm</text>
+  </g>
+
+  <rect class="step" x="196" y="330" width="328" height="50" rx="25"/>
+  <text x="360" y="362">Do both checks pass?</text>
+
+  <g class="ok">
+    <rect x="16" y="424" width="328" height="76" rx="10"/>
+    <path d="M80 447l6 6 12-13" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="195" y="454">Save the Wasm</text>
+    <text class="detail" x="180" y="479">Show the output path</text>
+  </g>
+  <g class="fail">
+    <rect x="376" y="424" width="328" height="76" rx="10"/>
+    <path d="M442 440l14 14m0-14-14 14" fill="none" stroke-width="3" stroke-linecap="round"/>
+    <text x="555" y="454">Reject the build</text>
+    <text class="detail" x="540" y="479">Explain what failed</text>
+  </g>
+</svg>

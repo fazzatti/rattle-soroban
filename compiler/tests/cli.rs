@@ -37,7 +37,7 @@ fn a_failed_effect_shows_only_the_rule_and_example_even_after_a_valid_constructo
     let error = String::from_utf8(result.stderr).unwrap();
     assert!(error.contains("✗ reset"), "{error}");
     assert!(
-        error.contains("Line 10   requires_auth { owner }"),
+        error.contains("Line 22   requires_auth { instance[OWNER].unwrap() }"),
         "{error}"
     );
     assert_eq!(error.matches("Verification failed").count(), 1);
@@ -91,7 +91,7 @@ fn verbose_effect_failure_exposes_both_checks_for_debugging() {
     assert!(!result.status.success());
     let stdout = String::from_utf8(result.stdout).unwrap();
     assert!(stdout.contains("Rattle / AnTT"), "{stdout}");
-    assert!(stdout.contains("Optimized Wasm"), "{stdout}");
+    assert!(stdout.contains("Canonical Wasm"), "{stdout}");
     assert!(stdout.contains("Z3"), "{stdout}");
     assert!(!stdout.contains("All functions verified."));
     let error = String::from_utf8(result.stderr).unwrap();
@@ -259,4 +259,28 @@ fn no_color_overrides_forced_color_on_errors() {
         Some("Cannot read missing.rt"),
     );
     assert!(!error.contains('\x1b'));
+}
+
+#[test]
+fn a_constant_without_inputs_has_one_symbolic_path() {
+    let c = case::Case::new();
+    let source = r#"#![dialect(Rust)]
+#[contract] pub fn fixed()->u32 ensures {result==7} {7}"#;
+    let compiled = rattle_soroban::compile(source, true).unwrap();
+    std::fs::write(c.0.join("fixed.wasm"), compiled.wasm).unwrap();
+    std::fs::write(
+        c.0.join("claims.json"),
+        serde_json::to_vec(&compiled.checks.unwrap().contracts).unwrap(),
+    )
+    .unwrap();
+    let log = c.run(
+        std::process::Command::new(case::CLI).args([
+            "verify",
+            "claims.json",
+            "fixed.wasm",
+            "--verbose",
+        ]),
+        None,
+    );
+    assert!(log.contains("1 symbolic path, 1 postcondition"), "{log}");
 }

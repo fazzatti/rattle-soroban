@@ -1,0 +1,41 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A custom account binds two independent signers to the same Soroban
+// authorization payload. Delegated signatures use the protocol callback.
+#[instance] static First: BytesN<32>;
+#[instance] static Second: BytesN<32>;
+#[contracttype] struct Signatures { first: BytesN<64>, second: BytesN<64> }
+#[contracterror] enum AuthError { SameKey = 1, NoContext = 2 }
+
+#[contract] pub fn __constructor(a: BytesN<32>, b: BytesN<32>)
+    modifies { First, Second }
+    traps_if { a == b }
+    ensures { First == a && Second == b }
+{
+    ensure!(a != b, AuthError::SameKey);
+    First.set(a);
+    Second.set(b);
+}
+
+#[contract]
+pub fn __check_auth(payload: BytesN<32>, signatures: Signatures, contexts: Vec<Val>)
+    reads { First, Second }
+    traps_if { contexts.len() == 0 }
+    validates { crypto::ed25519_verify(First, payload, signatures.first), crypto::ed25519_verify(Second, payload, signatures.second) }
+{
+    ensure!(contexts.len() > 0, AuthError::NoContext);
+    crypto::ed25519_verify(First.get(), payload, signatures.first);
+    crypto::ed25519_verify(Second.get(), payload, signatures.second);
+}
+
+#[contract] pub fn rotate(second: BytesN<32>)
+    requires_auth { env::current_contract_address() }
+    traps_if { First == second }
+    modifies { Second }
+    ensures { Second == second }
+{
+    env::current_contract_address().require_auth();
+    ensure!(First.get() != second, AuthError::SameKey);
+    Second.set(second);
+}

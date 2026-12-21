@@ -1,0 +1,70 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Duration, Env, String, Symbol, Timepoint, Val};
+
+#[contract]
+pub struct Values;
+
+#[contractimpl]
+impl Values {
+    pub fn classify(value: Val) -> (bool, bool, bool)
+        reads {}
+        ensures { result.0 == value.is_void() }
+        ensures { result.1 == value.is_true() }
+        ensures { result.2 == value.is_false() }
+    {
+        (value.is_void(), value.is_true(), value.is_false())
+    }
+
+    pub fn text(e: Env, s: String) -> (String, String, Bytes, bool, u32)
+        reads { }
+        ensures { result.2.len() == result.4 }
+        ensures { result.3 == (result.4 == 0) }
+    {
+        let greeting = String::from_str(&e, "Olá, 世界");
+        let raw = String::from_bytes(s.env(), b"\xff\0");
+        (greeting, raw, s.to_bytes(), s.is_empty(), s.len())
+    }
+
+    pub fn string_val(e: Env, s: String) -> (Val, Val, Bytes)
+        reads { }
+        ensures { result.0 == result.1 }
+    {
+        let mut data = [0u8; 4];
+        s.copy_into_slice(&mut data);
+        (*s.as_val(), s.to_val(), Bytes::from_slice(&e, &data))
+    }
+
+    pub fn symbols(e: Env, s: Symbol) -> (Symbol, Symbol, Val, Val, Val)
+        reads { }
+        ensures { result.2 == result.3 && result.3 == result.4 }
+    {
+        let short = Symbol::new(&e, "A0_");
+        let long = Symbol::new(&e, "longer_than_nine");
+        (short, long, *s.as_val(), s.to_val(), s.to_symbol_val().to_val())
+    }
+
+    pub fn clock(e: Env, timestamp: u64, seconds: u64) -> (Timepoint, Duration, u64, u64)
+        reads { }
+        ensures { result.2 == timestamp }
+        ensures { result.3 == seconds }
+    {
+        let at = Timepoint::from_unix(&e, timestamp);
+        let span = Duration::from_seconds(&e, seconds);
+        (at.clone(), span.clone(), at.to_unix(), span.to_seconds())
+    }
+
+    pub fn instant(at: Timepoint) -> (Val, Val, Val, u64)
+        reads { }
+        ensures { result.0 == result.1 && result.1 == result.2 }
+    {
+        (*at.as_val(), at.to_val(), at.to_val_type().to_val(), at.env().ledger().timestamp())
+    }
+
+    pub fn period(span: Duration) -> (Val, Val, Val, BytesN<32>)
+        reads { }
+        ensures { result.0 == result.1 && result.1 == result.2 }
+    {
+        (*span.as_val(), span.to_val(), span.to_val_type().to_val(), span.env().ledger().network_id())
+    }
+}

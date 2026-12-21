@@ -1,0 +1,138 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contracterror, contractimpl, symbol_short, Env, Symbol};
+
+const KEY: Symbol = symbol_short!("SCORE");
+
+#[contracterror]
+#[derive(Copy, Clone)]
+#[repr(u32)]
+pub enum Error {
+    Paused = 4,
+}
+
+#[contract]
+pub struct Scores;
+
+#[contractimpl]
+impl Scores {
+    pub fn store(e: Env, n: u32)
+        modifies { instance[KEY], persistent[KEY], temporary[KEY] }
+        ensures { instance[KEY] == Some(n) }
+        ensures { persistent[KEY] == Some(n + 1) }
+        ensures { temporary[KEY] == Some(n + 2) }
+    {
+        let s = e.storage();
+        s.instance().set(&KEY, &n);
+        s.persistent().set(&KEY, &(n + 1));
+        s.temporary().set(&KEY, &(n + 2));
+    }
+
+    pub fn cached(e: Env, fallback: u32) -> u32
+        reads { persistent[KEY] }
+        ensures { result == persistent[KEY].unwrap_or(fallback) }
+    {
+        if let Some(score) = e.storage().persistent().get::<_, u32>(&KEY) {
+            score
+        } else {
+            fallback
+        }
+    }
+
+    pub fn present(e: Env) -> (bool, bool, bool)
+        reads { instance[KEY], persistent[KEY], temporary[KEY] }
+        ensures { result.0 == instance[KEY].is_some() }
+        ensures { result.1 == persistent[KEY].is_some() }
+        ensures { result.2 == temporary[KEY].is_some() }
+    {
+        let s = e.storage();
+        (s.instance().has(&KEY), s.persistent().has(&KEY), s.temporary().has(&KEY))
+    }
+
+    pub fn values(e: Env) -> (Option<u32>, Option<u32>, Option<u32>)
+        reads { instance[KEY], persistent[KEY], temporary[KEY] }
+        ensures { result.0 == instance[KEY] }
+        ensures { result.1 == persistent[KEY] }
+        ensures { result.2 == temporary[KEY] }
+    {
+        let s = e.storage();
+        (s.instance().get(&KEY), s.persistent().get(&KEY), s.temporary().get(&KEY))
+    }
+
+    pub fn clear(e: Env)
+        modifies { instance[KEY], persistent[KEY], temporary[KEY] }
+        ensures { instance[KEY].is_none() && persistent[KEY].is_none() && temporary[KEY].is_none() }
+    {
+        let s = e.storage();
+        s.temporary().remove(&KEY);
+        s.persistent().remove(&KEY);
+        s.instance().remove(&KEY);
+    }
+
+    pub fn bump(e: Env) -> (u32, u32, u32)
+        reads { instance[KEY], persistent[KEY], temporary[KEY] }
+        modifies { instance[KEY], persistent[KEY], temporary[KEY] }
+        ensures { result.0 == old(instance[KEY]).unwrap_or(0) + 1 }
+        ensures { result.1 == old(persistent[KEY]).unwrap_or(0) + 2 }
+        ensures { result.2 == old(temporary[KEY]).unwrap_or(0) + 3 }
+    {
+        let s = e.storage();
+        (s.instance().update(&KEY, |v: Option<u32>| v.unwrap_or(0) + 1),
+         s.persistent().update(&KEY, |v: Option<u32>| v.unwrap_or(0) + 2),
+         s.temporary().update(&KEY, |v: Option<u32>| v.unwrap_or(0) + 3))
+    }
+
+    pub fn attempt(e: Env, yes: bool) -> Result<u32, Error>
+        reads { instance[KEY], persistent[KEY], temporary[KEY] }
+        modifies { instance[KEY], persistent[KEY], temporary[KEY] }
+        traps_if { !yes }
+        ensures { instance[KEY] == Some(11) && persistent[KEY] == Some(13) && temporary[KEY] == Some(15) }
+    {
+        let s = e.storage();
+        s.instance().try_update::<_, u32, Error>(&KEY, |_| Ok(11))?;
+        s.persistent().try_update::<_, u32, Error>(&KEY, |_| Ok(13))?;
+        s.temporary().try_update::<_, u32, Error>(&KEY, |_| {
+            if yes { Ok(15) } else { Err(Error::Paused) }
+        })
+    }
+
+    pub fn keep(e: Env)
+        modifies {
+            e.storage().persistent().extend_ttl(&KEY, 20_000, 40_000),
+            e.storage().temporary().extend_ttl(&KEY, 1000, 5000)
+        }
+        uses { e.storage().instance().extend_ttl(20_000, 40_000) }
+    {
+        let s = e.storage();
+        s.instance().extend_ttl(20_000, 40_000);
+        s.persistent().extend_ttl(&KEY, 20_000, 40_000);
+        s.temporary().extend_ttl(&KEY, 1000, 5000);
+    }
+
+    pub fn bounded(e: Env)
+        modifies { e.storage().persistent().extend_ttl_with_limits(&KEY, 60_000, 100, 40_000) }
+        uses { e.storage().instance().extend_ttl_with_limits(60_000, 100, 40_000) }
+    {
+        let s = e.storage();
+        s.instance().extend_ttl_with_limits(60_000, 100, 40_000);
+        s.persistent().extend_ttl_with_limits(&KEY, 60_000, 100, 40_000);
+    }
+
+    pub fn max_ttl(e: Env) -> u32
+        reads { }
+        ensures { result == e.storage().max_ttl() }
+    {
+        e.storage().max_ttl()
+    }
+
+    pub fn alias(e: Env, key: Symbol, n: u32) -> Option<u32>
+        reads { persistent[KEY] }
+        modifies { persistent[key] }
+        ensures { result == persistent[KEY] }
+        ensures { key != KEY || result == Some(n) }
+    {
+        let s = e.storage().persistent();
+        s.set(&key, &n);
+        s.get(&KEY)
+    }
+}

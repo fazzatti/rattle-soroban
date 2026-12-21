@@ -1,0 +1,39 @@
+#![dialect(Rust)]
+#![soroban]
+
+// The registry receives a vector of erased values containing SDK records.
+// Restrict this client to individual residence declarations.
+#[contracttype] enum Relation { Residence(u32) }
+#[contracttype] enum Country { Individual(Relation) }
+#[contracttype] struct Profile { country: Country, metadata: Option<Map<Symbol, String>> }
+
+#[contractclient]
+trait Registry {
+    fn add_identity(account: Address, identity: Address, initial_profiles: Vec<Val>, operator: Address);
+    fn stored_identity(account: Address) -> Address;
+}
+
+#[view]
+fn residence(country: u32) -> Vec<Val> {
+    let relation = Country::Individual(Relation::Residence(country));
+    vec![Profile { country: relation, metadata: None }]
+}
+
+#[contract]
+pub fn register(registry: Address, account: Address, identity: Address, country: u32, operator: Address)
+    requires_auth { operator }
+    calls { Registry::add_identity(registry, account, identity, residence(country), operator) }
+    traps_if { country == 0 || country > 999 }
+{
+    operator.require_auth();
+    ensure!(country > 0 && country <= 999, 1);
+    Registry::add_identity(registry, account, identity, residence(country), operator);
+}
+
+#[contract]
+pub fn lookup(registry: Address, account: Address) -> Address
+    calls { Registry::stored_identity(registry, account) }
+    ensures { result == response(0) }
+{
+    Registry::stored_identity(registry, account)
+}

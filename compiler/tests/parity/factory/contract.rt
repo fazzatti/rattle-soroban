@@ -1,0 +1,75 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, ContractExecutable, ContractExecutableRef, Env, String};
+
+#[contract]
+pub struct Factory;
+
+#[contractimpl]
+impl Factory {
+    pub fn publish(e: Env, wasm: Bytes) -> BytesN<32>
+        uses { e.deployer().upload_contract_wasm(wasm) }
+    {
+        e.deployer().upload_contract_wasm(wasm)
+    }
+
+    pub fn predict(e: Env, salt: BytesN<32>) -> (Address, Address)
+        uses { get_contract_id }
+    {
+        let d = e.deployer();
+        let source = d.env().current_contract_address();
+        let first = d.with_current_contract(salt.clone());
+        let second = d.with_address(source, salt);
+        (first.deployed_address(), second.deployed_address())
+    }
+
+    pub fn create(e: Env, salt: BytesN<32>, hash: BytesN<32>) -> Address
+        uses { create_contract_with_constructor }
+    {
+        e.deployer().with_current_contract(salt).deploy_contract(ContractExecutable::Wasm(hash), ())
+    }
+
+    pub fn asset(e: Env, asset: Bytes) -> (Address, Address)
+        uses { get_asset_contract_id, create_asset_contract }
+    {
+        let d = e.deployer().with_stellar_asset(asset);
+        (d.deployed_address(), d.deploy())
+    }
+
+    pub fn set(e: Env, tag: String, hash: BytesN<32>)
+        modifies { executable_refs[tag] }
+        ensures { executable_refs[tag] == Some(hash) }
+    {
+        let refs = e.executable_refs();
+        refs.set(&tag, &hash);
+        refs.extend_ttl(&tag, 15000, 20000);
+    }
+
+    pub fn info(e: Env, tag: String) -> (bool, Option<BytesN<32>>, u32)
+        reads { executable_refs[tag] }
+        ensures { result.1 == executable_refs[tag] }
+    {
+        let refs = e.executable_refs();
+        (refs.has(&tag), refs.get(&tag), refs.env().ledger().sequence())
+    }
+
+    pub fn renew(e: Env, tag: String)
+        modifies { executable_refs[tag] }
+    {
+        e.executable_refs().extend_ttl_with_limits(&tag, 50000, 100, 15000);
+    }
+
+    pub fn subscribe(e: Env, tag: String, salt: BytesN<32>) -> Address
+        uses { create_external_ref_contract }
+    {
+        let owner = e.current_contract_address();
+        let d = e.deployer().with_address(owner.clone(), salt);
+        d.deploy_contract(ContractExecutable::ExternalRef(ContractExecutableRef { owner, tag }), ())
+    }
+
+    pub fn replace(e: Env, hash: BytesN<32>)
+        uses { e.deployer().update_current_contract(ContractExecutable::Wasm(hash)) }
+    {
+        e.deployer().update_current_contract(ContractExecutable::Wasm(hash));
+    }
+}

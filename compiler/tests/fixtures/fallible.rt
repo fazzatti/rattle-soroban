@@ -1,0 +1,57 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A quote can fail locally. Only the caller decides whether to handle it
+// or return the error to the host and roll back its writes.
+#[contracterror] enum QuoteError { Empty = 5, TooLarge = 8 }
+
+#[instance] static Uses: u32;
+
+fn quote(amount: u32) -> Result<u32, QuoteError> {
+    if amount == 0 { return Err(QuoteError::Empty); }
+    amount.checked_mul(3).ok_or(QuoteError::TooLarge)
+}
+
+fn record(amount: u32) -> Result<u32, QuoteError> {
+    Uses.set(Uses.get_or(0) + 1);
+    quote(amount)
+}
+
+#[contract] pub fn reserve(amount: u32) -> Result<u64, QuoteError>
+    modifies { Uses }
+    traps_if { amount == 0 || amount > 1431655765 }
+    ensures { result.is_ok() }
+    ensures { result.unwrap() == amount as u64 * 3 }
+    ensures { Uses == old(Uses) + 1 }
+{
+    let total = record(amount)?;
+    Ok(total as u64)
+}
+
+#[contract] pub fn uses() -> u32
+    reads { Uses }
+    ensures { result == Uses }
+{ Uses.get_or(0) }
+
+#[contract] pub fn preview(amount: u32) -> u32
+    requires { true }
+    reads {}
+    ensures { amount != 0 || result == 0 }
+    ensures { amount <= 1431655765 || result == u32::MAX }
+    ensures { amount == 0 || amount > 1431655765 || result == amount * 3 }
+{
+    match quote(amount) {
+        Ok(total) => total,
+        Err(reason) => if reason == QuoteError::Empty { 0 } else { u32::MAX }
+    }
+}
+
+#[contract] pub fn select(values: Vec<u32>, index: u32) -> Option<u64>
+    requires { true }
+    reads {}
+    ensures { result.is_some() == (index < values.len()) }
+    ensures { result.is_none() || result.unwrap() == values[index] as u64 }
+{
+    let item = values.get(index)?;
+    Some(item as u64)
+}

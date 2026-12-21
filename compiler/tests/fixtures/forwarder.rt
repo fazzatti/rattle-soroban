@@ -1,0 +1,46 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Forward either public or allowlisted requests with an explicit fee cap.
+#[instance] static Relayer: Address;
+#[instance] static Asset: Address;
+#[instance] static Restricted: bool;
+#[persistent] static Allowed: Table<Address, bool>;
+#[temporary] static Used: Table<BytesN<32>, bool>;
+
+#[contract] pub fn __constructor(relayer: Address, asset: Address, restricted: bool)
+    modifies { Relayer, Asset, Restricted }
+    ensures { Relayer == relayer && Asset == asset && Restricted == restricted }
+{
+    Relayer.set(relayer);
+    Asset.set(asset);
+    Restricted.set(restricted);
+}
+
+#[contract] pub fn approve(target: Address, enabled: bool)
+    requires_auth { Relayer }
+    modifies { Allowed[target] }
+    ensures { Allowed[target] == enabled }
+{
+    Relayer.get().require_auth();
+    Allowed.set(target, enabled);
+}
+
+#[contract]
+pub fn forward(payer: Address, target: Address, method: Symbol, args: Vec<Val>, fee: i128, nonce: BytesN<32>) -> Val
+    requires_auth { payer.require_auth_for_args(vec![target, method, args, fee, nonce]) }
+    modifies { Used[nonce] }
+    traps_if { Used.has(nonce) || fee <= 0 }
+    traps_if { Restricted && !Allowed[target] }
+    calls { token::transfer(Asset, payer, Relayer, fee), env::invoke_contract(target, method, args) }
+    ensures { Used.has(nonce) }
+    ensures { result == response(1) }
+{
+    payer.require_auth_for_args(vec![target, method, args, fee, nonce]);
+    ensure!(!Used.has(nonce) && fee > 0, 1);
+    ensure!(!Restricted.get() || Allowed.get_or(target, false), 2);
+    Used.set(nonce, true);
+    Used.extend_ttl_v2(nonce, 2000, 1, 2000);
+    token::transfer(Asset.get(), payer, Relayer.get(), fee);
+    env::invoke_contract(target, method, args)
+}
