@@ -29,16 +29,21 @@ For a disposable installation, run the host test below instead.
 ### Check the icons
 
 The [Marketplace logo](../assets/icon.png) is a 512 × 512 PNG. Its
-[vector source](../assets/icon.svg) pairs the R with a small abacus.
+[vector source](../assets/icon.svg) pairs the R with a separate Stellar badge.
 The [light](../assets/rattle-light.svg) and [dark](../assets/rattle-dark.svg)
-file icons use the same letter on a 16 × 16 grid. Keep the two shapes in
-sync when changing the logo.
+file icons use the same letter on a 16 × 16 grid. Keep the angled join
+where the check mark forms the leg of the R.
+
+The badge uses the two black monogram paths from the 2026
+[Stellar logo pack](https://stellar.org/brand-resources), in
+`SDF Logo Final Black RGB.svg`. Keep the mark’s proportions, color and
+separation from the R. See the [Stellar brand policy](https://stellar.org/brand-policy).
 
 Open `counter.rt` in VS Code with the **Seti** file icon theme. Check the
 Explorer and tab in both a light and a dark color theme. The R should
-stay legible beside the filename. In Extensions, check the abacus appears
-on the upper right of the larger R. The [package tests](package.test.mjs)
-check the language association, file list and PNG dimensions. The host
+stay legible beside the filename. In Extensions, check the Stellar mark
+appears in a white circle at the upper right of the R. The [package tests](package.test.mjs)
+check the language association, artwork, file list and PNG dimensions. The host
 test reads the three assets from the installed VSIX.
 
 ## Test the editor

@@ -3,7 +3,7 @@
 ## 0.1.0
 
 - Added syntax highlighting, contract snippets and live compiler diagnostics for `.rt` files.
-- Added light and dark R icons for `.rt` files and a Soroban abacus badge on the extension logo.
+- Added light and dark `.rt` icons with a check mark forming the leg of the R. The extension adds a Stellar badge.
 - Added IntelliSense for Soroban methods and verification clauses, including inline parameters and return types.
 - Added Rust SDK declarations, descriptions and source links on hover. Signature help includes type bounds and documented failure conditions.
 - Added help for Rust primitives, patterns, macros, attributes, storage entries and generated clients.

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -85,7 +86,17 @@ test('the dark file icon keeps the same letter in a different palette', async ()
   assert.equal(dark.replace(colors, ''), light.replace(colors, ''));
 });
 
-test('the Marketplace logo is a square PNG with room for the Soroban badge', async () => {
+test('the extension badge preserves both paths of the Stellar monogram', async () => {
+  const svg = (await file('assets/icon.svg')).toString();
+  const badge = svg.split('<g id="stellar"')[1];
+  assert.ok(badge, 'keep the Stellar badge separate from the R');
+  const paths = [...badge.matchAll(/<path [^>]*d="([^"]+)"/g)].map(match => match[1]);
+  // First two paths of the official 2026 black RGB logo, one d value per line.
+  assert.equal(createHash('sha256').update(paths.join('\n') + '\n').digest('hex'),
+    '27846c7137c3795c5bb3cab9d886a70dfd28af94ffba2b80cc7e243a119d6c4e');
+});
+
+test('the Marketplace icon is a 512-pixel square PNG', async () => {
   assert.ok(manifest.files.includes(manifest.icon));
   assert.match(manifest.icon, /\.png$/);
   const png = await file(manifest.icon);

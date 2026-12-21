@@ -34,8 +34,9 @@ in the Command Palette and select the `.vsix` file.
 
 ### File icons
 
-The R beside `.rt` files adapts to light and dark color themes. VS Code
-uses your existing file icon theme. If the R is missing, open
+The check mark forms the leg of the R beside `.rt` files. It adapts to
+light and dark color themes. The extension adds the Stellar logo in the
+upper right. VS Code uses your existing file icon theme. If the R is missing, open
 **Preferences: File Icon Theme** and try **Seti (Visual Studio Code)**.
 A theme can provide its own icon for `.rt` or hide language icons.
 The [VS Code file icon guide](https://code.visualstudio.com/api/extension-guides/file-icon-theme#language-default-icons)
@@ -239,5 +240,6 @@ under the compiler’s [proof assumptions](https://github.com/fazzatti/rattle-so
 Use it for development and Stellar Testnet.
 
 This is independent software. The Stellar Development Foundation has no
-affiliation with this project and does not sponsor or endorse it. Stellar is
-a trademark of the Stellar Development Foundation. All rights reserved.
+affiliation with this project and does not sponsor or endorse it. The
+Stellar name and [logo](https://stellar.org/brand-resources) are trademarks
+of the Stellar Development Foundation. All rights reserved.

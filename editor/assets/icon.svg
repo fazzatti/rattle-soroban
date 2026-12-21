@@ -1,32 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="surface" x1="0" y1="0" x2="0.8" y2="1">
-      <stop stop-color="#1b3352"/>
-      <stop offset="1" stop-color="#091529"/>
+    <linearGradient id="surface" x2="0.82" y2="1">
+      <stop stop-color="#1c3352"/>
+      <stop offset="1" stop-color="#091426"/>
     </linearGradient>
-    <linearGradient id="bowl" x1="0" y1="0" x2="0.35" y2="1">
-      <stop stop-color="#acfbff"/>
-      <stop offset="1" stop-color="#54baff"/>
+    <linearGradient id="stem" x2="0" y2="1">
+      <stop stop-color="#a8f6ff"/>
+      <stop offset="0.48" stop-color="#7bd7ff"/>
+      <stop offset="1" stop-color="#52b6fa"/>
     </linearGradient>
-    <linearGradient id="leg" x1="0" y1="0" x2="0.78" y2="1">
-      <stop stop-color="#16dfab"/>
-      <stop offset="1" stop-color="#86ffda"/>
+    <linearGradient id="check" x2="1" y2=".4">
+      <stop stop-color="#77d7ff"/>
+      <stop offset=".5" stop-color="#21e7af"/>
+      <stop offset="1" stop-color="#93ffda"/>
     </linearGradient>
+    <mask id="join" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect width="512" height="512" fill="white"/>
+      <path d="M210 270 228 253 296 322 277 327 227 261Z" fill="black"/>
+    </mask>
   </defs>
-  <rect x="14" y="14" width="484" height="484" rx="108" fill="url(#surface)"/>
-  <g transform="translate(44 90) scale(22)">
-    <path fill="url(#bowl)" fill-rule="evenodd" d="M2 1h5.7c3.76 0 6 1.81 6 4.76 0 2.2-1.1 3.72-3.32 4.45L8.52 7.47c1.18-.2 1.68-.8 1.68-1.73C10.2 4.55 9.4 4 7.85 4H5.5v11H2z"/>
-    <path fill="url(#leg)" d="M5.5 7.47h3.02c.76 0 1.32.23 1.72.78L15 15h-4.26z"/>
+  <rect x="14" y="14" width="484" height="484" rx="110" fill="url(#surface)"/>
+  <g transform="translate(-33 16)">
+    <path mask="url(#join)" fill="url(#stem)" fill-rule="evenodd" d="M114 103h136c78 0 129 42 129 107 0 62-49 98-124 98h-72v98h-69zm69 62v83h67c38 0 58-14 58-42 0-26-19-41-57-41z"/>
+    <path fill="url(#check)" d="M179 286 227 261 308 343 423 211l44 35L330 397q-22 27-44 0Z"/>
   </g>
-  <g transform="translate(407 102) scale(.9)">
-    <circle r="94" fill="#0e1c31"/>
-    <circle r="84" fill="#ffe255"/>
-    <g fill="#0d1b30">
-      <path d="M-42-49h7v98h-7zm38 0h8v98h-8zm39 0h7v98h-7z"/>
-      <path d="M-56-8H56" stroke="#0d1b30" stroke-width="8" stroke-linecap="round"/>
-      <path d="M-55-29l7-9h19l7 9-7 9h-19zm38 0 7-9h20l7 9-7 9h-20zm39 0 7-9h19l7 9-7 9H29z"/>
-      <path d="M-55 12l7-9h19l7 9-7 9h-19zm38 23 7-9h20l7 9-7 9h-20zm39-23 7-9h19l7 9-7 9H29z"/>
-      <path d="M-55 35l7-9h19l7 9-7 9h-19zm77 0 7-9h19l7 9-7 9H29z"/>
+  <g id="stellar" transform="translate(414 98)">
+    <circle r="91" fill="#0e1c31"/>
+    <circle r="82" fill="#fff"/>
+    <g transform="scale(0.65) translate(-93.27 -80.5)" fill="#000">
+      <path d="M93.29,0C103.93,0,114.23,2.1,123.97,6.22c5.17,2.19,10.13,4.98,14.74,8.24l-.98.52-12.65,6.48c-9.66-5.41-20.64-8.24-31.79-8.24h-.51c-8.59.09-16.97,1.8-24.87,5.11-7.91,3.35-15,8.11-21.07,14.21-12.39,12.49-19.23,29.06-19.23,46.65,0,2.88.17,5.75.56,8.63l.13.9.81-.43,109.19-55.92,22.61-11.59,25.6-13.13v14.85l-26.37,13.52-12.95,6.61-115.09,59.02-.51.3-5.9,3.01-5.98,3.05v-.04l-.56.26L0,118.03v-14.85l6.5-3.3c5.43-2.79,8.68-8.54,8.21-14.68-.13-2.02-.21-4.03-.21-6.05,0-10.69,2.09-21.07,6.2-30.86,3.97-9.44,9.66-17.9,16.88-25.19,7.22-7.25,15.64-13,25.04-17C72.31,2.1,82.65,0,93.29,0Z"/>
+      <path d="M186.54,42.36v14.85l-6.5,3.3c-5.43,2.79-8.68,8.54-8.21,14.68.17,2.02.21,4.08.21,6.09,0,10.69-2.09,21.07-6.2,30.86-3.97,9.44-9.66,17.9-16.88,25.19-7.22,7.3-15.68,13.01-25.04,17-9.7,4.12-20.04,6.22-30.68,6.22s-20.94-2.1-30.68-6.22c-5.21-2.23-10.17-5.02-14.79-8.28l13.08-6.7.51-.26c9.66,5.41,20.68,8.28,31.88,8.28h.47c8.59-.04,16.97-1.76,24.87-5.11,7.91-3.35,15-8.11,21.07-14.21,12.39-12.45,19.23-29.06,19.23-46.65,0-2.88-.17-5.79-.56-8.67l-.13-.9-.81.43-109.27,55.84-22.61,11.59L0,152.75v-14.85l26.28-13.48,12.95-6.61L186.54,42.36Z"/>
     </g>
   </g>
 </svg>
