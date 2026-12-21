@@ -1,4 +1,9 @@
+<div align="center">
+  <img src="editor/assets/icon.png" width="128" height="128" alt="R with a check mark and the Stellar logo">
+
 # Rattle Soroban
+
+</div>
 
 Rattle Soroban compiles a subset of [Rattle](https://github.com/anthropics/rattle)
 to WebAssembly (Wasm) for Stellar smart contracts. Write a function and its
@@ -207,4 +212,8 @@ covers the compiler, protocol and OpenZeppelin reference contracts.
 
 ## License
 
-[MIT](LICENSE). This project is independent of Anthropic.
+[MIT](LICENSE). This project is independent of Anthropic and the Stellar
+Development Foundation. Neither organization sponsors or endorses it.
+
+The Stellar name and [logo](https://stellar.org/brand-resources) are trademarks
+of the Stellar Development Foundation. All rights reserved.
