@@ -7,6 +7,10 @@ on:
         description: Extension version to publish, without a leading v
         required: true
         type: string
+      sha256:
+        description: Approved VSIX SHA-256 from the main editor job (not the artifact ZIP)
+        required: true
+        type: string
 
 permissions: {}
 
@@ -46,12 +50,14 @@ jobs:
           run-id: ${{ steps.tested.outputs.run_id }}
           name: vscode-extension
           path: target
-      - name: Check the tested package and report its SHA-256
-        run: python3 release/marketplace.py check target/rattle-soroban.vsix
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
       - run: npm ci --prefix editor --ignore-scripts
+      - name: Match the approved VSIX and its Marketplace metadata
+        env:
+          APPROVED_SHA256: ${{ inputs.sha256 }}
+        run: python3 release/marketplace.py approved target/rattle-soroban.vsix "$APPROVED_SHA256"
       - name: Publish the downloaded VSIX with Trusted Publishing
         working-directory: editor
         run: ./node_modules/.bin/vsce publish --oidc --packagePath ../target/rattle-soroban.vsix

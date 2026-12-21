@@ -84,9 +84,10 @@ choose a directory or verify a download.
 
 ## Edit in VS Code
 
-Open **Extensions**, search for `@id:fazzatti.rattle-soroban` and select
-**Install** on [Rattle for Soroban](editor/). If the Marketplace listing
-is unavailable, you can [build and install the VSIX](editor/tests/README.md#build-the-vsix).
+To try [Rattle for Soroban](editor/) locally, [build the VSIX](editor/tests/README.md#build-the-vsix)
+and choose **Extensions: Install from VSIX** in the Command Palette.
+When the extension is available on the Marketplace, you can find it in
+**Extensions** with `@id:fazzatti.rattle-soroban`.
 
 Open `contract.rt` to get live diagnostics, IntelliSense for the supported
 Rust syntax and Soroban APIs, and navigation between rules and code.

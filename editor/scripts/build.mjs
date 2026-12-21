@@ -39,7 +39,7 @@ copyFileSync('src/worker.js', 'dist/worker.js');
 
 const result = await build({
   bundle: true, entryPoints: ['src/extension.js'], external: ['vscode'], platform: 'node',
-  target: 'node22', format: 'cjs', minify: true, outfile: 'dist/extension.js', metafile: true,
+  target: 'node22', format: 'cjs', outfile: 'dist/extension.js', metafile: true,
 });
 await bundleSources();
 notices(metadata, result.metafile);

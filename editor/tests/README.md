@@ -26,6 +26,25 @@ The result is `target/rattle-soroban.vsix` at the repository root.
 Select **Extensions: Install from VSIX** in VS Code to use the package.
 For a disposable installation, run the host test below instead.
 
+### Inspect the package
+
+`npm run package` builds the client and server, then [stages the files](../scripts/package.mjs)
+listed in [package.json](../package.json). The installed manifest keeps
+the VS Code contributions and links to the bundled MIT license. npm
+scripts, dependency lists and build settings stay in the source checkout.
+The client is readable JavaScript. It talks to the worker over a message
+port. Only the manual verifier needs to start a separate process.
+
+From the repository root, run the local check with Python 3.9 or later.
+
+```sh
+python3 release/marketplace.py check target/rattle-soroban.vsix
+```
+
+The check reads the archive, compares both manifests and the payload
+with the build, and prints the VSIX SHA-256. It runs offline. Marketplace
+review is separate.
+
 ### Check the icons
 
 The [Marketplace logo](../assets/icon.png) is a 512 × 512 PNG. Its
