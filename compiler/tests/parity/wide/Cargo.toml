@@ -1,0 +1,16 @@
+[package]
+name = "reference-wide"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+# Keep the exported ABI explicit in this SDK reference contract.
+[lints.clippy]
+type_complexity = "allow"

@@ -1,0 +1,97 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Two-step ownership, roles, pause, TTL, deployment and upgrade.
+#[instance] static Owner: Address;
+#[instance] static Pending: Address;
+#[instance] static Deadline: u32;
+#[instance] static Paused: bool;
+#[persistent] static Roles: Table<(Address, Symbol), bool>;
+
+#[contracterror] enum ControlError { NoRole = 1, Expired = 2, Paused = 3 }
+
+#[contract] pub fn __constructor(owner: Address)
+    modifies { Owner, Paused }
+    ensures { Owner == owner }
+    ensures { !Paused }
+{
+    Owner.set(owner);
+    Paused.set(false);
+}
+
+#[contract] pub fn propose(next: Address, until: u32)
+    requires_auth { Owner }
+    modifies { Pending, Deadline }
+    traps_if { until <= ledger::sequence() }
+    ensures { Pending == next }
+    ensures { Deadline == until }
+{
+    Owner.get().require_auth();
+    ensure!(until > ledger::sequence(), ControlError::Expired);
+    Pending.set(next);
+    Deadline.set(until);
+}
+
+#[contract] pub fn accept()
+    requires_auth { Pending }
+    modifies { Owner, Pending, Deadline }
+    traps_if { ledger::sequence() >= Deadline }
+    ensures { Owner == old(Pending) }
+    ensures { !Pending.has() && !Deadline.has() }
+{
+    let next = Pending.get();
+    next.require_auth();
+    ensure!(ledger::sequence() < Deadline.get(), ControlError::Expired);
+    Owner.set(next);
+    Pending.remove();
+    Deadline.remove();
+}
+
+#[contract] pub fn grant_role(who: Address, role: Symbol)
+    requires_auth { Owner }
+    modifies { Roles[(who, role)] }
+    ensures { Roles[(who, role)] }
+{
+    Owner.get().require_auth();
+    Roles.set((who, role), true);
+    Roles.extend_ttl((who, role), 500, 4000);
+}
+
+#[contract] pub fn revoke_role(who: Address, role: Symbol)
+    requires_auth { Owner }
+    modifies { Roles[(who, role)] }
+    ensures { !Roles.has((who, role)) }
+{
+    Owner.get().require_auth();
+    Roles.remove((who, role));
+}
+
+#[contract] pub fn pause(actor: Address, flag: bool)
+    requires_auth { actor }
+    modifies { Paused }
+    traps_if { !Roles[(actor, symbol!("pauser"))] }
+    ensures { Paused == flag }
+{
+    actor.require_auth();
+    ensure!(Roles.get_or((actor, symbol!("pauser")), false), ControlError::NoRole);
+    Paused.set(flag);
+}
+
+#[contract] pub fn upgrade(hash: BytesN<32>)
+    requires_auth { Owner }
+    reads { Owner, Paused }
+    uses { deployer::update_current_contract_wasm(hash) }
+    traps_if { Paused }
+{
+    Owner.get().require_auth();
+    ensure!(!Paused.get(), ControlError::Paused);
+    deployer::update_current_contract_wasm(hash);
+}
+
+#[contract] pub fn deploy_child(hash: BytesN<32>, salt: BytesN<32>, args: Vec<Val>) -> Address
+    requires_auth { Owner }
+    uses { deployer::create_contract_with_constructor(env::current_contract_address(), hash, salt, args) }
+{
+    Owner.get().require_auth();
+    deployer::create_contract_with_constructor(env::current_contract_address(), hash, salt, args)
+}

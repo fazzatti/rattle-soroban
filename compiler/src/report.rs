@@ -3,6 +3,7 @@ use crate::spec::{Effects, Kind};
 use crate::verifier::{Contract, Outcome, Slot};
 use std::{
     env,
+    ffi::OsStr,
     fmt::{Display, Write},
     io::{self, IsTerminal},
     path::Path,
@@ -18,8 +19,16 @@ fn color_enabled(terminal: bool) -> bool {
         return false;
     }
     env::var_os("CLICOLOR_FORCE").is_some_and(|value| !value.is_empty() && value != "0")
-        || (terminal && env::var_os("TERM").is_none_or(|term| term != "dumb"))
+        || terminal_color(terminal, env::var_os("TERM").as_deref())
 }
+
+fn terminal_color(terminal: bool, term: Option<&OsStr>) -> bool {
+    terminal && term != Some(OsStr::new("dumb"))
+}
+
+#[cfg(test)]
+#[path = "../tests/internal/report.rs"]
+mod report_tests;
 
 pub fn success(message: impl Display) {
     if color_enabled(io::stdout().is_terminal()) {
@@ -69,6 +78,17 @@ pub struct Report {
 }
 
 impl Report {
+    pub(crate) fn typed(&self, name: &str, branches: usize, ensures: usize, restricted: bool) {
+        success(format_args!("  ✓ {name:<20}  Verified"));
+        if self.verbose {
+            let scope = if restricted {
+                "under preconditions"
+            } else {
+                "on successful calls"
+            };
+            println!("    Z3 UNSAT, {branches} branches, {ensures} postconditions {scope}");
+        }
+    }
     pub(crate) fn function(&self, contract: &Contract, paths: usize, partial: bool) {
         let constructor = contract.name == "__constructor";
         let ensures = (!constructor).then(|| {
@@ -241,6 +261,11 @@ impl<'a> Counterexample<'a> {
 
     pub fn render(&self, name: &str) -> String {
         let mut text = format!("  ✗ {name:<20}  Verification failed\n");
+        if self.reasons.is_empty() {
+            text.push_str(
+                "\n    No failing clause was found. The modeled paths may not cover this input.",
+            );
+        }
         for reason in &self.reasons {
             write!(text, "\n    {reason}").unwrap();
         }

@@ -1,42 +1,26 @@
 # Hello World
 
-[`hello.rt`](hello.rt) exports one function, `hello()`, which returns
-`Hello, World!`. Use this example to try the deploy and invoke commands.
+[`hello.rt`](hello.rt) returns the exact string `Hello, World!`. Its `reads {}` rule disallows storage reads. It declares no writes or events.
 
-## Build locally
+## Verify locally
 
-Check the [requirements](../README.md#requirements) and start at the
-repository root.
+Follow the [requirements](../README.md#requirements) and run these commands from the repository root.
 
 ```sh
 cd examples/hello-world
 make build
 ```
 
-The compiler writes `out/hello.wasm`. Expect `Verification skipped` because
-the verifier currently checks numeric results. The Makefile uses
-`--unverified` for this string contract, so `make build-unverified` produces
-the same file. Use the [verified counter](../verified-counter/README.md)
-to try a checked build.
-
-With Stellar CLI installed, `make inspect` shows the `hello` signature.
+Expect `All functions verified.` and `out/hello.wasm`. Run `make inspect` with Stellar CLI to see the public signature.
 
 ## Deploy and invoke
 
-Stay in `examples/hello-world/`. These commands submit Stellar Testnet
-transactions using the `rattle-hello` identity.
+Follow the [Testnet setup](../README.md#deploy-to-testnet) first. Stay in `examples/hello-world/`.
 
 ```sh
 make deploy
+make verify-deployed
 make hello
 ```
 
-The [invocation script](testnet.sh) checks that the response matches
-the greeting below.
-
-```text
-Hello, World!
-```
-
-Run `make hello` again to reuse the contract ID in `out/contract-id.txt`.
-See [Testnet setup](../README.md#deploy-to-testnet) for identity and funding details.
+`make hello` submits a Testnet transaction with the `rattle-hello` identity. The [invocation script](testnet.sh) checks the response and prints `Hello, World!`. Run it again to use the same contract ID.

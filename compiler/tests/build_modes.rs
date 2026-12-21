@@ -1,4 +1,4 @@
-//! The same source must reach the optimizer in both modes. Only the default
+//! The same source must reach code generation in both modes. Only the default
 //! build may report a proof or publish to the default verified location.
 #[path = "support/case.rs"]
 mod case;
@@ -88,9 +88,15 @@ fn the_unverified_increment_is_written_separately_and_labeled() {
 #[test]
 fn the_default_build_requires_the_owner_check() {
     let case = Case::new();
-    let error = case.build(MISSING_AUTH, &[], Some("requires_auth { owner }"));
+    let error = case.build(
+        MISSING_AUTH,
+        &[],
+        Some("requires_auth { instance[OWNER].unwrap() }"),
+    );
     assert!(
-        error.contains("Call auth::require(\"owner\") before any write or event."),
+        error.contains(
+            "Call require_auth() on the expected address before any write, event or external call."
+        ),
         "{error}"
     );
     assert!(error.contains("Auth calls     0"), "{error}");
@@ -120,7 +126,7 @@ fn the_unverified_build_accepts_missing_auth_and_respects_an_explicit_path() {
 fn an_ensures_clause_does_not_authorize_a_storage_write() {
     let case = Case::new();
     let error = case.build(MISSING_MODIFIES, &[], Some("Unexpected write to 'count'"));
-    assert!(error.contains("modifies { count }"), "{error}");
+    assert!(error.contains("modifies { instance[COUNT] }"), "{error}");
     assert!(!case.out().exists());
 }
 
@@ -201,7 +207,7 @@ fn an_unverified_build_preserves_an_existing_verified_module_and_its_proofs() {
     );
     case.run(
         Command::new(CLI).args(["verify", "proof/spec.json", "out/unverified/test.wasm"]),
-        Some("✗ increment"),
+        Some("Wasm differs from the canonical module for this specification"),
     );
 }
 
@@ -278,7 +284,7 @@ fn the_default_build_rejects_an_extra_storage_read_even_if_the_result_is_correct
     let case = Case::new();
     let source = include_str!("../../examples/verification-failures/extra-read.rt");
     let error = case.build(source, &[], Some("Unexpected read of 'bonus'"));
-    assert!(error.contains("reads { count }"), "{error}");
+    assert!(error.contains("reads { instance[COUNT] }"), "{error}");
     assert!(!case.out().exists());
 }
 

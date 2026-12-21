@@ -1,0 +1,55 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[contract] pub fn debit(n: u64, by: u64) -> Option<u64>
+    requires { true }
+    ensures { result.is_some() == (n >= by) }
+    ensures { result.is_none() || result.unwrap() == n - by }
+{
+    n.checked_sub(by)
+}
+
+#[contract] pub fn debit128(n: u128, by: u128) -> Option<u128>
+    requires { true }
+    ensures { result.is_none() == (n < by) }
+    ensures { result.is_none() || result.unwrap() == n - by }
+{
+    n.checked_sub(by)
+}
+
+#[contract] pub fn add128(n: i128, by: i128) -> Option<i128>
+    requires { true }
+    ensures { result.is_none() || result.unwrap() == n + by }
+    ensures { result.is_none() == (n + by < i128::MIN || n + by > i128::MAX) }
+{
+    n.checked_add(by)
+}
+
+#[contract] pub fn divisor(n: I256, d: I256) -> Option<I256>
+    requires { true }
+    ensures { result.is_none() == (d == 0 || (n == I256::MIN && d == -1)) }
+{
+    n.checked_div(d)
+}
+
+#[contract] pub fn mul(n: U256, by: U256) -> Option<U256>
+    requires { true }
+    ensures { result.is_some() == (n * by <= U256::MAX) }
+{
+    n.checked_mul(by)
+}
+
+#[contract] pub fn low(n: U256) -> Option<u128>
+    requires { true }
+    ensures { result.is_none() == (n > u128::MAX as U256) }
+    ensures { result.is_none() || (result.unwrap() as U256) == n }
+{
+    n.to_u128()
+}
+
+#[contract] pub fn shift(n: u32, by: u32) -> Option<u32>
+    requires { true }
+    ensures { by < 32 || result.is_none() }
+{
+    n.checked_shl(by)
+}

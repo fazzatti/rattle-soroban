@@ -1,0 +1,63 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A treasury may route a transfer through an intermediate contract. Bind
+// its authorization to one specific Stellar Asset Contract sub-invocation.
+#[contracttype] struct ContractContext { contract: Address, fn_name: Symbol, args: Vec<Val> }
+#[contracttype] struct SubContractInvocation {
+    context: ContractContext,
+    sub_invocations: Vec<InvokerContractAuthEntry>,
+}
+#[contracttype] enum InvokerContractAuthEntry { Contract(SubContractInvocation) }
+#[contractclient]
+trait Router {
+    fn settle(asset: Address, from: Address, to: Address, amount: i128);
+}
+
+#[instance] static Operator: Address;
+#[instance] static RouterAddress: Address;
+#[instance] static Asset: Address;
+
+#[view]
+fn permission(to: Address, amount: i128) -> Vec<InvokerContractAuthEntry> {
+    let args: Vec<Val> = vec![env::current_contract_address(), to, amount];
+    let context = ContractContext {contract: Asset.get(), fn_name: symbol!("transfer"), args};
+    let entry = SubContractInvocation {context, sub_invocations: vec![]};
+    vec![InvokerContractAuthEntry::Contract(entry)]
+}
+
+#[contract]
+pub fn __constructor(operator: Address, router: Address, asset: Address)
+    modifies { Operator, RouterAddress, Asset }
+    ensures { Operator == operator && RouterAddress == router && Asset == asset }
+{
+    Operator.set(operator);
+    RouterAddress.set(router);
+    Asset.set(asset);
+}
+
+#[contract]
+pub fn pay(to: Address, amount: i128)
+    requires_auth { Operator }
+    reads { Operator, RouterAddress, Asset }
+    authorizes { env::authorize_as_current_contract(permission(to, amount)) }
+    calls { Router::settle(RouterAddress, Asset, env::current_contract_address(), to, amount) }
+    traps_if { amount <= 0 || to == env::current_contract_address() }
+{
+    Operator.get().require_auth();
+    ensure!(amount > 0 && to != env::current_contract_address(), 1);
+    env::authorize_as_current_contract(permission(to, amount));
+    Router::settle(RouterAddress.get(), Asset.get(), env::current_contract_address(), to, amount);
+}
+
+// Deploy a separate instance as the router. The asset itself checks the
+// forwarded authorization, so an arbitrary caller cannot spend treasury funds.
+#[contract]
+pub fn settle(asset: Address, from: Address, to: Address, amount: i128)
+    reads { Asset }
+    traps_if { from == env::current_contract_address() || asset != Asset }
+    calls { token::transfer(asset, from, to, amount) }
+{
+    ensure!(from != env::current_contract_address() && asset == Asset.get(), 2);
+    token::transfer(asset, from, to, amount);
+}

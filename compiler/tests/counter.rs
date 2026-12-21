@@ -1,4 +1,5 @@
-//! Execute a fresh build of the example without touching the user's deployment.
+//! Keep the numeric front end compatible with the original instance layout.
+//! The SDK host suite runs the current counter against both generations of state.
 mod support;
 
 use std::{fs, sync::LazyLock};
@@ -8,7 +9,7 @@ use wasmi::{Instance, Store};
 fn counter() -> (Instance, Store<Ledger>) {
     static WASM: LazyLock<Vec<u8>> = LazyLock::new(|| {
         let case = Case::new();
-        let source = include_str!("../../examples/verified-counter/counter.rt");
+        let source = include_str!("fixtures/legacy/counter.rt");
         case.build(source, &["--verify"], None);
         fs::read(case.out()).unwrap()
     });
@@ -82,7 +83,7 @@ fn failed_increment_explains_the_first_call_on_empty_storage() {
         error,
         "  ✗ increment             Verification failed
 
-    Line 17   ensures { result == old(count) + 1 }
+    Line 32   ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
 
     Counterexample
       Initial count    0 (absent)

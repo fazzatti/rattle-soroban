@@ -1,0 +1,85 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{bytes, bytesn, contract, contractimpl, contracttype, symbol_short, Bytes, BytesN, Env, Symbol, Val, Vec};
+
+const MODE: Symbol = symbol_short!("MODE");
+
+#[contracttype]
+#[derive(Clone)]
+pub struct Record {
+    pub price: u32,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub enum Offer {
+    None,
+    Active(Record),
+}
+
+#[contract]
+pub struct Literals;
+
+#[contractimpl]
+impl Literals {
+    pub fn buffers(e: Env) -> (Bytes, Bytes, Bytes, BytesN<3>, BytesN<2>)
+        reads { }
+        ensures { result.0.len() == 0 && result.1.len() == 2 }
+    {
+        let mut empty = bytes!(&e);
+        empty.append(&bytes!(&e));
+        let binary = bytes!(&e, 0b00000001_00001111);
+        let list = bytes!(&e, [0,3,255]);
+        (empty,binary,list,bytesn!(&e, 0x000ab),bytesn!(&e, [3,4]))
+    }
+
+    pub fn generated(e: Env) -> BytesN<32>
+        reads { }
+    {
+        bytesn!(&e, 0x00112233445566778899aabbccddeeff0123456789abcdef0123456789abcdef)
+    }
+
+    pub fn temporary(v: Vec<u32>) -> (Option<u32>,Vec<u32>)
+        reads { }
+        ensures { result.1 == v }
+    {
+        (v.clone().pop_back(),v)
+    }
+
+    pub fn record(v: Vec<Record>) -> bool
+        reads { }
+    {
+        v.try_first().is_ok()
+    }
+
+    pub fn offer(v: Vec<Offer>) -> bool
+        reads { }
+    {
+        v.try_first().is_ok()
+    }
+
+    pub fn defaults(e: Env)
+        modifies { instance[MODE], persistent[MODE], temporary[MODE] }
+        ensures { instance[MODE] == Some(0i32) }
+        ensures { persistent[MODE] == Some(1i32) }
+        ensures { temporary[MODE] == Some(2u32) }
+    {
+        let s = e.storage();
+        s.instance().set(&MODE, &0);
+        s.persistent().set(&MODE, &1);
+        s.temporary().set::<_, u32>(&MODE, &2);
+    }
+
+    pub fn active(e: Env) -> i32
+        reads { persistent[MODE] }
+        ensures { result == old(persistent[MODE]).unwrap_or(0) }
+    {
+        e.storage().persistent().get(&MODE).unwrap_or_default()
+    }
+
+    pub fn empty(_: Env) -> Val
+        reads { }
+    {
+        Val::default()
+    }
+}

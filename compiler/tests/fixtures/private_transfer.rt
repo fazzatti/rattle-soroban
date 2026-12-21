@@ -1,0 +1,55 @@
+#![dialect(Rust)]
+#![soroban]
+
+// The verifier contract owns the proof system. This module enforces the
+// order of policy checks, proof acceptance, replay prevention and auditing.
+// A commitment is identified by an opaque fixed-width byte sequence.
+#[contractclient]
+trait Verifier {
+    fn verify(scope: Address, recipient: Address, previous: BytesN<32>, next: BytesN<32>, nullifier: BytesN<32>, ciphertext: Bytes, proof: Bytes) -> bool;
+}
+#[contractclient]
+trait Policy { fn can_receive(recipient: Address) -> bool; }
+
+#[instance] static VerifierAddress: Address;
+#[instance] static PolicyAddress: Address;
+#[instance] static Commitment: BytesN<32>;
+#[persistent] static Spent: Table<BytesN<32>, bool>;
+#[persistent] static Audit: Table<BytesN<32>, Bytes>;
+#[contractevent(commit)] struct Committed { #[topic] nullifier: BytesN<32>, next: BytesN<32> }
+
+#[contract] pub fn __constructor(verifier: Address, policy: Address, initial: BytesN<32>)
+    modifies { VerifierAddress, PolicyAddress, Commitment }
+    ensures { VerifierAddress == verifier && PolicyAddress == policy && Commitment == initial }
+{
+    VerifierAddress.set(verifier);
+    PolicyAddress.set(policy);
+    Commitment.set(initial);
+}
+
+#[contract] pub fn submit(recipient: Address, next: BytesN<32>, nullifier: BytesN<32>, ciphertext: Bytes, proof: Bytes)
+    modifies { Commitment, Spent[nullifier], Audit[nullifier] }
+    calls { Policy::can_receive(PolicyAddress, recipient), Verifier::verify(VerifierAddress, env::current_contract_address(), recipient, Commitment, next, nullifier, ciphertext, proof) }
+    traps_if { Spent[nullifier] || ciphertext.len() == 0 || proof.len() == 0 }
+    ensures { response(0) && response(1) }
+    ensures { Commitment == next && Spent[nullifier] }
+    ensures { Audit[nullifier] == ciphertext }
+    emits { Committed(nullifier, next) }
+{
+    ensure!(!Spent.has(nullifier),1);
+    ensure!(ciphertext.len() > 0 && proof.len() > 0,2);
+    ensure!(Policy::can_receive(PolicyAddress.get(),recipient),3);
+    let valid = Verifier::verify(VerifierAddress.get(),env::current_contract_address(),recipient,Commitment.get(),next,nullifier,ciphertext,proof);
+    ensure!(valid,4);
+    Spent.set(nullifier,true);
+    Commitment.set(next);
+    Audit.set(nullifier,ciphertext);
+    Committed::emit(nullifier,next);
+}
+
+#[contract] pub fn audit_ciphertext(nullifier: BytesN<32>) -> Bytes
+    reads { Audit[nullifier] }
+    ensures { result == Audit[nullifier] }
+{
+    Audit.get(nullifier)
+}

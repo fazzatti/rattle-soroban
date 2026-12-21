@@ -1,0 +1,32 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[contracterror] enum QuoteError { Empty = 5, TooLarge = 8 }
+#[contractclient] trait Quotes {
+    fn reserve(amount: u32) -> Result<u64, QuoteError>;
+}
+
+// The same service can be called directly, through a fallible proxy or
+// with a local fallback. No path calls the service twice.
+#[contract] pub fn direct(service: Address, amount: u32) -> u64
+    calls { Quotes::reserve(service, amount) }
+    ensures { response(0).is_ok() && result == response(0).unwrap() }
+{
+    Quotes::reserve(service, amount).unwrap()
+}
+
+#[contract] pub fn forward(service: Address, amount: u32) -> Result<u128, Error>
+    calls { Quotes::try_reserve(service, amount) }
+    ensures { response(0).is_ok() }
+    ensures { result.unwrap() == response(0).unwrap() as u128 }
+{
+    let total = Quotes::try_reserve(service, amount)?;
+    Ok(total as u128)
+}
+
+#[contract] pub fn recover(service: Address, amount: u32) -> u64
+    calls { Quotes::try_reserve(service, amount) }
+    ensures { result == response(0).unwrap_or(0) }
+{
+    Quotes::try_reserve(service, amount).unwrap_or(0)
+}

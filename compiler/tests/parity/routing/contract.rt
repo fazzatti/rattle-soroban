@@ -1,0 +1,49 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, Address, Env, MuxedAddress, String, Val};
+
+#[contract]
+pub struct Routing;
+
+#[contractimpl]
+impl Routing {
+    pub fn constant(e: Env) -> (Address, MuxedAddress)
+        reads { }
+    {
+        let a = Address::from_str(&e, "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF");
+        let b = MuxedAddress::from_str(&e, "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF");
+        (a, b)
+    }
+
+    pub fn parse(s: String) -> (Address, Address)
+        reads { }
+    {
+        (Address::from_string(&s), Address::from_string_bytes(&s.to_bytes()))
+    }
+
+    pub fn route(s: String) -> (MuxedAddress, MuxedAddress)
+        reads { }
+    {
+        (MuxedAddress::from_string(&s), MuxedAddress::from_string_bytes(&s.to_bytes()))
+    }
+
+    pub fn address(a: Address) -> (String, Val, Val, Address)
+        reads { }
+        ensures { result.1 == result.2 }
+    {
+        (a.to_string(), *a.as_val(), a.to_val(), a.env().current_contract_address())
+    }
+
+    pub fn inspect(to: MuxedAddress) -> (Address, Option<u64>, String, Val, Val, u32)
+        reads { }
+        ensures { result.3 == result.4 }
+    {
+        (to.address(), to.id(), to.to_strkey(), *to.as_val(), to.to_val(), to.env().ledger().sequence())
+    }
+
+    pub fn present(a: Address) -> (bool, bool)
+        reads { }
+    {
+        (a.exists(), a.executable().is_some())
+    }
+}

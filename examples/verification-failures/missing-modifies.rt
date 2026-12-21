@@ -1,10 +1,20 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, symbol_short, Env, Symbol};
+
+const COUNT: Symbol = symbol_short!("count");
 
 #[contract]
-pub fn save(value: u32) -> u32
-    ensures { count == result }
-    ensures { result == value }
-{
-    storage::set("count", value);
-    value
+pub struct Example;
+
+#[contractimpl]
+impl Example {
+    pub fn save(env: Env, value: u32) -> u32
+        ensures { instance[COUNT] == Some(result) }
+        ensures { result == value }
+    {
+        env.storage().instance().set(&COUNT, &value);
+        value
+    }
 }

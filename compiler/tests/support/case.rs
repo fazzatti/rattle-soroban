@@ -1,27 +1,10 @@
-//! Give each compiler invocation an isolated directory for its outputs.
-use std::{
-    env, fs,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-
-pub(crate) const CLI: &str = env!("CARGO_BIN_EXE_rattle-soroban");
-
-pub(crate) struct Case(pub(crate) PathBuf);
+//! Compile in an isolated test directory.
+#[path = "directory.rs"]
+mod directory;
+pub(crate) use directory::{Case, CLI};
+use std::{fs, path::PathBuf, process::Command};
 
 impl Case {
-    pub(crate) fn new() -> Self {
-        static ID: AtomicUsize = AtomicUsize::new(0);
-        let path = env::temp_dir().join(format!(
-            "rattle-test-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
     pub(crate) fn out(&self) -> PathBuf {
         self.0.join("out/test.wasm")
     }
@@ -56,11 +39,5 @@ impl Case {
             Command::new(CLI).args(["build", "test.rt"]).args(flags),
             expected_error,
         )
-    }
-}
-
-impl Drop for Case {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }

@@ -15,6 +15,14 @@ app=$work/app
 bin=$app/bin
 mkdir -p "$bin" target/dist
 cp LICENSE "$app/"
+cp -R compiler/src/soroban/stdlib "$app/soroban-stdlib"
+# Keep the bundled third-party terms with each extracted version.
+mkdir -p "$app/notices"
+cargo tree --locked --offline --prefix none --edges normal,build --format '{p} [{l}] {r}' |
+    sed '1d' | LC_ALL=C sort -u > "$app/notices/compiler-dependencies.txt"
+if [[ -n ${RATTLE_NOTICES:-} ]]; then
+    cp -R "$RATTLE_NOTICES" "$app/notices/dependencies"
+fi
 cp -R target/prover "$app/"
 cp target/release/rattle-soroban "$bin/"
 cp "$(command -v stellar)" "$bin/stellar"
@@ -25,7 +33,7 @@ cp target/prover/LICENSE "$app/stellar-Apache-2.0"
 # imports. Keep the host's glibc and dynamic loader together.
 linux_libraries() {
     local program name arrow path package notice
-    mkdir "$app/lib" "$app/notices"
+    mkdir "$app/lib"
     getconf GNU_LIBC_VERSION > "$app/glibc-version"
     for program in "$bin/rattle-soroban" "$bin/stellar"; do
         LC_ALL=C ldd "$program" > "$work/dependencies"
@@ -55,7 +63,7 @@ linux_libraries() {
 }
 
 if [[ $host == 'Darwin arm64' ]]; then
-    z3=$(otool -L "$bin/rattle-soroban" | awk '/libz3.*dylib/ {print $1}')
+    z3=$(otool -L "$bin/rattle-soroban" | sed -n 's/^[[:space:]]*\(.*libz3[^/]*\.dylib\) (compatibility version.*/\1/p')
     cp "$z3" "$bin/libz3.dylib"
     install_name_tool -change "$z3" '@loader_path/libz3.dylib' "$bin/rattle-soroban"
     codesign -f -s - "$bin/rattle-soroban"

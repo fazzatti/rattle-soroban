@@ -1,0 +1,87 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    assert_with_error, contract, contracterror, contractevent, contractimpl, contracttype,
+    symbol_short, Address, Env, Symbol,
+};
+
+const ADMIN: Symbol = symbol_short!("Admin");
+
+#[contracttype]
+enum DataKey {
+    Expires(Address),
+}
+
+#[contracterror]
+enum MembershipError {
+    Expired = 1,
+    Missing = 2,
+}
+
+#[contractevent(data_format = "single-value")]
+struct Grant {
+    #[topic]
+    member: Address,
+    until: u32,
+}
+
+#[contractevent(data_format = "single-value")]
+struct Revoke {
+    member: Address,
+}
+
+#[contract]
+pub struct Membership;
+
+#[contractimpl]
+impl Membership {
+    pub fn __constructor(env: Env, admin: Address)
+        modifies { instance[ADMIN] }
+        ensures { instance[ADMIN] == Some(admin) }
+    {
+        env.storage().instance().set(&ADMIN, &admin);
+    }
+
+    pub fn grant(env: Env, member: Address, until: u32)
+        requires_auth { instance[ADMIN].unwrap() }
+        reads { instance[ADMIN] }
+        modifies { persistent[DataKey::Expires(member)] }
+        traps_if { until <= env.ledger().sequence() }
+        ensures { persistent[DataKey::Expires(member)] == Some(until) }
+        emits { Grant(member, until) }
+    {
+        env.storage().instance().get::<_, Address>(&ADMIN).unwrap().require_auth();
+        assert_with_error!(&env, until > env.ledger().sequence(), MembershipError::Expired);
+        env.storage().persistent().set(&DataKey::Expires(member.clone()), &until);
+        Grant { member, until }.publish(&env);
+    }
+
+    pub fn active(env: Env, member: Address) -> bool
+        reads { persistent[DataKey::Expires(member)] }
+        ensures { result == (env.ledger().sequence() < persistent[DataKey::Expires(member)].unwrap_or(0)) }
+    {
+        let storage = env.storage().persistent();
+        env.ledger().sequence() < storage.get(&DataKey::Expires(member)).unwrap_or(0)
+    }
+
+    pub fn revoke(env: Env, member: Address)
+        requires_auth { instance[ADMIN].unwrap() }
+        reads { instance[ADMIN], persistent[DataKey::Expires(member)] }
+        modifies { persistent[DataKey::Expires(member)] }
+        traps_if { persistent[DataKey::Expires(member)].is_none() }
+        ensures { persistent[DataKey::Expires(member)].is_none() }
+        emits { Revoke(member) }
+    {
+        env.storage().instance().get::<_, Address>(&ADMIN).unwrap().require_auth();
+
+        let storage = env.storage().persistent();
+        assert_with_error!(
+            &env,
+            storage.has(&DataKey::Expires(member.clone())),
+            MembershipError::Missing
+        );
+        storage.remove(&DataKey::Expires(member.clone()));
+        Revoke { member }.publish(&env);
+    }
+}

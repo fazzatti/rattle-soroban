@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --output|-o) shift; target=$1 ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+name=${url##*/}
+[[ $url == "https://github.com/fazzatti/rattle-soroban/releases/download/$TAG/$name" ]]
+case "$name" in
+    stellar-rattle|rattle-soroban-linux-x86_64|rattle-soroban-macos-arm64) ;;
+    *) exit 53 ;;
+esac
+cp "$ASSETS/$name" "$target"

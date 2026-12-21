@@ -1,57 +1,77 @@
 #![dialect(Rust)]
+#![soroban]
 
-#[contract]
-pub fn get() -> u32
-    reads { count }
-    ensures { result == old(count) }
-{
-    storage::get_or_default("count", 0)
+use soroban_sdk::{contract, contractevent, contractimpl, symbol_short, Address, Env, Symbol};
+
+const COUNT: Symbol = symbol_short!("count");
+const GUARDED: Symbol = symbol_short!("guarded");
+const OWNER: Symbol = symbol_short!("owner");
+
+#[contractevent(topics = ["Increment"], data_format = "single-value")]
+struct Increment {
+    value: u32,
 }
 
 #[contract]
-pub fn increment() -> u32
-    reads { count }
-    modifies { count }
-    requires { count < u32::MAX }
-    traps_if { count == u32::MAX }
-    ensures { result == old(count) + 1 }
-    ensures { result > old(count) }
-    ensures { count == result }
-{
-    let count = storage::get_or_default("count", 0);
-    let next = count + 1;
-    storage::set("count", next);
-    next
-}
+pub struct Counter;
 
-#[contract]
-pub fn __constructor(owner: Address) {
-    storage::set("owner", owner);
-}
+#[contractimpl]
+impl Counter {
+    pub fn get(env: Env) -> u32
+        reads { instance[COUNT] }
+        ensures { result == old(instance[COUNT]).unwrap_or(0) }
+    {
+        env.storage().instance().get(&COUNT).unwrap_or(0)
+    }
 
-#[contract]
-pub fn restricted_get() -> u32
-    reads { guarded }
-    ensures { result == old(guarded) }
-{
-    storage::get_or_default("guarded", 0)
-}
+    pub fn increment(env: Env) -> u32
+        reads { instance[COUNT] }
+        modifies { instance[COUNT] }
+        requires { instance[COUNT].unwrap_or(0) < u32::MAX }
+        traps_if { instance[COUNT] == Some(u32::MAX) }
+        ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
+        ensures { result > old(instance[COUNT]).unwrap_or(0) }
+        ensures { instance[COUNT] == Some(result) }
+    {
+        let storage = env.storage().instance();
+        let count: u32 = storage.get(&COUNT).unwrap_or(0);
+        let next = count + 1;
+        storage.set(&COUNT, &next);
+        next
+    }
 
-#[contract]
-pub fn restricted_increment() -> u32
-    requires_auth { owner }
-    reads { owner, guarded }
-    modifies { guarded }
-    emits { Increment(result) }
-    requires { guarded < u32::MAX }
-    traps_if { guarded == u32::MAX }
-    ensures { result == old(guarded) + 1 }
-    ensures { guarded == result }
-{
-    auth::require("owner");
-    let current = storage::get_or_default("guarded", 0);
-    let next = current + 1;
-    storage::set("guarded", next);
-    events::emit("Increment", next);
-    next
+    pub fn __constructor(env: Env, owner: Address)
+        modifies { instance[OWNER] }
+        ensures { instance[OWNER] == Some(owner) }
+    {
+        env.storage().instance().set(&OWNER, &owner);
+    }
+
+    pub fn restricted_get(env: Env) -> u32
+        reads { instance[GUARDED] }
+        ensures { result == old(instance[GUARDED]).unwrap_or(0) }
+    {
+        env.storage().instance().get(&GUARDED).unwrap_or(0)
+    }
+
+    pub fn restricted_increment(env: Env) -> u32
+        requires_auth { instance[OWNER].unwrap() }
+        reads { instance[OWNER], instance[GUARDED] }
+        modifies { instance[GUARDED] }
+        emits { Increment(result) }
+        requires { instance[OWNER].is_some() && instance[GUARDED].unwrap_or(0) < u32::MAX }
+        traps_if { instance[GUARDED] == Some(u32::MAX) }
+        ensures { result == old(instance[GUARDED]).unwrap_or(0) + 1 }
+        ensures { instance[GUARDED] == Some(result) }
+    {
+        let storage = env.storage().instance();
+        let owner: Address = storage.get(&OWNER).unwrap();
+        owner.require_auth();
+
+        let current: u32 = storage.get(&GUARDED).unwrap_or(0);
+        let next = current + 1;
+        storage.set(&GUARDED, &next);
+        Increment { value: next }.publish(&env);
+        next
+    }
 }

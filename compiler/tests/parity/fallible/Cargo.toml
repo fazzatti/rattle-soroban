@@ -1,0 +1,18 @@
+[package]
+name = "reference-fallible"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+# Each method intentionally exercises a distinct SDK Result pattern.
+[lints.clippy]
+manual_unwrap_or = "allow"
+manual_unwrap_or_default = "allow"
+unnecessary_unwrap = "allow"

@@ -5,11 +5,14 @@ cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp target/dist/rattle-soroban "$work/"
-cp examples/verified-counter/{Makefile,counter.rt} "$work/"
-cp examples/verification-failures/wrong-increment.rt "$work/"
-cd "$work"
+cp examples/contract.mk "$work/"
+mkdir "$work/example"
+cp examples/verified-counter/{Makefile,counter.rt} "$work/example/"
+cp examples/vault/vault.rt "$work/example/"
+cp examples/verification-failures/wrong-increment.rt "$work/example/"
+cd "$work/example"
 mkdir "empty home"
-export HOME="$PWD/empty home" PATH="$PWD:/usr/bin:/bin"
+export HOME="$PWD/empty home" PATH="$work:/usr/bin:/bin"
 unset LD_LIBRARY_PATH Z3_LIBRARY_PATH_OVERRIDE XDG_CACHE_HOME
 
 make build
@@ -24,6 +27,20 @@ grep -q 'Actual result    2' failure.log
 cmp original.wasm out/counter.wasm
 rattle-soroban build counter.rt --unverified
 cmp original.wasm out/unverified/counter.wasm
+
+# The typed path must also produce its theorem, replay, read its own ABI
+# and emit identical bytes with the prover disabled.
+rattle-soroban build vault.rt --smt-dir out/vault-proof
+rattle-soroban verify out/vault-proof/spec.json out/vault.wasm
+test -s out/vault-proof/model.rt
+rattle-soroban client out/vault.wasm --name Vault > vault-client.rt
+grep -q 'fn preview_deposit(assets: i128)' vault-client.rt
+rattle-soroban interface out/vault.wasm --name Shares > vault-interface.rt
+grep -q 'trait Shares' vault-interface.rt
+grep -q 'fn __constructor(' vault-interface.rt
+grep -q 'struct Deposit' vault-interface.rt
+rattle-soroban build vault.rt --unverified
+cmp out/vault.wasm out/unverified/vault.wasm
 
 if [[ $(uname -s) == Linux ]]; then
     # A system Z3 installation must never hide an incomplete bundle.

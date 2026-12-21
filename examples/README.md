@@ -1,67 +1,97 @@
 # Examples
 
-Each example includes a contract and a Makefile. Start with a local build.
-Deployment is optional.
+Start with a local proof. The same Makefile can deploy the verified Wasm to Stellar Testnet and call the contract.
 
-| Example | What to try | Verification |
-| --- | --- | --- |
-| [Verified counter](verified-counter/README.md) | Increment a public counter and an owner-controlled counter. | All five functions pass. |
-| [Verification failures](verification-failures/README.md) | See why a contract that compiles can still violate its rules. | Six contracts fail on purpose. |
-| [Hello World](hello-world/README.md) | Deploy a contract and call `hello()` on Testnet. | Skipped for string results. |
+Each example defines a contract struct, uses `#[contractimpl]` for its
+methods and takes `Env` where it needs a host service. The
+[language guide](../compiler/soroban.md#read-a-contract) walks through the
+syntax and shows how Rattle rules fit into a method.
+
+| Example | What you can try |
+| --- | --- |
+| [Hello World](hello-world/) | Prove the exact string a function returns. |
+| [Verified counter](verified-counter/) | Compare public and owner-only writes and check an event. |
+| [Membership](membership/) | Grant access until a ledger deadline and revoke it early. |
+| [Invoices](invoice/) | Pay a merchant once in Testnet XLM or cancel an open invoice. |
+| [Real-world asset (RWA)](rwa/) | Issue participation units, enforce eligibility in a second contract and freeze transfers. |
+| [Vault](vault/) | Exchange Testnet XLM for shares, delegate transfers and redeem shares. |
+| [Collectible](collectible/) | Mint a range of NFTs, approve a transfer, query royalties and burn a token. |
+| [Verification failures](verification-failures/) | Compare six intentionally rejected contracts with the same builds using `--unverified`. |
 
 ## Requirements
 
-| Task | What you need | How to check |
-| --- | --- | --- |
-| Build locally | Make and a [compiler setup](../README.md#requirements) | Run `make build` in `verified-counter/`. |
-| Inspect Wasm | [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli) on your `PATH` | `stellar contract info interface --help` |
-| Deploy or invoke | Stellar CLI, Bash and access to Stellar Testnet | `stellar contract deploy --help` and `stellar contract invoke --help` |
+| Task | What to prepare |
+| --- | --- |
+| Build and verify | Install Make. [Install the plugin or compiler](../README.md#quick-start) or [build locally](../README.md#build-locally). |
+| Inspect a module | Install the [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli) and check `stellar contract info interface --help`. |
+| Deploy, invoke or check Testnet | Use Bash and a Stellar CLI that supports protocol 30. Check `stellar --version`. These examples were exercised with 30.1.0. |
 
-The Makefiles prefer `rattle-soroban` on your `PATH`. If you build from
-source, run `make compiler` once at the repository root. Make can then run
-the compiler through Cargo. The packaged optimizer is private to the compiler.
-Install Stellar CLI separately for inspection and Testnet.
+The Makefiles use `rattle-soroban` on `PATH` when available and otherwise run Cargo. If you have an older compiler installed, run `export PATH="$PWD/target/debug:$PATH"` from the repository root after `make compiler`. The packaged compiler includes an optimizer for local builds. Testnet commands use the separate Stellar CLI.
+
+To check an example without replacing the Wasm, use the
+[Stellar CLI plugin](../plugin/) from the repository root.
+
+```sh
+stellar rattle verify examples/vault/vault.rt
+```
+
+The [comparison suite](../compiler/tests/parity/) runs all eight working
+modules against their Rust SDK counterparts in local hosts.
 
 ## Build locally
 
-Start at the repository root. This example verifies the counter.
+From the repository root, choose a directory and stay there for the remaining commands.
 
 ```sh
-cd examples/verified-counter
+cd examples/vault
 make build
 ```
 
-All example commands below run inside the chosen example directory.
+Look for `All functions verified.` The vault build writes `out/vault.wasm` and saves its proof inputs under `out/proof/`. No Stellar identity or network connection is needed after compiler setup.
 
-| Command | What it does |
+| Command | Result |
 | --- | --- |
-| `make build` | Compiles the contract using the verification mode shown above. |
-| `make build VERBOSE=1` | Adds the Wasm hash and available proof diagnostics. |
-| `make build-unverified` | Compiles the same source without checking its rules. |
-| `make inspect` | Shows the interface of the example's Wasm file. |
-| `make inspect-unverified` | Shows the counter's separate unverified module. |
+| `make build VERBOSE=1` | Show the Wasm hash and details of both proof checks. |
+| `make inspect` | Read the public interface of the local Wasm. |
+| `make build-unverified` | Compile without proofs into `out/unverified/`. |
+| `make inspect-unverified` | Inspect that separate output. |
+
+The [failure examples](verification-failures/) have their own local commands and no deployment target.
 
 ## Deploy to Testnet
 
-Run `make deploy` in `verified-counter/` or `hello-world/`. Make builds the
-contract, then the [deployment script](testnet.sh) creates a new instance.
-It saves the ID in `out/contract-id.txt` and prints a Stellar Lab link.
-Deploy again only when you want a fresh instance.
+Use dedicated Testnet identities. The [shared script](testnet.sh) creates missing identities through Stellar CLI and funds them with Friendbot. It reuses existing aliases without requesting more funds. Keep secrets in the CLI key store.
 
-| Example | Stellar CLI identity | Simulate a read | Submit a transaction |
-| --- | --- | --- | --- |
-| Verified counter | `rattle-counter` | `make get` or `make restricted_get` | `make increment` or `make restricted_increment` |
-| Hello World | `rattle-hello` | — | `make hello` |
+| Example | CLI identities |
+| --- | --- |
+| Hello World | `rattle-hello` |
+| Verified counter | `rattle-counter` |
+| Membership and invoices | `rattle-beta-admin` and `rattle-beta-alice` |
+| Vault | `rattle-beta-alice` and `rattle-beta-bob` |
+| RWA and collectible | All four roles, including `rattle-beta-manager` |
+| Optional RWA recovery | The four roles above and `rattle-beta-replacement` |
 
-Use Testnet identities only. If the identity is missing, the script creates
-it and requests funds from Friendbot. It reuses an existing identity without
-requesting funds.
+```sh
+make deploy
+make verify-deployed
+```
+
+`make deploy` runs a verified build, deploys a fresh instance with optimization disabled in the CLI and saves its ID in `out/contract-id.txt`. It prints a Stellar Expert link. Run it again only for a new instance. The RWA example also deploys a policy contract.
+
+`make verify-deployed` fetches each live module, compares it byte for byte with the local build and replays the Wasm checks against the saved specification. Run `make build` to repeat the Rattle proof too. This checks the code installed at the ID. It says nothing about its current balances or configuration.
+
+After a source or compiler change, the same public interface and
+[storage layout](../compiler/soroban.md#storage-keys) can produce different
+Wasm. Use a build that matches the deployment when checking an older ID.
+
+Use the commands in the example's guide to interact with that instance. Reads use simulation, except for `make hello`, which submits a transaction so you can see the invocation on Testnet. Commands that change state submit transactions. All scripts select Testnet explicitly. Amounts for the built-in asset are in stroops, where `10000000` represents one Testnet XLM.
 
 ### After a Testnet reset
 
-Fund the identity for your example, then run `make deploy` again.
+Fund each existing alias you plan to reuse and redeploy. For the vault, run the following in `examples/vault/`.
 
-| Example | Funding command |
-| --- | --- |
-| Verified counter | `stellar keys fund rattle-counter --network testnet` |
-| Hello World | `stellar keys fund rattle-hello --network testnet` |
+```sh
+stellar keys fund rattle-beta-alice --network testnet
+stellar keys fund rattle-beta-bob --network testnet
+make deploy
+```

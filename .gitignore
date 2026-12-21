@@ -1,4 +1,6 @@
 /target/
+/compiler/tests/host/target/
+/compiler/tests/parity/target/
 /out/
 /examples/*/out/
 /.stellar/

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Stellar CLI discovers executables named stellar-<command> on PATH.
+set -euo pipefail
+unset CDPATH
+usage() {
+    cat <<'HELP'
+Rattle contracts for Stellar
+
+  stellar rattle new <directory>             Start a verified Hello World project
+  stellar rattle migrate [path] [--out dir] [--dry-run]
+                                             Copy supported Rust contracts to .rt
+  stellar rattle build [file.rt] [-o file.wasm] [--smt-dir dir] [--unverified]
+                                             Verify and build a contract
+  stellar rattle verify [file.rt]            Check source and Wasm without publishing a file
+  stellar rattle verify <spec.json> <file.wasm>
+                                             Recheck Wasm against saved rules
+  stellar rattle client <file.wasm> [--name Client]
+  stellar rattle interface <file.wasm> [--name Interface]
+
+Build and verify accept --verbose. Omit the file when this directory
+or its rattle/ subdirectory contains a single .rt file.
+HELP
+}
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+new_project() {
+    [[ $# == 1 && -n $1 && $1 != -* ]] || die 'Usage: stellar rattle new <directory>'
+    mkdir -- "$1" || die "Choose a new directory. Existing files were left alone."
+    cd -- "$1"
+    cat > contract.rt <<'CONTRACT'
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Env, String};
+
+#[contract]
+pub struct Greeting;
+
+#[contractimpl]
+impl Greeting {
+    pub fn hello(env: Env) -> String
+        reads {}
+        ensures { result == "Hello, World!" }
+    {
+        String::from_str(&env, "Hello, World!")
+    }
+}
+CONTRACT
+    printf '/out/\n/.stellar/\n/.soroban/\n' > .gitignore
+    cat > README.md <<'PROJECT'
+# Greeting
+
+The `hello` function returns `Hello, World!`. The `reads` clause rules out
+storage reads and the `ensures` clause checks the returned text.
+
+Run `stellar rattle build` to check both proofs and write `out/contract.wasm`.
+Run `stellar rattle verify` to check edits without replacing that file.
+
+Try changing only the returned greeting. Verification should reject the
+contract and show the failing clause. Restore it before the next build.
+These commands run locally and submit no transactions.
+PROJECT
+    printf 'Created %s/contract.rt\n\n  cd %q\n  stellar rattle build\n' "$1" "$1"
+}
+
+action=${1:---help}
+case "$action" in
+    --help|-h|help) usage; exit 0 ;;
+    new|build|verify|client|interface|migrate|--version|-V) shift ;;
+    *) usage >&2; exit 1 ;;
+esac
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if [[ $action == new ]]; then new_project "$@"; exit 0; fi
+
+# The release supplies a matching sibling. A source checkout can put both
+# plugin/ and target/debug/ on PATH without modifying a global installation.
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+compiler="$here/rattle-soroban"
+if [[ ! -x "$compiler" ]]; then
+    compiler=$(command -v rattle-soroban) || die 'Install the Rattle release or put rattle-soroban on PATH.'
+fi
+
+if [[ $action == build || $action == verify ]]; then
+    # An explicit source or a saved proof needs no project detection.
+    next_is_value=false
+    for value in "$@"; do
+        if $next_is_value; then next_is_value=false; continue; fi
+        case "$value" in
+            -o|--smt-dir) next_is_value=true ;;
+            *.rt|*.json|*.wasm) exec "$compiler" "$action" "$@" ;;
+        esac
+    done
+    shopt -s nullglob
+    files=(./*.rt ./rattle/*.rt)
+    [[ ${#files[@]} != 0 ]] || die 'No contract found. Supply a .rt path or start with stellar rattle new <directory>.'
+    [[ ${#files[@]} == 1 ]] || die 'Multiple contracts found. Supply a .rt path.'
+    set -- "${files[0]}" "$@"
+fi
+exec "$compiler" "$action" "$@"

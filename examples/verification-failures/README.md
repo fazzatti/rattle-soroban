@@ -14,7 +14,7 @@ cd examples/verification-failures
 make build
 ```
 
-[`wrong-increment.rt`](wrong-increment.rt) adds two. Line 8 promises to
+[`wrong-increment.rt`](wrong-increment.rt) adds two. Line 18 promises to
 return the old count plus one. The compiler shows an input that breaks
 that promise.
 
@@ -23,7 +23,7 @@ Verifying wrong-increment.rt
 
   ✗ increment             Verification failed
 
-    Line 8   ensures { result == old(count) + 1 }
+    Line 18   ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
 
     Counterexample
       Initial count    0 (absent)
@@ -35,7 +35,7 @@ Verifying wrong-increment.rt
 Build failed. No new Wasm written.
 ```
 
-On the first call, `count` is absent and `old(count)` is zero. The expected
+On the first call, `count` is absent and `unwrap_or(0)` supplies zero. The expected
 result is one. The function returns two and writes two to storage.
 A failed build leaves any previous Wasm in place.
 
@@ -51,7 +51,7 @@ make build-unverified
 Building wrong-increment.rt
 
   ! Verification skipped (--unverified).
-  ✓ Built out/unverified/wrong-increment.wasm (261 bytes)
+  ✓ Built out/unverified/wrong-increment.wasm (325 bytes)
 ```
 
 The file now exists, and it still adds two. If you have Stellar CLI,
@@ -71,7 +71,7 @@ Verifying wrong-total.rt
 
   ✗ total                 Verification failed
 
-    Line 6   ensures { result == price + fee }
+    Line 13   ensures { result == price + fee }
 
     Counterexample
       Argument price   0
@@ -95,9 +95,9 @@ command to keep the source and inspected module in sync.
 | --- | --- |
 | [wrong-increment](wrong-increment.rt) | `increment` adds two instead of one. This is the default. |
 | [wrong-total](wrong-total.rt) | `total` leaves the fee out of its return value. |
-| [extra-read](extra-read.rt) | `get` reads `bonus` outside `reads { count }`. |
-| [missing-modifies](missing-modifies.rt) | `save` writes `count` without declaring `modifies { count }`. |
-| [missing-auth](missing-auth.rt) | `reset` writes without calling `auth::require("owner")`. |
+| [extra-read](extra-read.rt) | `get` reads `bonus` outside `reads { instance[COUNT] }`. |
+| [missing-modifies](missing-modifies.rt) | `save` writes `count` without declaring `modifies { instance[COUNT] }`. |
+| [missing-auth](missing-auth.rt) | `reset` writes without calling `owner.require_auth()`. |
 | [wrong-event](wrong-event.rt) | The `Saved` event carries zero even when the method returns a different value. |
 
 For example, run these commands one at a time. The first fails, the second

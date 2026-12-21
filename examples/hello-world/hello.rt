@@ -1,6 +1,17 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Env, String};
 
 #[contract]
-pub fn hello() -> &str {
-    "Hello, World!"
+pub struct HelloWorld;
+
+#[contractimpl]
+impl HelloWorld {
+    pub fn hello(env: Env) -> String
+        reads {}
+        ensures { result == "Hello, World!" }
+    {
+        String::from_str(&env, "Hello, World!")
+    }
 }

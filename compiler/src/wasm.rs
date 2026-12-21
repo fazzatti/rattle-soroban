@@ -23,21 +23,11 @@ const HOST: [(&str, &str, usize); 8] = [
 ];
 const INSTANCE: i64 = 2;
 const U32_TAG: i64 = 4;
-const SYMBOL_TAG: i64 = 14;
-
-fn symbol(s: &str) -> i64 {
-    let mut bits = 0;
-    for b in s.bytes() {
-        let code = match b {
-            b'_' => 1,
-            b'0'..=b'9' => 2 + (b - b'0'),
-            b'A'..=b'Z' => 12 + (b - b'A'),
-            b'a'..=b'z' => 38 + (b - b'a'),
-            _ => unreachable!("symbol validated by parser"),
-        };
-        bits = (bits << 6) | i64::from(code);
-    }
-    (bits << 8) | SYMBOL_TAG
+pub(crate) fn symbol(s: &str) -> i64 {
+    soroban_env_common::Symbol::try_from_small_str(s)
+        .expect("parser validates short symbols")
+        .to_val()
+        .get_payload() as i64
 }
 
 struct Body<'a> {
@@ -106,7 +96,8 @@ impl<'a> Body<'a> {
         };
         // Soroban parameters are tagged Val words. Check the entire low
         // half, including the reserved bits, before doing any ledger work.
-        if let [Op::InitOwner(key)] = function.body.as_slice() {
+        if matches!(function.output, Output::Constructor) {
+            let key = &function.args[0];
             body.ops(&[
                 I::LocalGet(0),
                 I::I32WrapI64,
@@ -165,7 +156,6 @@ impl<'a> Body<'a> {
                     body.call(PUT);
                     body.ops(&[I::Drop]);
                 }
-                Op::InitOwner(_) => unreachable!("constructor handled above"),
                 Op::RequireAuth(key) => {
                     body.ops(&[I::I64Const(symbol(key)), I::I64Const(INSTANCE)]);
                     body.call(GET);
@@ -182,26 +172,25 @@ impl<'a> Body<'a> {
                     body.call(EVENT);
                     body.ops(&[I::Drop]);
                 }
-                Op::Literal(s) => {
-                    // No heap. String-only functions have a private scratch area at 0.
-                    for (i, byte) in s.bytes().enumerate() {
-                        body.ops(&[
-                            I::I32Const(0),
-                            I::I32Const(byte.into()),
-                            I::I32Store8(wasm::MemArg {
-                                offset: i as u64,
-                                align: 0,
-                                memory_index: 0,
-                            }),
-                        ]);
-                    }
-                    body.ops(&[I::I64Const(U32_TAG), I::I64Const(s.len() as i64)]);
-                    body.pack();
-                    body.call(STRING);
-                }
             }
         }
-        if matches!(function.output, Output::U32) {
+        if let Output::String(s) = &function.output {
+            // No heap. String-only functions have a private scratch area at 0.
+            for (i, byte) in s.bytes().enumerate() {
+                body.ops(&[
+                    I::I32Const(0),
+                    I::I32Const(byte.into()),
+                    I::I32Store8(wasm::MemArg {
+                        offset: i as u64,
+                        align: 0,
+                        memory_index: 0,
+                    }),
+                ]);
+            }
+            body.ops(&[I::I64Const(U32_TAG), I::I64Const(s.len() as i64)]);
+            body.pack();
+            body.call(STRING);
+        } else {
             body.pack();
         }
         body.ops(&[I::End]);
@@ -233,7 +222,7 @@ fn spec_entry(bytes: &mut Vec<u8>, f: &Function) {
     let output = match f.output {
         Output::Constructor => None,
         Output::U32 => Some(4u32),
-        Output::String => Some(16u32),
+        Output::String(_) => Some(16u32),
     };
     bytes.extend(u32::from(output.is_some()).to_be_bytes());
     if let Some(ty) = output {

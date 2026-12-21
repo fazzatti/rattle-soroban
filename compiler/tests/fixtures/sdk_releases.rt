@@ -1,0 +1,66 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, Address, BytesN, ContractExecutable,
+    ContractExecutableRef, Env, String, Symbol,
+};
+
+const OWNER: Symbol = symbol_short!("Publisher");
+
+#[contract]
+pub struct Registry;
+
+#[contractimpl]
+impl Registry {
+    pub fn __constructor(env: Env, owner: Address)
+        modifies { instance[OWNER] }
+        ensures { instance[OWNER] == Some(owner) }
+    {
+        env.storage().instance().set(&OWNER, &owner);
+    }
+
+    fn check(env: &Env) {
+        env.storage().instance().get::<_, Address>(&OWNER).unwrap().require_auth();
+    }
+
+    pub fn publish(env: Env, tag: String, hash: BytesN<32>)
+        requires_auth { instance[OWNER].unwrap() }
+        modifies { executable_refs[tag], persistent[tag] }
+        ensures { executable_refs[tag] == Some(hash) }
+        ensures { persistent[tag] == Some(true) }
+    {
+        Self::check(&env);
+        let releases = env.executable_refs();
+        releases.set(&tag, &hash);
+        releases.extend_ttl_with_limits(&tag, 50_000, 100, 40_000);
+        env.storage().persistent().set(&tag, &true);
+    }
+
+    pub fn lookup(env: Env, tag: String) -> Option<BytesN<32>>
+        reads { executable_refs[tag] }
+        ensures { result == executable_refs[tag] }
+    {
+        env.executable_refs().get(&tag)
+    }
+
+    pub fn follow(env: Env, owner: Address, tag: String)
+        requires_auth { instance[OWNER].unwrap() }
+        uses { env.deployer().update_current_contract(ContractExecutable::ExternalRef(ContractExecutableRef { owner, tag })) }
+    {
+        Self::check(&env);
+        let deployer = env.deployer();
+        deployer.update_current_contract(ContractExecutable::ExternalRef(ContractExecutableRef {
+            tag,
+            owner,
+        }));
+    }
+
+    pub fn upgrade(env: Env, hash: BytesN<32>)
+        requires_auth { instance[OWNER].unwrap() }
+        uses { env.deployer().update_current_contract(ContractExecutable::Wasm(hash)) }
+    {
+        Self::check(&env);
+        env.deployer().update_current_contract(ContractExecutable::Wasm(hash));
+    }
+}

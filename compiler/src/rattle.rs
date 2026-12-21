@@ -24,14 +24,14 @@ fn proposition(clause: &Clause, args: &[String]) -> String {
     };
     let left = sum(&clause.left);
     let right = sum(&clause.right);
-    match clause.op.as_str() {
-        "==" => format!("{left} ≡ {right}"),
-        "!=" => format!("({left} < {right}) ⊎ ({right} < {left})"),
-        "<" => format!("{left} < {right}"),
-        ">" => format!("{right} < {left}"),
-        "<=" => format!("{left} ≤ {right}"),
-        ">=" => format!("{right} ≤ {left}"),
-        _ => unreachable!("validated comparison"),
+    use crate::spec::Comparison;
+    match clause.op {
+        Comparison::Eq => format!("{left} ≡ {right}"),
+        Comparison::Ne => format!("({left} < {right}) ⊎ ({right} < {left})"),
+        Comparison::Lt => format!("{left} < {right}"),
+        Comparison::Gt => format!("{right} < {left}"),
+        Comparison::Le => format!("{left} ≤ {right}"),
+        Comparison::Ge => format!("{right} ≤ {left}"),
     }
 }
 
@@ -98,7 +98,6 @@ fn method(out: &mut String, f: &Function, spec: &Contract) {
             // Evaluate the payload, including any checked arithmetic.
             Op::Emit(_) => writeln!(out, "    let _: u32 = {};", stack.pop().unwrap()).unwrap(),
             Op::RequireAuth(_) => {}
-            Op::InitOwner(_) | Op::Literal(_) => unreachable!("numeric methods only"),
         }
     }
     writeln!(out, "    {}\n}}", stack.pop().unwrap()).unwrap();

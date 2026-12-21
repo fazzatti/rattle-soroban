@@ -1,0 +1,111 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Operator-controlled registry and a composable transfer policy.
+#[contracttype] struct Claim { issuer: Address, country: u32, until: u64, digest: BytesN<32> }
+#[contracttype] struct Limits { cap: i128, position: i128, window: i128, lockup: u64 }
+#[instance] static Admin: Address;
+#[instance] static Asset: Address;
+#[instance] static Policy: Limits;
+#[persistent] static Issuer: Table<(Symbol, Address), bool>;
+#[persistent] static Identity: Table<(Address, Symbol), Claim>;
+#[persistent] static Allowed: Table<u32, bool>;
+#[persistent] static Denied: Table<u32, bool>;
+#[persistent] static Began: Table<Address, u64>;
+#[persistent] static Volume: Table<(Address, u64), i128>;
+
+#[contractclient]
+trait Token { fn total_supply() -> i128; }
+
+#[contract] pub fn __constructor(admin: Address, asset: Address, policy: Limits)
+    modifies { Admin, Asset, Policy }
+    ensures { Admin == admin && Asset == asset && Policy == policy }
+    traps_if { policy.cap <= 0 || policy.position > policy.cap }
+{
+    ensure!(policy.cap > 0 && policy.position > 0 && policy.position <= policy.cap, 1);
+    ensure!(policy.window > 0, 1);
+    Admin.set(admin);
+    Asset.set(asset);
+    Policy.set(policy);
+}
+
+#[contract] pub fn set_issuer(topic: Symbol, issuer: Address, active: bool)
+    requires_auth { Admin }
+    modifies { Issuer[(topic,issuer)] }
+    ensures { Issuer[(topic,issuer)] == active }
+{
+    Admin.get().require_auth();
+    Issuer.set((topic,issuer), active);
+}
+
+#[contract] pub fn set_country(country: u32, allow: bool, deny: bool)
+    requires_auth { Admin }
+    modifies { Allowed[country], Denied[country] }
+    ensures { Allowed[country] == allow && Denied[country] == deny }
+{
+    Admin.get().require_auth();
+    Allowed.set(country, allow);
+    Denied.set(country, deny);
+}
+
+#[contract] pub fn issue(account: Address, topic: Symbol, claim: Claim)
+    requires_auth { claim.issuer }
+    modifies { Identity[(account,topic)], Began[account] }
+    traps_if { !Issuer[(topic,claim.issuer)] || claim.until <= ledger::timestamp() }
+    ensures { Identity[(account,topic)] == claim }
+{
+    claim.issuer.require_auth();
+    ensure!(Issuer.get_or((topic,claim.issuer), false), 2);
+    ensure!(claim.until > ledger::timestamp(), 3);
+    Identity.set((account,topic),claim);
+    if !Began.has(account) { Began.set(account,ledger::timestamp()); }
+}
+
+#[contract] pub fn revoke(account: Address, topic: Symbol)
+    requires_auth { Identity[(account,topic)].issuer }
+    modifies { Identity[(account,topic)] }
+    ensures { !Identity.has((account,topic)) }
+{
+    Identity.get((account, topic)).issuer.require_auth();
+    Identity.remove((account,topic));
+}
+
+#[contract] pub fn eligible(account: Address, topic: Symbol) -> bool
+    reads { Identity[(account,topic)], Issuer, Allowed, Denied }
+    ensures { !Identity.has((account,topic)) || !result || Identity[(account,topic)].until > ledger::timestamp() }
+{
+    if !Identity.has((account,topic)) { return false; }
+    let c = Identity.get((account,topic));
+    Issuer.get_or((topic,c.issuer),false) && c.until > ledger::timestamp() &&
+    Allowed.get_or(c.country,false) && !Denied.get_or(c.country,false)
+}
+
+#[contract] pub fn can_mint(to: Address, amount: i128) -> bool
+    calls { Token::total_supply(Asset), token::balance(Asset,to) }
+    ensures { !result || amount > 0 && amount + response(0) <= Policy.cap }
+    ensures { !result || amount + response(1) <= Policy.position }
+{
+    let policy = Policy.get();
+    let supply = Token::total_supply(Asset.get());
+    let balance = token::balance(Asset.get(),to);
+    amount > 0 && amount + supply <= policy.cap && amount + balance <= policy.position &&
+    eligible(to, symbol!("kyc"))
+}
+
+#[contract] pub fn record(from: Address, to: Address, amount: i128, before: i128)
+    requires_auth { Asset }
+    modifies { Volume[(from,ledger::timestamp()/86400)] }
+    traps_if { amount <= 0 || before + amount > Policy.position }
+    traps_if { ledger::timestamp() < Began[from] + Policy.lockup }
+    ensures { Volume[(from,ledger::timestamp()/86400)] <= Policy.window }
+{
+    Asset.get().require_auth();
+    let policy = Policy.get();
+    ensure!(eligible(from,symbol!("kyc")) && eligible(to,symbol!("kyc")), 2);
+    ensure!(ledger::timestamp() >= Began.get(from) + policy.lockup, 3);
+    ensure!(amount > 0 && before + amount <= policy.position, 4);
+    let key = (from, ledger::timestamp()/86400);
+    let next = Volume.get_or(key, 0) + amount;
+    ensure!(next <= policy.window, 5);
+    Volume.set(key,next);
+}

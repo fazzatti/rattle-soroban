@@ -1,0 +1,96 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[temporary] static Request: Table<Address, BytesN<32>>;
+#[persistent] static History: Table<Address, u32>;
+
+#[contract] pub fn register(owner: Address, nonce: BytesN<32>)
+    requires_auth { owner.require_auth_for_args(vec![nonce]) }
+    modifies { Request[owner], History[owner] }
+    traps_if { Request.has(owner) }
+    ensures { Request[owner] == nonce }
+    ensures { History[owner] == old(History[owner]) + 1 }
+{
+    owner.require_auth_for_args(vec![nonce]);
+    require!(!Request.has(owner), 1);
+    Request.set(owner, nonce);
+    History.set(owner, History.get_or(owner,0) + 1);
+    Request.extend_ttl_v2(owner, 5000, 1, 5000);
+    History.extend_ttl(owner, 15000, 20000);
+}
+
+#[contract] pub fn clear(owner: Address)
+    requires_auth { owner }
+    modifies { Request[owner] }
+    ensures { !Request.has(owner) }
+    ensures { History[owner] == old(History[owner]) }
+{
+    owner.require_auth();
+    Request.remove(owner);
+}
+
+#[contract] pub fn extend()
+    uses { env::extend_ttl(15000, 25000) }
+{
+    env::extend_ttl(15000, 25000);
+}
+
+#[contract] pub fn limits() -> (u32,u32,BytesN<32>)
+    reads {}
+    ensures { result.0 == ledger::protocol_version() }
+    ensures { result.1 == ledger::max_live_until_ledger() }
+    ensures { result.2 == ledger::network_id() }
+{
+    (ledger::protocol_version(), ledger::max_live_until_ledger(), ledger::network_id())
+}
+
+#[contract] pub fn pick(lo: u64, hi: u64) -> u64
+    traps_if { lo > hi }
+    ensures { result >= lo && result <= hi }
+{
+    prng::random_range(lo,hi)
+}
+
+#[contract] pub fn mix(items: Vec<u32>) -> Vec<u32>
+    ensures { result.len() == items.len() }
+{
+    prng::shuffle(items)
+}
+
+#[contract] pub fn draw(n: u32) -> Bytes
+    ensures { result.len() == n }
+{
+    prng::random_bytes(n)
+}
+
+#[contract] pub fn random_id(n: u32) -> BytesN<16>
+    traps_if { n != 16 }
+    ensures { result.len() == 16 }
+{
+    prng::random_bytes(n)
+}
+
+#[contract] pub fn encode(owner: Address, amount: i128) -> Bytes
+    ensures { result == (owner,amount).to_xdr() }
+{
+    xdr::serialize((owner,amount))
+}
+
+#[contract] pub fn decode(data: Bytes) -> (Address, i128)
+    reads {}
+{
+    xdr::deserialize(data)
+}
+
+#[contract] pub fn check(key: BytesN<65>, digest: BytesN<32>, signature: BytesN<64>)
+    validates { crypto::secp256r1_verify(key, digest, signature) }
+{
+    crypto::secp256r1_verify(key, digest, signature);
+}
+
+#[contract] pub fn recover(digest: BytesN<32>, signature: BytesN<64>, recovery: u32) -> BytesN<65>
+    reads {}
+    ensures { result.len() == 65 }
+{
+    crypto::secp256k1_recover(digest, signature, recovery)
+}

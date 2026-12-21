@@ -1,0 +1,302 @@
+use super::*;
+use quote::ToTokens;
+
+// A view may use temporaries, but cannot depend on the host's current
+// authorization state, randomness or external calls. Every view is checked
+// at declaration, including views referenced only in specifications.
+pub(super) fn pure(code: &[Step], defs: &Defs, allow_result: bool, view: bool) -> bool {
+    code.iter().all(|step| match step {
+        Step::Call(c) => match &c.op {
+            Op::Storage(_, op) => matches!(
+                op.as_str(),
+                "read" | "get" | "lookup" | "has" | "get_or" | "any"
+            ),
+            Op::Host(id) => {
+                proof::collections::observer(id)
+                    || matches!(
+                        id.as_str(),
+                        "get_current_contract_address"
+                            | "get_ledger_timestamp"
+                            | "get_ledger_sequence"
+                            | "get_ledger_version"
+                            | "get_ledger_network_id"
+                            | "get_max_live_until_ledger"
+                    )
+            }
+            Op::External(_) | Op::Event(_) | Op::Guard(..) | Op::Assert => false,
+            _ => true,
+        },
+        Step::Get(_) => true,
+        Step::Set(_) | Step::Drop | Step::Return => view,
+        Step::Invoke(id) => defs.views.contains(id),
+        Step::Result | Step::Response(_) => allow_result,
+        Step::Old(inner) => pure(inner, defs, false, view),
+        Step::If(a, b) => pure(a, defs, allow_result, view) && pure(b, defs, allow_result, view),
+        Step::While(..) => false,
+    })
+}
+
+impl Scope<'_> {
+    fn frame(&mut self, e: &E) -> Res<Expr> {
+        if let E::Index(ix) = e {
+            if let Some(domain) = self.domain(ix) {
+                return self.sdk_frame(domain, &ix.index);
+            }
+        }
+        let (key, index) = match e {
+            E::Index(ix) => (path(&ix.expr)?, Some(&ix.index)),
+            _ => (path(e)?, None),
+        };
+        let (key, slot) = self
+            .slot_info(&key)
+            .ok_or_else(|| format!("unknown storage {key}"))?;
+        if let Some(index) = index {
+            let [ty] = slot.keys.as_slice() else {
+                return Err("index requires a Table".into());
+            };
+            let ty = ty.clone();
+            let value = slot.value.clone();
+            let expr = self.expr(index, Some(&ty))?;
+            return Ok(Expr::call(
+                Op::Storage(key, "read".into()),
+                vec![expr],
+                value,
+            ));
+        }
+        Ok(Expr::call(
+            Op::Storage(key, "any".into()),
+            vec![],
+            slot.value.clone(),
+        ))
+    }
+
+    fn effect(&mut self, rule: &mut Rule, label: &str, when: &Code, e: &E) -> Res<()> {
+        let kind = rule.kind.as_str();
+        let mut v = match kind {
+            "modifies" if matches!(e, E::MethodCall(_)) => {
+                let operation = self.expr(e, None)?;
+                if !matches!(operation.code.last(), Some(Step::Call(Call {
+                    op: Op::Storage(_, op), ..
+                })) if matches!(op.as_str(), "extend_ttl" | "extend_ttl_v2"))
+                {
+                    return Err(format!("{label} expects a storage key or a keyed lifetime extension. Declare instance lifetime under the `uses` rule."));
+                }
+                operation
+            }
+            "reads" | "modifies" => self.frame(e)?,
+            "requires_auth" => {
+                let v = self.expr(e, None)?;
+                if matches!(v.code.last(),Some(Step::Call(Call{op:Op::Host(id),..})) if id=="require_auth_for_args")
+                {
+                    v
+                } else {
+                    Expr::call(
+                        Op::Host("require_auth".into()),
+                        vec![v.expect(&Ty::Address)?],
+                        Ty::Void,
+                    )
+                }
+            }
+            "uses" => {
+                if let Ok(id) = path(e) {
+                    host::get(&id)?;
+                    Expr::call(Op::Host(id), vec![], Ty::Void)
+                } else {
+                    self.expr(e, None)?
+                }
+            }
+            _ => self.expr(e, None)?,
+        };
+
+        let Some(Step::Call(c)) = v.code.pop() else {
+            return Err(format!("{label} expects a call"));
+        };
+        let op = &c.op;
+        match kind {
+            "calls" | "emits" if op.category() != kind => {
+                return Err(format!("{label} expects an event or a contract call"))
+            }
+            "validates" if op.category() != "validates" => {
+                return Err(format!("{label} expects a signature verification call"))
+            }
+            "authorizes" if op.category() != "authorizes" => {
+                return Err(format!(
+                    "{label} expects a contract or account authorization"
+                ))
+            }
+            "uses" if !matches!(op, Op::Host(_)) => {
+                return Err(format!("{label} expects a host function"))
+            }
+            _ => {}
+        }
+
+        if !pure(&v.code, self.defs, matches!(kind, "emits" | "calls"), false) {
+            return Err(format!("{label} expects a pure specification expression"));
+        }
+        if kind == "calls" {
+            self.responses.push(v.ty);
+        }
+        rule.effects.push(Expected {
+            when: when.clone(),
+            op: c.op,
+            args: v.code,
+        });
+        Ok(())
+    }
+
+    fn group(&mut self, rule: &mut Rule, label: &str, when: &Code, body: &syn::Block) -> Res<()> {
+        if body.stmts.is_empty() {
+            return Err(format!("{label} needs an effect inside the block"));
+        }
+        for stmt in &body.stmts {
+            let syn::Stmt::Expr(item, _) = stmt else {
+                return Err(format!("{label} expects effects, without local bindings"));
+            };
+            self.effect(rule, label, when, item)?;
+        }
+        Ok(())
+    }
+
+    fn range(&mut self, f: &syn::ExprForLoop, label: &str) -> Res<(String, Expr, u32)> {
+        let (
+            syn::Pat::Ident(i),
+            E::Range(syn::ExprRange {
+                start: Some(zero),
+                end: Some(end),
+                limits: syn::RangeLimits::HalfOpen(_),
+                ..
+            }),
+        ) = (&*f.pat, &*f.expr)
+        else {
+            return Err(format!("{label} expects for i in 0..count"));
+        };
+        let name = i.ident.to_string();
+        if unsigned(zero)? != 0
+            || f.label.is_some()
+            || i.mutability.is_some()
+            || i.by_ref.is_some()
+            || i.subpat.is_some()
+            || name == "result"
+            || self.names.contains_key(&name)
+            || self.defs.storage.contains_key(&name)
+            || self.defs.constants.contains_key(&name)
+        {
+            return Err(format!("{label} needs a fresh index starting at zero"));
+        }
+        let bound = expr::loop_bound(&f.attrs)?
+            .filter(|n| *n > 0)
+            .ok_or("specification loops need a positive #[bounded(N)]")?;
+        let n = self.expr(end, Some(&Ty::U32))?;
+        if !pure(&n.code, self.defs, false, false) {
+            return Err(format!("{label} needs a pure effect count"));
+        }
+        Ok((name, n, bound))
+    }
+
+    // A bounded postcondition is a finite conjunction with an explicit
+    // size check. Inactive iterations never evaluate their subscripts.
+    fn predicate(&mut self, e: &E, label: &str) -> Res<Expr> {
+        let E::ForLoop(f) = e else {
+            return self.expr(e, Some(&Ty::Bool));
+        };
+        let (name, n, bound) = self.range(f, label)?;
+        let [syn::Stmt::Expr(item, None)] = f.body.stmts.as_slice() else {
+            return Err(format!("{label} expects one predicate per item"));
+        };
+        let mut all = self.arithmetic("<=", n.clone(), Expr::literal(Ty::U32, bound))?;
+        for index in 0..bound {
+            self.iteration = Some((name.clone(), index));
+            let active = self.arithmetic("<", Expr::literal(Ty::U32, index), n.clone())?;
+            let test = self.expr(item, Some(&Ty::Bool))?;
+            let verified = expr::branch(active, test, Expr::literal(Ty::Bool, 1))?;
+            all = self.arithmetic("&&", all, verified)?;
+        }
+        self.iteration = None;
+        Ok(all)
+    }
+
+    fn effects(&mut self, rule: &mut Rule, label: &str, e: &E) -> Res<()> {
+        match e {
+            E::If(branch) => {
+                if branch.else_branch.is_some() {
+                    return Err(format!("{label} uses a separate if for each condition"));
+                }
+                let cond = self.expr(&branch.cond, Some(&Ty::Bool))?;
+                let allow_output = matches!(rule.kind.as_str(), "calls" | "emits");
+                if !pure(&cond.code, self.defs, allow_output, false) {
+                    return Err(format!("{label} needs a pure effect condition"));
+                }
+                self.group(rule, label, &cond.code, &branch.then_branch)
+            }
+            E::ForLoop(f) => {
+                let (name, n, bound) = self.range(f, label)?;
+                rule.limits.push(
+                    self.arithmetic("<=", n.clone(), Expr::literal(Ty::U32, bound))?
+                        .code,
+                );
+                for index in 0..bound {
+                    let condition =
+                        self.arithmetic("<", Expr::literal(Ty::U32, index), n.clone())?;
+                    self.iteration = Some((name.clone(), index));
+                    self.group(rule, label, &condition.code, &f.body)?;
+                }
+                self.iteration = None;
+                Ok(())
+            }
+            _ => self.effect(rule, label, &vec![], e),
+        }
+    }
+
+    pub(super) fn rules(&mut self, f: &parse::Body) -> Res<Vec<Rule>> {
+        let mut rules = vec![];
+        if !f.public && !f.rules.is_empty() {
+            return Err("place obligations on the public entry that calls this helper".into());
+        }
+        let mut frames = BTreeSet::new();
+        for (word, entries) in &f.rules {
+            let kind = word.to_string();
+            let line = word.span().start().line;
+            let label = format!("line {line}: {kind}");
+            match kind.as_str() {
+                "reads" | "modifies" | "uses" if frames.insert(kind.clone()) => {}
+                "ensures" | "requires" | "traps_if" => count(&label, entries.len(), 1)?,
+                "requires_auth" | "calls" | "emits" | "validates" | "authorizes"
+                    if !entries.is_empty() => {}
+                _ => return Err(format!("{label} is unknown, empty or repeated")),
+            }
+
+            // Keep the author's spelling, including dotted paths, subscripts
+            // and spaces in string literals, in a counterexample.
+            let text = entries
+                .iter()
+                .map(|e| {
+                    e.span()
+                        .source_text()
+                        .unwrap_or(e.to_token_stream().to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut rule = Rule {
+                kind,
+                line,
+                text,
+                condition: vec![],
+                effects: vec![],
+                limits: vec![],
+            };
+            if matches!(rule.kind.as_str(), "ensures" | "requires" | "traps_if") {
+                let v = self.predicate(&entries[0], &label)?;
+                if !pure(&v.code, self.defs, rule.kind == "ensures", false) {
+                    return Err(format!("{label} expects a pure specification expression"));
+                }
+                rule.condition = v.code;
+            } else {
+                for e in entries {
+                    self.effects(&mut rule, &label, e)?;
+                }
+            }
+            rules.push(rule);
+        }
+        Ok(rules)
+    }
+}

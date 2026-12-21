@@ -1,0 +1,61 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[contracttype] struct Point { x: i32, y: i32 }
+#[contracttype] enum Side { Buy = 1, Sell = 2 }
+#[contracttype] enum Shape { Empty, At(Point), Line(Point, Point) }
+#[contracterror] enum Rejection { Invalid = 1, Missing = 7 }
+#[contractevent(placed)] struct Placed { #[topic] side: Side, point: Point }
+
+#[contract] pub fn flag(x: bool) -> bool ensures { result == x } { x }
+#[contract] pub fn word(x: u32) -> u32 ensures { result == x } { x }
+#[contract] pub fn signed(x: i32) -> i32 ensures { result == x } { x }
+#[contract] pub fn large(x: u64) -> u64 ensures { result == x } { x }
+#[contract] pub fn delta(x: i64) -> i64 ensures { result == x } { x }
+#[contract] pub fn weight(x: u128) -> u128 ensures { result == x } { x }
+#[contract] pub fn amount(x: i128) -> i128 ensures { result == x } { x }
+#[contract] pub fn wide(x: U256) -> U256 ensures { result == x } { x }
+#[contract] pub fn offset(x: I256) -> I256 ensures { result == x } { x }
+#[contract] pub fn at(x: Timepoint) -> Timepoint ensures { result == x } { x }
+#[contract] pub fn period(x: Duration) -> Duration ensures { result == x } { x }
+#[contract] pub fn text(x: String) -> String ensures { result == x } { x }
+#[contract] pub fn key(x: Symbol) -> Symbol ensures { result == x } { x }
+#[contract] pub fn raw(x: Bytes) -> Bytes ensures { result == x } { x }
+#[contract] pub fn hash(x: BytesN<32>) -> BytesN<32> ensures { result == x } { x }
+#[contract] pub fn account(x: Address) -> Address ensures { result == x } { x }
+#[contract] pub fn muxed(x: MuxedAddress) -> MuxedAddress ensures { result == x } { x }
+#[contract] pub fn token(x: Val) -> Val ensures { result == x } { x }
+#[contract] pub fn unit(x: ()) reads {} { x }
+#[contract] pub fn problem(x: Error) -> bool ensures { result } { x == x }
+#[contract] pub fn sequence(x: Vec<i128>) -> Vec<i128> ensures { result == x } { x }
+#[contract] pub fn counts(x: Map<Symbol, u32>) -> Map<Symbol, u32> ensures { result == x } { x }
+#[contract] pub fn optional(x: Option<u64>) -> Option<u64> ensures { result == x } { x }
+#[contract] pub fn pair(x: (u32, bool)) -> (u32, bool) ensures { result == x } { x }
+#[contract] pub fn choice(x: Result<u32, Rejection>) -> Result<u32, Rejection> reads {} { x }
+#[contract] pub fn shape(x: Shape) -> Shape ensures { result == x } { x }
+#[contract] pub fn draw(side: Side, point: Point) emits { Placed(side, point) } {
+    Placed::emit(side, point);
+}
+
+#[contracttype] struct Rate(i128, u32);
+
+#[contract] pub fn rescale(value: Rate, places: u32) -> Rate
+    ensures { result.0 == value.0 && result.1 == places }
+{
+    Rate(value.0, places)
+}
+
+
+#[contract] pub fn first_amount(values: Map<Address, Val>) -> i128
+    reads {}
+    traps_if { values.is_empty() }
+{
+    host::map_val_by_pos(values, 0)
+}
+
+#[contract] pub fn first_value(values: Vec<Val>) -> Option<Val>
+    reads {}
+    ensures { result.is_some() == (values.len() > 0) }
+{
+    values.get(0)
+}

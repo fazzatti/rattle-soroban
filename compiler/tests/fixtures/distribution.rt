@@ -1,0 +1,66 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A leaf commits to a position, recipient and amount. Nodes keep left/right
+// order, with distinct prefixes for leaves and inner nodes. The funder must
+// transfer the distribution to this contract before a successful claim.
+#[instance] static Asset: Address;
+#[instance] static Root: BytesN<32>;
+#[persistent] static Paid: Table<u32, bool>;
+#[persistent] static Voted: Table<u32, bool>;
+#[persistent] static Tally: Table<Symbol, i128>;
+#[contractevent(claim)] struct Claim { #[topic] index: u32, #[topic] who: Address, amount: i128 }
+
+#[contract] pub fn __constructor(token: Address, root: BytesN<32>)
+    modifies { Root, Asset }
+    ensures { Root == root }
+    ensures { Asset == token }
+{
+    Root.set(root);
+    Asset.set(token);
+}
+
+fn check(index: u32, who: Address, amount: i128, proof: Vec<BytesN<32>>) {
+    ensure!(amount > 0, 1);
+    let leaf = bytes![0].append((index, who, amount).to_xdr());
+    let mut h = crypto::sha256(leaf);
+    let mut pos = index;
+    #[bounded(16)]
+    for i in 0..proof.len() {
+        let sibling = proof[i];
+        let pair = if (pos & 1) == 0 { h.append(sibling) } else { sibling.append(h) };
+        h = crypto::sha256(bytes![1].append(pair));
+        pos >>= 1;
+    }
+    ensure!(pos == 0 && h == Root.get(), 2);
+}
+
+#[contract] pub fn claim(index: u32, who: Address, amount: i128, proof: Vec<BytesN<32>>)
+    requires_auth { who }
+    modifies { Paid[index] }
+    traps_if { Paid[index] || amount <= 0 || proof.len() > 16 }
+    calls { token::transfer(Asset, env::current_contract_address(), who, amount) }
+    emits { Claim(index, who, amount) }
+    ensures { Paid[index] }
+{
+    who.require_auth();
+    ensure!(!Paid.get_or(index, false), 3);
+    check(index, who, amount, proof);
+    Paid.set(index, true);
+    token::transfer(Asset.get(), env::current_contract_address(), who, amount);
+    Claim::emit(index, who, amount);
+}
+
+#[contract] pub fn vote(index: u32, who: Address, weight: i128, proof: Vec<BytesN<32>>, choice: Symbol)
+    requires_auth { who }
+    modifies { Voted[index], Tally[choice] }
+    traps_if { Voted[index] || weight <= 0 || proof.len() > 16 }
+    ensures { Voted[index] }
+    ensures { Tally[choice] == old(Tally[choice]) + weight }
+{
+    who.require_auth();
+    ensure!(!Voted.get_or(index, false), 3);
+    check(index, who, weight, proof);
+    Voted.set(index, true);
+    Tally.set(choice, Tally.get_or(choice, 0) + weight);
+}

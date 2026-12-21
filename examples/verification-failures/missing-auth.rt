@@ -1,17 +1,33 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env, Symbol};
+
+const OWNER: Symbol = symbol_short!("owner");
+const COUNT: Symbol = symbol_short!("count");
 
 #[contract]
-pub fn __constructor(owner: Address) {
-    storage::set("owner", owner);
-}
+pub struct Example;
 
-#[contract]
-pub fn reset() -> u32
-    requires_auth { owner }
-    modifies { count }
-    ensures { count == 0 }
-    ensures { result == 0 }
-{
-    storage::set("count", 0);
-    0
+#[contractimpl]
+impl Example {
+    pub fn __constructor(env: Env, owner: Address)
+        modifies { instance[OWNER] }
+        ensures { instance[OWNER] == Some(owner) }
+    {
+        env.storage().instance().set(&OWNER, &owner);
+    }
+
+    pub fn reset(env: Env) -> u32
+        requires_auth { instance[OWNER].unwrap() }
+        reads { instance[OWNER] }
+        modifies { instance[COUNT] }
+        ensures { instance[COUNT] == Some(0) }
+        ensures { result == 0 }
+    {
+        let storage = env.storage().instance();
+        let owner: Address = storage.get(&OWNER).unwrap();
+        storage.set(&COUNT, &0u32);
+        0
+    }
 }

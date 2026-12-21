@@ -1,10 +1,22 @@
 #![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, symbol_short, Env, Symbol};
+
+const COUNT: Symbol = symbol_short!("count");
+const BONUS: Symbol = symbol_short!("bonus");
 
 #[contract]
-pub fn get() -> u32
-    reads { count }
-    ensures { result == old(count) }
-{
-    let unused = storage::get_or_default("bonus", 0);
-    storage::get_or_default("count", 0)
+pub struct Example;
+
+#[contractimpl]
+impl Example {
+    pub fn get(env: Env) -> u32
+        reads { instance[COUNT] }
+        ensures { result == old(instance[COUNT]).unwrap_or(0) }
+    {
+        let storage = env.storage().instance();
+        let _bonus: u32 = storage.get(&BONUS).unwrap_or(0);
+        storage.get(&COUNT).unwrap_or(0)
+    }
 }

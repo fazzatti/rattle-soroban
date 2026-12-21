@@ -1,0 +1,51 @@
+#![dialect(Rust)]
+#![soroban]
+
+// The prior version keyed permissions by (address, role). Migrate accounts
+// independently without iterating over ledger entries or rerunning the constructor.
+#[instance] static Owner: Address;
+#[instance] static Paused: bool;
+#[persistent] static Roles: Table<(Address, Symbol), bool>;
+#[persistent] static Permissions: Table<(Address, Symbol), Grant>;
+
+#[contracttype] struct Grant { active: bool, migrated_at: u32 }
+
+#[contract] pub fn owner() -> Address
+    reads { Owner }
+    ensures { result == old(Owner) }
+{
+    Owner.get()
+}
+
+#[contract] pub fn has_role(who: Address, role: Symbol) -> bool
+    reads { Roles[(who,role)], Permissions[(who,role)] }
+    ensures { result == if Permissions.has((who,role)) {
+        Permissions[(who,role)].active
+    } else { Roles.get_or((who,role), false) } }
+{
+    let key = (who, role);
+    if Permissions.has(key) {
+        Permissions.get(key).active
+    } else {
+        Roles.get_or(key, false)
+    }
+}
+
+#[contract] pub fn migrate(who: Address, role: Symbol) -> u32
+    requires_auth { Owner }
+    reads { Owner, Paused, Permissions[(who,role)], Roles[(who,role)] }
+    modifies { Roles[(who,role)], Permissions[(who,role)] }
+    traps_if { Paused || Permissions.has((who,role)) || !Roles.has((who,role)) }
+    ensures { !Roles.has((who,role)) }
+    ensures { Permissions[(who,role)].active == old(Roles[(who,role)]) }
+    ensures { Permissions[(who,role)].migrated_at == ledger::sequence() }
+    ensures { result == ledger::sequence() }
+{
+    Owner.get().require_auth();
+    let key = (who, role);
+    ensure!(!Paused.get() && !Permissions.has(key) && Roles.has(key), 1);
+    let stamp = ledger::sequence();
+    Permissions.set(key, Grant { active: Roles.get(key), migrated_at: stamp });
+    Roles.remove(key);
+    stamp
+}

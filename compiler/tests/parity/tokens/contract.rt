@@ -1,0 +1,410 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{
+    contract, contractimpl, token::{StellarAssetClient, TokenClient}, Address, Env, MuxedAddress, String,
+};
+
+#[contract]
+pub struct Treasury;
+
+#[contractimpl]
+impl Treasury {
+    pub fn metadata(e: Env, asset: Address) -> (String, String, u32)
+        calls { token::name(asset), token::symbol(asset), token::decimals(asset) }
+        ensures { result.0 == response(0) && result.1 == response(1) && result.2 == response(2) }
+    {
+        let t = TokenClient::new(&e, &asset);
+        (t.name(), t.symbol(), t.decimals())
+    }
+
+    pub fn lookup(e: Env, asset: Address, owner: Address, spender: Address) -> (i128, i128)
+        calls { token::balance(asset, owner), token::allowance(asset, owner, spender) }
+        ensures { result.0 == response(0) && result.1 == response(1) }
+    {
+        let t = TokenClient::new(&e, &asset);
+        (t.balance(&owner), t.allowance(&owner, &spender))
+    }
+
+    pub fn send(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128)
+        requires_auth { from }
+        calls { token::transfer(asset, from, to, amount) }
+    {
+        from.require_auth();
+        TokenClient::new(&e, &asset).transfer(&from, &to, &amount);
+    }
+
+    pub fn attempt(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128) -> bool
+        requires_auth { from }
+        calls { TokenClient::new(&e, &asset).try_transfer(&from, &to, &amount) }
+    {
+        from.require_auth();
+        let status = TokenClient::new(&e, &asset).try_transfer(&from, &to, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn approve(e: Env, asset: Address, from: Address, operator: Address, amount: i128, limit: u32)
+        requires_auth { from }
+        calls { token::approve(asset, from, operator, amount, limit) }
+    {
+        from.require_auth();
+        TokenClient::new(&e, &asset).approve(&from, &operator, &amount, &limit);
+    }
+
+    pub fn pay(e: Env, asset: Address, operator: Address, from: Address, to: Address, amount: i128)
+        requires_auth { operator }
+        calls { token::transfer_from(asset, operator, from, to, amount) }
+    {
+        operator.require_auth();
+        TokenClient::new(&e, &asset).transfer_from(&operator, &from, &to, &amount);
+    }
+
+    pub fn burn(e: Env, asset: Address, from: Address, amount: i128)
+        requires_auth { from }
+        calls { token::burn(asset, from, amount) }
+    {
+        from.require_auth();
+        TokenClient::new(&e, &asset).burn(&from, &amount);
+    }
+
+    pub fn retire(e: Env, asset: Address, operator: Address, from: Address, amount: i128)
+        requires_auth { operator }
+        calls { token::burn_from(asset, operator, from, amount) }
+    {
+        operator.require_auth();
+        TokenClient::new(&e, &asset).burn_from(&operator, &from, &amount);
+    }
+
+    pub fn policy(e: Env, asset: Address, id: Address) -> (Address, bool)
+        calls { token::admin(asset), token::authorized(asset, id) }
+        ensures { result.0 == response(0) && result.1 == response(1) }
+    {
+        let a = StellarAssetClient::new(&e, &asset);
+        (a.admin(), a.authorized(&id))
+    }
+
+    pub fn authorize(e: Env, asset: Address, admin: Address, id: Address, enabled: bool)
+        requires_auth { admin }
+        calls { token::set_authorized(asset, id, enabled) }
+    {
+        admin.require_auth();
+        StellarAssetClient::new(&e, &asset).set_authorized(&id, &enabled);
+    }
+
+    pub fn rotate(e: Env, asset: Address, admin: Address, next: Address)
+        requires_auth { admin }
+        calls { token::set_admin(asset, next) }
+    {
+        admin.require_auth();
+        StellarAssetClient::new(&e, &asset).set_admin(&next);
+    }
+
+    pub fn issue(e: Env, asset: Address, admin: Address, to: Address, amount: i128)
+        requires_auth { admin }
+        calls { token::mint(asset, to, amount) }
+    {
+        admin.require_auth();
+        StellarAssetClient::new(&e, &asset).mint(&to, &amount);
+    }
+
+    pub fn recover(e: Env, asset: Address, admin: Address, from: Address, amount: i128)
+        requires_auth { admin }
+        calls { token::clawback(asset, from, amount) }
+    {
+        admin.require_auth();
+        StellarAssetClient::new(&e, &asset).clawback(&from, &amount);
+    }
+
+    pub fn prepare(e: Env, asset: Address, id: Address)
+        calls { token::trust(asset, id) }
+    {
+        StellarAssetClient::new(&e, &asset).trust(&id);
+    }
+
+    pub fn asset_metadata(e: Env, asset: Address) -> (String, String, u32)
+        calls { token::name(asset), token::symbol(asset), token::decimals(asset) }
+        ensures { result.0 == response(0) && result.1 == response(1) && result.2 == response(2) }
+    {
+        let t = StellarAssetClient::new(&e, &asset);
+        (t.name(), t.symbol(), t.decimals())
+    }
+
+    pub fn asset_lookup(e: Env, asset: Address, owner: Address, spender: Address) -> (i128, i128)
+        calls { token::balance(asset, owner), token::allowance(asset, owner, spender) }
+        ensures { result.0 == response(0) && result.1 == response(1) }
+    {
+        let t = StellarAssetClient::new(&e, &asset);
+        (t.balance(&owner), t.allowance(&owner, &spender))
+    }
+
+    pub fn asset_send(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128)
+        requires_auth { from }
+        calls { token::transfer(asset, from, to, amount) }
+    {
+        from.require_auth();
+        StellarAssetClient::new(&e, &asset).transfer(&from, &to, &amount);
+    }
+
+    pub fn asset_approve(e: Env, asset: Address, from: Address, operator: Address, amount: i128, limit: u32)
+        requires_auth { from }
+        calls { token::approve(asset, from, operator, amount, limit) }
+    {
+        from.require_auth();
+        StellarAssetClient::new(&e, &asset).approve(&from, &operator, &amount, &limit);
+    }
+
+    pub fn asset_pay(e: Env, asset: Address, operator: Address, from: Address, to: Address, amount: i128)
+        requires_auth { operator }
+        calls { token::transfer_from(asset, operator, from, to, amount) }
+    {
+        operator.require_auth();
+        StellarAssetClient::new(&e, &asset).transfer_from(&operator, &from, &to, &amount);
+    }
+
+    pub fn asset_burn(e: Env, asset: Address, from: Address, amount: i128)
+        requires_auth { from }
+        calls { token::burn(asset, from, amount) }
+    {
+        from.require_auth();
+        StellarAssetClient::new(&e, &asset).burn(&from, &amount);
+    }
+
+    pub fn asset_retire(e: Env, asset: Address, operator: Address, from: Address, amount: i128)
+        requires_auth { operator }
+        calls { token::burn_from(asset, operator, from, amount) }
+    {
+        operator.require_auth();
+        StellarAssetClient::new(&e, &asset).burn_from(&operator, &from, &amount);
+    }
+
+    pub fn maybe_allowance(e: Env, asset: Address, from: Address, spender: Address) -> Option<i128>
+        calls { TokenClient::new(&e, &asset).try_allowance(&from, &spender) }
+    {
+        match TokenClient::new(&e, &asset).try_allowance(&from, &spender) {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn maybe_approve(e: Env, asset: Address, from: Address, spender: Address, amount: i128, limit: u32) -> bool
+        requires_auth { from }
+        calls { TokenClient::new(&e, &asset).try_approve(&from, &spender, &amount, &limit) }
+    {
+        from.require_auth();
+        let status = TokenClient::new(&e, &asset).try_approve(&from, &spender, &amount, &limit);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn maybe_balance(e: Env, asset: Address, owner: Address) -> Option<i128>
+        calls { TokenClient::new(&e, &asset).try_balance(&owner) }
+    {
+        match TokenClient::new(&e, &asset).try_balance(&owner) {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn maybe_transfer_from(e: Env, asset: Address, spender: Address, from: Address, to: Address, amount: i128) -> bool
+        requires_auth { spender }
+        calls { TokenClient::new(&e, &asset).try_transfer_from(&spender, &from, &to, &amount) }
+    {
+        spender.require_auth();
+        let status = TokenClient::new(&e, &asset).try_transfer_from(&spender, &from, &to, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn maybe_burn(e: Env, asset: Address, from: Address, amount: i128) -> bool
+        requires_auth { from }
+        calls { TokenClient::new(&e, &asset).try_burn(&from, &amount) }
+    {
+        from.require_auth();
+        let status = TokenClient::new(&e, &asset).try_burn(&from, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn maybe_burn_from(e: Env, asset: Address, spender: Address, from: Address, amount: i128) -> bool
+        requires_auth { spender }
+        calls { TokenClient::new(&e, &asset).try_burn_from(&spender, &from, &amount) }
+    {
+        spender.require_auth();
+        let status = TokenClient::new(&e, &asset).try_burn_from(&spender, &from, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn maybe_decimals(e: Env, asset: Address) -> Option<u32>
+        calls { TokenClient::new(&e, &asset).try_decimals() }
+    {
+        match TokenClient::new(&e, &asset).try_decimals() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn maybe_name(e: Env, asset: Address) -> Option<String>
+        calls { TokenClient::new(&e, &asset).try_name() }
+    {
+        match TokenClient::new(&e, &asset).try_name() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn maybe_symbol(e: Env, asset: Address) -> Option<String>
+        calls { TokenClient::new(&e, &asset).try_symbol() }
+    {
+        match TokenClient::new(&e, &asset).try_symbol() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_allowance(e: Env, asset: Address, from: Address, spender: Address) -> Option<i128>
+        calls { StellarAssetClient::new(&e, &asset).try_allowance(&from, &spender) }
+    {
+        match StellarAssetClient::new(&e, &asset).try_allowance(&from, &spender) {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_approve(e: Env, asset: Address, from: Address, spender: Address, amount: i128, limit: u32) -> bool
+        requires_auth { from }
+        calls { StellarAssetClient::new(&e, &asset).try_approve(&from, &spender, &amount, &limit) }
+    {
+        from.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_approve(&from, &spender, &amount, &limit);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_balance(e: Env, asset: Address, owner: Address) -> Option<i128>
+        calls { StellarAssetClient::new(&e, &asset).try_balance(&owner) }
+    {
+        match StellarAssetClient::new(&e, &asset).try_balance(&owner) {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_transfer(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128) -> bool
+        requires_auth { from }
+        calls { StellarAssetClient::new(&e, &asset).try_transfer(&from, &to, &amount) }
+    {
+        from.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_transfer(&from, &to, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_transfer_from(e: Env, asset: Address, spender: Address, from: Address, to: Address, amount: i128) -> bool
+        requires_auth { spender }
+        calls { StellarAssetClient::new(&e, &asset).try_transfer_from(&spender, &from, &to, &amount) }
+    {
+        spender.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_transfer_from(&spender, &from, &to, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_burn(e: Env, asset: Address, from: Address, amount: i128) -> bool
+        requires_auth { from }
+        calls { StellarAssetClient::new(&e, &asset).try_burn(&from, &amount) }
+    {
+        from.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_burn(&from, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_burn_from(e: Env, asset: Address, spender: Address, from: Address, amount: i128) -> bool
+        requires_auth { spender }
+        calls { StellarAssetClient::new(&e, &asset).try_burn_from(&spender, &from, &amount) }
+    {
+        spender.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_burn_from(&spender, &from, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_decimals(e: Env, asset: Address) -> Option<u32>
+        calls { StellarAssetClient::new(&e, &asset).try_decimals() }
+    {
+        match StellarAssetClient::new(&e, &asset).try_decimals() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_name(e: Env, asset: Address) -> Option<String>
+        calls { StellarAssetClient::new(&e, &asset).try_name() }
+    {
+        match StellarAssetClient::new(&e, &asset).try_name() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_symbol(e: Env, asset: Address) -> Option<String>
+        calls { StellarAssetClient::new(&e, &asset).try_symbol() }
+    {
+        match StellarAssetClient::new(&e, &asset).try_symbol() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_set_admin(e: Env, asset: Address, admin: Address, next: Address) -> bool
+        requires_auth { admin }
+        calls { StellarAssetClient::new(&e, &asset).try_set_admin(&next) }
+    {
+        admin.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_set_admin(&next);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_admin(e: Env, asset: Address) -> Option<Address>
+        calls { StellarAssetClient::new(&e, &asset).try_admin() }
+    {
+        match StellarAssetClient::new(&e, &asset).try_admin() {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_set_authorized(e: Env, asset: Address, admin: Address, owner: Address, enabled: bool) -> bool
+        requires_auth { admin }
+        calls { StellarAssetClient::new(&e, &asset).try_set_authorized(&owner, &enabled) }
+    {
+        admin.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_set_authorized(&owner, &enabled);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_authorized(e: Env, asset: Address, owner: Address) -> Option<bool>
+        calls { StellarAssetClient::new(&e, &asset).try_authorized(&owner) }
+    {
+        match StellarAssetClient::new(&e, &asset).try_authorized(&owner) {
+            Ok(Ok(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn asset_maybe_mint(e: Env, asset: Address, admin: Address, to: Address, amount: i128) -> bool
+        requires_auth { admin }
+        calls { StellarAssetClient::new(&e, &asset).try_mint(&to, &amount) }
+    {
+        admin.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_mint(&to, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_clawback(e: Env, asset: Address, admin: Address, from: Address, amount: i128) -> bool
+        requires_auth { admin }
+        calls { StellarAssetClient::new(&e, &asset).try_clawback(&from, &amount) }
+    {
+        admin.require_auth();
+        let status = StellarAssetClient::new(&e, &asset).try_clawback(&from, &amount);
+        matches!(status, Ok(Ok(())))
+    }
+
+    pub fn asset_maybe_trust(e: Env, asset: Address, owner: Address) -> bool
+        calls { StellarAssetClient::new(&e, &asset).try_trust(&owner) }
+    {
+        let status = StellarAssetClient::new(&e, &asset).try_trust(&owner);
+        matches!(status, Ok(Ok(())))
+    }
+}

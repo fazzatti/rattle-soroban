@@ -1,0 +1,81 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl};
+
+#[contract]
+pub struct Amounts;
+
+#[contractimpl]
+impl Amounts {
+    pub fn debit(balance: i128, amount: i128) -> i128
+        requires { amount >= 0 && amount <= balance }
+        traps_if { amount < 0 || amount > balance }
+        ensures { result >= 0 && result == balance - amount }
+    {
+        assert!(amount >= 0 && amount <= balance);
+        balance - amount
+    }
+
+    pub fn credit(balance: i128, amount: i128) -> i128
+        requires { balance >= 0 && amount >= 0 && amount <= i128::MAX - balance }
+        traps_if { balance < 0 || amount < 0 || amount > i128::MAX - balance }
+        ensures { result == balance + amount }
+    {
+        assert!(amount >= 0 && balance >= 0);
+        balance + amount
+    }
+
+    pub fn unsigned(a: u128, b: u128) -> (Option<u128>,Option<u128>,Option<u128>)
+        reads { }
+    {
+        (a.checked_add(b),a.checked_sub(b),a.checked_mul(b))
+    }
+
+    pub fn mask(a: i128, b:i128, by:u32) -> (i128,i128,i128,i128,i128)
+        reads { }
+    {
+        (a & b,a | b,a ^ b,a.wrapping_shl(by),a.wrapping_shr(by))
+    }
+
+    pub fn magnitude(a: u128, by: u32) -> (Option<u128>,Option<u128>)
+        reads { }
+    {
+        (a.checked_shl(by),a.checked_shr(by))
+    }
+
+    pub fn scale(a: i128, b: i128) -> (Option<i128>, i128, i128)
+        reads { }
+    {
+        (a.checked_mul(b), a.wrapping_mul(b), a.saturating_mul(b))
+    }
+
+    pub fn compound(a: i128, by: u32) -> (Option<i128>, i128)
+        reads { }
+    {
+        (a.checked_pow(by), a.wrapping_pow(by))
+    }
+
+    pub fn unsigned_power(a: u128, by: u32) -> (Option<u128>, u128)
+        reads { }
+    {
+        (a.checked_pow(by), a.wrapping_pow(by))
+    }
+
+    pub fn quotient(a: u128, b: u128) -> u128
+        reads { }
+        requires { b > 0 }
+        traps_if { b == 0 }
+        ensures { result == a / b }
+    {
+        a / b
+    }
+
+    pub fn remainder(a: u128, b: u128) -> u128
+        reads { }
+        requires { b > 0 }
+        traps_if { b == 0 }
+        ensures { result == a % b }
+    {
+        a % b
+    }
+}

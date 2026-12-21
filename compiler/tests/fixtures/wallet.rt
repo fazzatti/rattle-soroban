@@ -1,0 +1,143 @@
+#![dialect(Rust)]
+#![soroban]
+
+// A policy account for a single asset. Two primary signers have weight
+// two each. A backup has weight one. Spending needs a total of three.
+#[contracttype] struct Witness { key: BytesN<32>, signature: BytesN<64> }
+#[contracttype] struct ContractContext { contract: Address, fn_name: Symbol, args: Vec<Val> }
+// This account rejects contract creation and any other context variant.
+#[contracttype] enum Context { Contract(ContractContext) }
+
+#[instance] static Asset: Address;
+#[instance] static First: BytesN<32>;
+#[instance] static Second: BytesN<32>;
+#[instance] static Backup: BytesN<32>;
+#[instance] static Guardian: Address;
+#[instance] static CoGuardian: Address;
+#[instance] static Pending: BytesN<32>;
+#[instance] static ValidAfter: u32;
+#[instance] static Limit: i128;
+#[persistent] static Recipients: Table<Address, bool>;
+#[persistent] static Spent: Table<u64, i128>;
+
+#[contract] pub fn __constructor(asset: Address, a: BytesN<32>, b: BytesN<32>, backup: BytesN<32>,
+    guardian: Address, co_guardian: Address, limit: i128)
+    modifies { Asset, First, Second, Backup, Guardian, CoGuardian, Limit }
+    traps_if { a == b || a == backup || b == backup || guardian == co_guardian || limit <= 0 }
+    ensures { First == a && Second == b && Backup == backup }
+    ensures { Guardian == guardian && CoGuardian == co_guardian && Limit == limit }
+{
+    ensure!(a != b && a != backup && b != backup, 1);
+    ensure!(guardian != co_guardian && limit > 0, 2);
+    Asset.set(asset);
+    First.set(a);
+    Second.set(b);
+    Backup.set(backup);
+    Guardian.set(guardian);
+    CoGuardian.set(co_guardian);
+    Limit.set(limit);
+}
+
+#[view]
+fn weight(key: BytesN<32>) -> u32 {
+    if key == First.get() || key == Second.get() { 2 }
+    else if key == Backup.get() { 1 } else { 0 }
+}
+
+fn permitted(ctx: Context) -> bool {
+    match ctx {
+        Context::Contract(call) => call.contract == env::current_contract_address() &&
+            (call.fn_name == symbol!("send") || call.fn_name == symbol!("allow") ||
+             call.fn_name == symbol!("cancel_recovery")),
+        _ => false,
+    }
+}
+
+#[contract]
+pub fn __check_auth(payload: BytesN<32>, witnesses: Vec<Witness>, contexts: Vec<Context>)
+    reads { First, Second, Backup }
+    traps_if { contexts.len() != 1 || witnesses.len() < 2 || witnesses.len() > 3 }
+    traps_if { witnesses[0].key == witnesses[1].key }
+    validates {
+        #[bounded(3)] for i in 0..witnesses.len() {
+            crypto::ed25519_verify(witnesses[i].key, payload, witnesses[i].signature)
+        }
+    }
+    ensures { #[bounded(3)] for i in 0..witnesses.len() { weight(witnesses[i].key) > 0 } }
+    ensures { weight(witnesses[0].key) + weight(witnesses[1].key) +
+        (if witnesses.len() == 3 { weight(witnesses[2].key) } else { 0 }) >= 3 }
+{
+    ensure!(contexts.len() == 1 && permitted(contexts[0]), 3);
+    let mut total: u32 = 0;
+    let mut seen: Map<BytesN<32>, bool> = Map::new();
+    #[bounded(3)] for i in 0..witnesses.len() {
+        let w = witnesses[i];
+        ensure!(!seen.contains_key(w.key) && weight(w.key) > 0, 4);
+        seen = seen.set(w.key, true);
+        crypto::ed25519_verify(w.key, payload, w.signature);
+        total += weight(w.key);
+    }
+    ensure!(total >= 3, 5);
+}
+
+#[contract] pub fn allow(recipient: Address, enabled: bool)
+    requires_auth { env::current_contract_address() }
+    modifies { Recipients[recipient] }
+    ensures { Recipients[recipient] == enabled }
+{
+    env::current_contract_address().require_auth();
+    Recipients.set(recipient, enabled);
+}
+
+#[contract] pub fn send(recipient: Address, amount: i128)
+    requires_auth { env::current_contract_address() }
+    modifies { Spent[ledger::timestamp() / 86400] }
+    traps_if { !Recipients[recipient] || amount <= 0 }
+    calls { token::transfer(Asset, env::current_contract_address(), recipient, amount) }
+    ensures { Spent[ledger::timestamp() / 86400] <= Limit }
+    ensures { Spent[ledger::timestamp() / 86400] == old(Spent[ledger::timestamp() / 86400]) + amount }
+{
+    let wallet = env::current_contract_address();
+    wallet.require_auth();
+    ensure!(Recipients.get_or(recipient, false) && amount > 0, 6);
+    let today = ledger::timestamp() / 86400;
+    let sum = Spent.get_or(today, 0) + amount;
+    ensure!(sum <= Limit.get(), 7);
+    Spent.set(today, sum);
+    token::transfer(Asset.get(), wallet, recipient, amount);
+}
+
+#[contract] pub fn schedule_recovery(replacement: BytesN<32>)
+    requires_auth { Guardian, CoGuardian }
+    modifies { Pending, ValidAfter }
+    traps_if { replacement == Second || replacement == Backup }
+    ensures { Pending == replacement && ValidAfter == ledger::sequence() + 17280 }
+{
+    Guardian.get().require_auth();
+    CoGuardian.get().require_auth();
+    ensure!(replacement != Second.get() && replacement != Backup.get(), 1);
+    Pending.set(replacement);
+    ValidAfter.set(ledger::sequence() + 17280);
+}
+
+#[contract] pub fn cancel_recovery()
+    requires_auth { env::current_contract_address() }
+    modifies { Pending, ValidAfter }
+    ensures { !Pending.has() && !ValidAfter.has() }
+{
+    env::current_contract_address().require_auth();
+    Pending.remove();
+    ValidAfter.remove();
+}
+
+#[contract] pub fn finish_recovery()
+    modifies { First, Pending, ValidAfter }
+    traps_if { !Pending.has() || ledger::sequence() < ValidAfter }
+    ensures { First == old(Pending) }
+    ensures { !Pending.has() && !ValidAfter.has() }
+{
+    ensure!(ledger::sequence() >= ValidAfter.get(), 8);
+    First.set(Pending.get());
+    Pending.remove();
+    ValidAfter.remove();
+}

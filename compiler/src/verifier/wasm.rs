@@ -7,10 +7,15 @@ use wasmparser::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Host {
+pub(super) enum StorageOp {
     Has,
     Get,
     Put,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Host {
+    Storage(StorageOp),
     Auth,
     VecNew,
     VecPush,
@@ -81,21 +86,10 @@ fn function(body: FunctionBody<'_>, arity: usize) -> Result<Function<'_>> {
             | I64Const { .. }
             | I32Eqz
             | I64Eqz
-            | I32Eq
-            | I64Eq
-            | I32Ne
-            | I64Ne
-            | I64LtU
-            | I64GtU
-            | I64LeU
-            | I64GeU
-            | I64Add
-            | I64And
-            | I64Or
-            | I64Shl
-            | I64ShrU
             | I32WrapI64 => {}
-            _ => return Err(format!("unsupported opcode {op:?}").into()),
+            _ => {
+                super::machine::binary_operation(&op)?;
+            }
         }
         ops.push(op);
     }
@@ -170,9 +164,9 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
                 for entry in section {
                     let import = entry?;
                     let (kind, ty, arity) = match (import.module, import.name, import.ty) {
-                        ("l", "0", TypeRef::Func(i)) => (Host::Has, i, 2),
-                        ("l", "1", TypeRef::Func(i)) => (Host::Get, i, 2),
-                        ("l", "_", TypeRef::Func(i)) => (Host::Put, i, 3),
+                        ("l", "0", TypeRef::Func(i)) => (Host::Storage(StorageOp::Has), i, 2),
+                        ("l", "1", TypeRef::Func(i)) => (Host::Storage(StorageOp::Get), i, 2),
+                        ("l", "_", TypeRef::Func(i)) => (Host::Storage(StorageOp::Put), i, 3),
                         ("a", "0", TypeRef::Func(i)) => (Host::Auth, i, 1),
                         ("v", "_", TypeRef::Func(i)) => (Host::VecNew, i, 0),
                         ("v", "6", TypeRef::Func(i)) => (Host::VecPush, i, 2),
@@ -200,15 +194,13 @@ pub fn decode<'a>(wasm: &'a [u8], signatures: &[(&str, &[String])]) -> Result<Mo
             Payload::ExportSection(section) => {
                 for item in section {
                     let export = item?;
-                    match export.kind {
-                        ExternalKind::Func => {
-                            let index = (export.index as usize)
-                                .checked_sub(imports.len())
-                                .ok_or("cannot export an imported function")?;
-                            exports.insert(export.name.to_owned(), index);
-                        }
-                        ExternalKind::Memory | ExternalKind::Global => {}
-                        _ => return Err(format!("unexpected export {}", export.name).into()),
+                    // Data, table and tag sections are rejected above or
+                    // below. Only functions can affect this execution model.
+                    if export.kind == ExternalKind::Func {
+                        let index = (export.index as usize)
+                            .checked_sub(imports.len())
+                            .ok_or("cannot export an imported function")?;
+                        exports.insert(export.name.to_owned(), index);
                     }
                 }
             }

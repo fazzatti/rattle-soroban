@@ -1,0 +1,58 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[instance] static Asset: Address;
+#[instance] static Beneficiary: Address;
+#[instance] static Allocation: i128;
+#[instance] static Start: u64;
+#[instance] static DurationSecs: u64;
+#[instance] static StepSecs: u64;
+#[instance] static Released: i128;
+
+// A step of one second is linear. Longer steps release at the last boundary.
+#[contract] pub fn __constructor(asset: Address, beneficiary: Address, amount: i128, start: u64, duration: u64, step: u64)
+    modifies { Asset, Beneficiary, Allocation, Start, DurationSecs, StepSecs, Released }
+    ensures { Beneficiary == beneficiary && Allocation == amount && Released == 0 }
+    traps_if { amount <= 0 || duration == 0 || step == 0 }
+{
+    ensure!(amount > 0 && duration > 0 && step > 0, 1);
+    Asset.set(asset);
+    Beneficiary.set(beneficiary);
+    Allocation.set(amount);
+    Start.set(start);
+    DurationSecs.set(duration);
+    StepSecs.set(step);
+    Released.set(0);
+}
+
+#[contract] pub fn vested(at: u64) -> i128
+    reads { Start, Allocation, DurationSecs, StepSecs }
+    ensures { result >= 0 && result <= Allocation }
+{
+    let start = Start.get();
+    let amount = Allocation.get();
+    ensure!(amount > 0, 1);
+    if at <= start { return 0; }
+    let elapsed = at - start;
+    let duration = DurationSecs.get();
+    if elapsed >= duration { return amount; }
+    let step = StepSecs.get();
+    let complete = elapsed - (elapsed % step);
+    let total = (amount as I256 * complete as I256 / duration as I256) as i128;
+    ensure!(total >= 0 && total <= amount, 2);
+    total
+}
+
+#[contract] pub fn release() -> i128
+    modifies { Released }
+    calls { token::transfer(Asset, env::current_contract_address(), Beneficiary, result) }
+    ensures { result > 0 }
+    ensures { Released > old(Released) && Released <= Allocation }
+{
+    let total = vested(ledger::timestamp());
+    let due = total - Released.get();
+    ensure!(due > 0, 3);
+    Released.set(total);
+    token::transfer(Asset.get(), env::current_contract_address(), Beneficiary.get(), due);
+    due
+}
