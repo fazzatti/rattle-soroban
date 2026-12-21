@@ -72,8 +72,16 @@ test('the light file icon is a self-contained 16-pixel R included in the package
   assert.ok(manifest.files.includes(name));
   const svg = (await file(name)).toString();
   assert.match(svg, /viewBox="0 0 16 16"/);
-  assert.doesNotMatch(svg, /<(?:image|script|foreignObject|text)\b|href=|url\(/i);
+  assert.doesNotMatch(svg, /<(?:image|script|foreignObject|text)\b|href=|url\((?!#(?:stem|check)\))/i);
   assert.equal(svg.match(/<path /g)?.length, 2);
+});
+
+test('the light file icon shades both the R and its check mark', async () => {
+  const svg = (await file('assets/rattle-light.svg')).toString();
+  assert.match(svg, /<linearGradient id="stem"/);
+  assert.match(svg, /<path fill="url\(#stem\)"/);
+  assert.match(svg, /<linearGradient id="check"/);
+  assert.match(svg, /<path fill="url\(#check\)"/);
 });
 
 test('the dark file icon keeps the same letter in a different palette', async () => {
@@ -82,8 +90,8 @@ test('the dark file icon keeps the same letter in a different palette', async ()
   const dark = (await file(name)).toString();
   const light = (await file('assets/rattle-light.svg')).toString();
   assert.notEqual(dark, light);
-  const colors = /fill="#[0-9a-f]{6}"/gi;
-  assert.equal(dark.replace(colors, ''), light.replace(colors, ''));
+  const shapes = svg => [...svg.matchAll(/<path [^>]*d="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(shapes(dark), shapes(light));
 });
 
 test('the extension badge preserves both paths of the Stellar monogram', async () => {
