@@ -18,6 +18,50 @@ These measurements describe the code, interfaces and execution paths tested.
 | Check installation and documentation | `make test-release` | Python 3 checks install links and example commands. Shell tests simulate downloads and reject missing or altered files. |
 | Check the standalone package | `make package` | A clean home directory can build, reject, replay and generate a client using the single executable. |
 
+## Editor and language server
+
+[Source analysis tests](analysis.rs) call `rattle_soroban::check_source`
+with the compiler’s normal parser and type checker. They also check that
+`analyze_source` returns unambiguous storage types, numeric events and
+ordered external call results, and that `host_functions` excludes test
+imports. Neither analysis nor editor completion emits Wasm or runs proofs.
+A deliberately false postcondition still type-checks.
+
+The [editor tests](../../editor/tests/) cover the language protocol,
+incomplete buffers, storage and event suggestions, independent folding,
+the bundled WebAssembly server and installation in a real VS Code host.
+The native server and the compiler have separate coverage reports.
+
+## Reusable conditions
+
+The [condition tests](typed/conditions.rs) expand the two `read_count`
+bindings in the [counter](../../examples/verified-counter/counter.rt).
+They compare Wasm byte for byte, compare the Rattle proof inputs and
+check both sets of rules against the Wasm. A broken return value must yield the
+same counterexample. Other cases cover parameter scope, frame conflicts,
+signer identity and call numbering. The [build tests](typed_build.rs)
+replay saved proofs and check the two source locations on rejection.
+The [guide tests](guides.rs) compare the printed reports with the excerpts
+for `get` and `increment`. They also run the [rewards tutorial](../soroban.md#combine-shared-rules-with-a-local-guarantee)
+and check that a smaller bonus marks only the local postcondition as broken.
+
+Run `cargo test --locked --test typed typed::conditions` for the focused
+front-end and Wasm checks. Run `cargo test --locked --test typed_build group`
+after `make compiler` to include the local Rattle prover and replay.
+
+## Per-function verification
+
+[Function tests](function.rs) compare the full module with the one used for a
+selected entry. They exercise calls through helpers, other public entries,
+external boundaries, failed grouped conditions and branch and loop coverage.
+A passing entry beside a broken one must verify alone. The full check must
+still reject the file. Neither check may publish partial proof artifacts.
+
+After `make compiler`, run `cargo test --locked --test function -- --test-threads=1`.
+The [plugin tests](../../plugin/tests/run.sh) also check source discovery
+with `--function` and the [package test](package.sh) runs a grouped proof
+using the single-file executable.
+
 ## Compiler coverage
 
 The coverage target needs [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and the matching `llvm-tools-preview` component. It runs the full compiler tests serially so local Rattle instances do not compete for resources. The Rust compiler and prover must be usable from this shell.
@@ -37,7 +81,7 @@ The [example rule tests](example_rules.rs) change a function body in memory whil
 
 The [SDK syntax tests](sdk_syntax/) cover declarations, host handles,
 storage type inference, update callbacks and error messages. The
-[guide tests](guides.rs) extract four contracts from the language guide
+[guide tests](guides.rs) extract five contracts from the language guide
 and run a verified build for each. The [numeric fixtures](fixtures/legacy/)
 preserve the original language and an upgrade path for the counter.
 

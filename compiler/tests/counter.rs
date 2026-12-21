@@ -83,7 +83,7 @@ fn failed_increment_explains_the_first_call_on_empty_storage() {
         error,
         "  ✗ increment             Verification failed
 
-    Line 32   ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
+    Line 37   ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
 
     Counterexample
       Initial count    0 (absent)

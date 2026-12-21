@@ -38,6 +38,47 @@ pub fn success(message: impl Display) {
     }
 }
 
+/// Keep local entry points and inlined helpers apart from calls whose
+/// implementations live in other contracts. The graph is not an event trace.
+pub fn calls(groups: &[crate::Callees]) {
+    let mut local = Vec::new();
+    let mut external = Vec::new();
+    for group in groups {
+        let mut names = group.entries.clone();
+        names.extend(group.helpers.iter().map(|name| format!("{name} (helper)")));
+        if !names.is_empty() {
+            local.push(format!("    {} → {}", group.caller, names.join(", ")));
+        }
+        if !group.external.is_empty() {
+            external.push(format!(
+                "    {} → {}",
+                group.caller,
+                group.external.join(", ")
+            ));
+        }
+    }
+    if !local.is_empty() {
+        println!("  Local calls\n{}\n", local.join("\n"));
+    }
+    if !external.is_empty() {
+        println!(
+            "  External calls (caller side only)\n{}\n",
+            external.join("\n")
+        );
+    }
+}
+
+/// A successful aggregate query proves the conjunction. Print its source
+/// clauses only after every selected method passed both verification stages.
+pub(crate) fn condition(line: usize, text: impl Display) {
+    let mark = if color_enabled(io::stdout().is_terminal()) {
+        "\x1b[1;32m✓\x1b[0m"
+    } else {
+        "✓"
+    };
+    println!("    {mark} L{line:<3}  {text}");
+}
+
 pub fn skipped() {
     let message = "  ! Verification skipped (--unverified).";
     if color_enabled(io::stdout().is_terminal()) {
@@ -58,20 +99,6 @@ pub fn failure(error: impl Display, summary: &str) {
     }
 }
 
-pub(crate) fn parse_error(source: &str, err: syn::Error) -> String {
-    let pos = err.span().start();
-    let mut message = format!("Line {}, column {}   {err}", pos.line, pos.column + 1);
-    if let Some(line) = source.lines().nth(pos.line.saturating_sub(1)) {
-        let indent: String = line
-            .chars()
-            .take(pos.column)
-            .map(|c| if c == '\t' { '\t' } else { ' ' })
-            .collect();
-        write!(message, "\n\n    {line}\n    {indent}^").unwrap();
-    }
-    message
-}
-
 #[derive(Clone, Copy, Default)]
 pub struct Report {
     pub verbose: bool,
@@ -86,7 +113,13 @@ impl Report {
             } else {
                 "on successful calls"
             };
-            println!("    Z3 UNSAT, {branches} branches, {ensures} postconditions {scope}");
+            let branches_label = if branches == 1 { "branch" } else { "branches" };
+            let clauses = if ensures == 1 {
+                "postcondition"
+            } else {
+                "postconditions"
+            };
+            println!("    Z3 UNSAT, {branches} {branches_label}, {ensures} {clauses} {scope}");
         }
     }
     pub(crate) fn function(&self, contract: &Contract, paths: usize, partial: bool) {
@@ -209,6 +242,15 @@ impl<'a> Counterexample<'a> {
             Some(n) => format!("invalid u32 (0x{n:016x})"),
             None => "unknown".to_owned(),
         }
+    }
+
+    pub(crate) fn legend(&mut self) {
+        self.reason("✗ violated here   · no verdict");
+    }
+
+    pub(crate) fn condition(&mut self, line: usize, text: String, violated: bool) {
+        let mark = if violated { "✗" } else { "·" };
+        self.reason(format!("{mark} L{line:<3}  {text}"));
     }
 
     pub fn reason(&mut self, text: impl Into<String>) {

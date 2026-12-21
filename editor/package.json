@@ -1,0 +1,225 @@
+{
+  "name": "rattle-soroban",
+  "displayName": "Rattle for Soroban",
+  "description": "Write Rattle smart contracts for Stellar with live diagnostics, IntelliSense, navigation and foldable verification clauses.",
+  "version": "0.1.0",
+  "publisher": "fazzatti",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fazzatti/rattle-soroban.git",
+    "directory": "editor"
+  },
+  "homepage": "https://github.com/fazzatti/rattle-soroban",
+  "bugs": {
+    "url": "https://github.com/fazzatti/rattle-soroban/issues"
+  },
+  "engines": {
+    "vscode": "^1.110.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Snippets"
+  ],
+  "keywords": [
+    "Rattle",
+    "Stellar",
+    "Soroban",
+    "smart contracts",
+    "formal verification",
+    "IntelliSense"
+  ],
+  "icon": "assets/icon.png",
+  "galleryBanner": {
+    "color": "#122136",
+    "theme": "dark"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": ["onFileSystem:rattle-sdk"],
+  "files": [
+    "assets/icon.png",
+    "assets/rattle-light.svg",
+    "assets/rattle-dark.svg",
+    "dist/extension.js",
+    "dist/worker.js",
+    "dist/server.wasm",
+    "dist/sdk-locations.json",
+    "dist/sdk-sources.json",
+    "dist/THIRD_PARTY_NOTICES.txt",
+    "language-configuration.json",
+    "snippets/rattle.json",
+    "syntaxes/rattle.tmLanguage.json",
+    "syntaxes/verification.tmLanguage.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Editing works in Restricted Mode. Running the installed verifier requires a trusted workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "rattle",
+        "aliases": [
+          "Rattle",
+          "Rattle Soroban"
+        ],
+        "extensions": [
+          ".rt"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./assets/rattle-light.svg",
+          "dark": "./assets/rattle-dark.svg"
+        }
+      },
+      {
+        "id": "rattle-verification",
+        "aliases": [],
+        "extensions": []
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rattle",
+        "scopeName": "source.rattle",
+        "path": "./syntaxes/rattle.tmLanguage.json"
+      },
+      {
+        "language": "rattle-verification",
+        "scopeName": "text.rattle-verification",
+        "path": "./syntaxes/verification.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rattle",
+        "path": "./snippets/rattle.json"
+      }
+    ],
+    "configuration": {
+      "title": "Rattle for Soroban",
+      "properties": {
+        "rattle.conditionHints": {
+          "type": "string",
+          "default": "active",
+          "enum": ["active", "all", "off"],
+          "enumDescriptions": [
+            "Explain the current condition, or every condition in a function or group when the cursor is on its header.",
+            "Show a short explanation after every supported condition.",
+            "Hide inline explanations. Hover help stays available."
+          ],
+          "scope": "resource",
+          "description": "Show plain-language summaries of verification conditions. These describe the rules without running a proof."
+        },
+        "rattle.compilerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Absolute path to `rattle-soroban` for **Verify Current Contract**. Leave empty to search `PATH` and `~/.local/bin`. Live checks use the bundled language server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "rattle.toggleConditions",
+        "title": "Toggle Conditions Here",
+        "category": "Rattle"
+      },
+      {
+        "command": "rattle.foldSpecifications",
+        "title": "Fold All Specifications",
+        "category": "Rattle"
+      },
+      {
+        "command": "rattle.unfoldSpecifications",
+        "title": "Unfold All Specifications",
+        "category": "Rattle"
+      },
+      {
+        "command": "rattle.verify",
+        "title": "Verify Current Contract",
+        "category": "Rattle",
+        "icon": "$(verified)",
+        "enablement": "isWorkspaceTrusted && resourceScheme == file"
+      },
+      {
+        "command": "rattle.restartServer",
+        "title": "Restart Language Server",
+        "category": "Rattle"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "rattle.toggleConditions",
+          "when": "editorLangId == rattle",
+          "group": "navigation@45"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rattle.toggleConditions",
+          "when": "editorLangId == rattle"
+        },
+        {
+          "command": "rattle.foldSpecifications",
+          "when": "editorLangId == rattle"
+        },
+        {
+          "command": "rattle.unfoldSpecifications",
+          "when": "editorLangId == rattle"
+        },
+        {
+          "command": "rattle.verify",
+          "when": "editorLangId == rattle"
+        },
+        {
+          "command": "rattle.restartServer",
+          "when": "editorLangId == rattle"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "rattle.verify",
+          "when": "editorLangId == rattle && isWorkspaceTrusted && resourceScheme == file",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "node scripts/build.mjs",
+    "test": "cargo test --locked --manifest-path server/Cargo.toml && npm run build && npm run test:client",
+    "test:client": "node --test tests/*.test.mjs",
+    "test:host": "node scripts/test-host.mjs",
+    "package": "vsce package --no-dependencies --out ../target/rattle-soroban.vsix"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.20"
+    }
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "parse5": "8.1.1",
+    "vscode-jsonrpc": "10.0.2",
+    "vscode-languageclient": "12.0.0",
+    "vscode-textmate": "9.4.1",
+    "vscode-oniguruma": "2.0.1"
+  }
+}

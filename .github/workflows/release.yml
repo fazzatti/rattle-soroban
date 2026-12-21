@@ -85,6 +85,45 @@ jobs:
           CARGO_TARGET_DIR="$PWD/target/parity/cargo" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --package 'example-*' -- -D warnings
           CARGO_TARGET_DIR="$PWD/target/host" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --all-targets --features openzeppelin,stellar-examples,upgrades -- -D warnings
 
+  editor:
+    name: VS Code extension and language server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editor/package-lock.json
+      - name: Prepare the editor toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --component clippy,rustfmt,llvm-tools-preview
+          bash release/toolchain.sh "$RUNNER_TEMP/editor-tools" --coverage-only
+          npm ci --prefix editor --ignore-scripts
+      - name: Require full native server line and function coverage
+        working-directory: editor/server
+        run: cargo llvm-cov --locked --ignore-filename-regex '/compiler/src/' --fail-under-lines 100 --fail-under-functions 100
+      - name: Check the language server and build the VSIX
+        working-directory: editor
+        run: |
+          cargo fmt --manifest-path server/Cargo.toml --all -- --check
+          cargo clippy --manifest-path server/Cargo.toml --locked --all-targets -- -D warnings
+          npm run package
+          npm run test:client
+      - name: Check the extension identity and version
+        run: python3 release/marketplace.py check target/rattle-soroban.vsix
+      - name: Install and test the packaged extension in VS Code
+        working-directory: editor
+        env:
+          VSCODE_TEST_VERSION: 1.110.0
+        run: xvfb-run -a npm run test:host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vscode-extension
+          path: target/rattle-soroban.vsix
+          if-no-files-found: error
+
   coverage:
     name: Compiler proofs and coverage
     runs-on: ubuntu-24.04
@@ -339,6 +378,7 @@ jobs:
       - version
       - safeguards
       - lint
+      - editor
       - coverage
       - host
       - parity
@@ -364,7 +404,7 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key)  \(.value.result)"' <<< "$RESULTS"
           # Count job IDs, including one for the installation matrix. Fail if any result is missing.
-          jq -e 'length == 15 and all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
+          jq -e 'length == 16 and all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
 
   release:
     needs: [version, checks]

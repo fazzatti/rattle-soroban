@@ -1,0 +1,57 @@
+name: Publish VS Code extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Extension version to publish, without a leading v
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: vscode-marketplace
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish tested VSIX
+    if: github.repository == 'fazzatti/rattle-soroban' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: vscode-marketplace
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Locate the successful main build of this commit
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs"
+          gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success" |
+            python3 release/marketplace.py run "$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.tested.outputs.run_id }}
+          name: vscode-extension
+          path: target
+      - name: Check the tested package and report its SHA-256
+        run: python3 release/marketplace.py check target/rattle-soroban.vsix
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - run: npm ci --prefix editor --ignore-scripts
+      - name: Publish the downloaded VSIX with Trusted Publishing
+        working-directory: editor
+        run: ./node_modules/.bin/vsce publish --oidc --packagePath ../target/rattle-soroban.vsix

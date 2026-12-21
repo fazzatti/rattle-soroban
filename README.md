@@ -1,4 +1,9 @@
+<div align="center">
+  <img src="editor/assets/icon.png" width="128" height="128" alt="R with a check mark and the Stellar logo">
+
 # Rattle Soroban
+
+</div>
 
 Rattle Soroban compiles a subset of [Rattle](https://github.com/anthropics/rattle)
 to WebAssembly (Wasm) for Stellar smart contracts. Write a function and its
@@ -28,8 +33,7 @@ Choose **one** installation. The [Stellar CLI plugin](#stellar-cli-plugin)
 includes the compiler. Choose [standalone](#standalone-compiler) if you
 only want the `rattle-soroban` command.
 
-> The commands below use the [v0.1.0 release](https://github.com/fazzatti/rattle-soroban/releases).
-> Until it’s published, [build locally](#build-locally).
+The commands below use the [v0.2.0 release](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.2.0).
 
 Both options install to `~/.local/bin`. If the installer prints an
 `export PATH` command, run it once in your current terminal.
@@ -41,7 +45,7 @@ first. It [discovers plugins on `PATH`](https://developers.stellar.org/docs/tool
 Run this command to install the plugin and its matching compiler.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.1.0/install.sh | bash
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.2.0/install.sh | bash
 ```
 
 Check the installation, then create and verify a Hello World contract.
@@ -63,7 +67,7 @@ Use `--standalone` to install just the compiler. This option works without
 Stellar CLI.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.1.0/install.sh | bash -s -- --standalone
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.2.0/install.sh | bash -s -- --standalone
 ```
 
 Save [hello.rt](examples/hello-world/hello.rt) in an empty directory.
@@ -77,6 +81,27 @@ rattle-soroban build hello.rt
 The compiler verifies the contract and writes `out/hello.wasm`.
 See [installation options](compiler/README.md#installation-options) to
 choose a directory or verify a download.
+
+## Edit in VS Code
+
+Open **Extensions**, search for `@id:fazzatti.rattle-soroban` and select
+**Install** on [Rattle for Soroban](editor/). If the Marketplace listing
+is unavailable, you can [build and install the VSIX](editor/tests/README.md#build-the-vsix).
+
+Open `contract.rt` to get live diagnostics, IntelliSense for the supported
+Rust syntax and Soroban APIs, and navigation between rules and code.
+Press **F12** on an SDK method to open its bundled Rust source. The language
+server runs offline without a Cargo workspace.
+
+Place the cursor on a function or `conditions` header to see a short
+explanation beside each rule in that block. Move to a single rule to
+focus on it. [Read and fold conditions](editor/README.md#read-and-fold-conditions)
+shows how to hide the rules while keeping the implementation visible.
+
+Editing works without the CLI. For proofs, [install the compiler](#quick-start)
+(version 0.2.0 or later) and save the file. Click **Verify** above a method
+to [check that entry and its local calls](compiler/README.md#verify-one-function).
+Run **Rattle: Verify Current Contract** to check every method.
 
 ## Build locally
 
@@ -109,6 +134,25 @@ If the stored value is 7, the method must return 8 and store 8. A function
 that returned 8 but wrote 9 would fail the second rule. If the entry is
 absent, the first increment starts from zero.
 
+### Share a rule between methods
+
+Both getters promise to return a stored count, defaulting to zero. They
+read different keys. The counter names these rules once and passes the
+key to the group.
+
+```rust
+conditions read_count(key: Symbol) {
+    reads { instance[key] }
+    ensures { result == old(instance[key]).unwrap_or(0) }
+}
+```
+
+Between its signature and body, `get` uses `apply { read_count(COUNT) }`.
+The second getter uses `apply { read_count(GUARDED) }`. Each method must
+satisfy the rules for its own key. Follow the [counter walkthrough](examples/verified-counter/README.md#reuse-conditions)
+or [combine several groups with an inline rule](compiler/soroban.md#combine-shared-rules-with-a-local-guarantee).
+Shared conditions require [compiler 0.2.0 or later](#quick-start).
+
 ## Examples
 
 The [examples directory](examples/) lists the contracts, Testnet requirements
@@ -119,8 +163,8 @@ has its own Makefile and uses Bash and Stellar CLI for Testnet.
 
 Use the [typed Soroban dialect](compiler/soroban.md) for new contracts.
 Put `#[contract]` on a struct and `#[contractimpl]` on its implementation.
-Use `Env` for storage and ledger access. Add Rattle rules directly to each
-public method. The [Stellar compatibility guide](compiler/compatibility.md)
+Use `Env` for storage and ledger access. Specify each method’s behavior
+with inline rules, [reusable conditions](compiler/soroban.md#reuse-conditions) or both. The [Stellar compatibility guide](compiler/compatibility.md)
 shows which SDK features, syntax and proofs are available.
 
 To call a deployed contract, generate a [typed client](compiler/soroban.md#contract-clients)
@@ -168,4 +212,8 @@ covers the compiler, protocol and OpenZeppelin reference contracts.
 
 ## License
 
-[MIT](LICENSE). This project is independent of Anthropic.
+[MIT](LICENSE). This project is independent of Anthropic and the Stellar
+Development Foundation. Neither organization sponsors or endorses it.
+
+The Stellar name and [logo](https://stellar.org/brand-resources) are trademarks
+of the Stellar Development Foundation. All rights reserved.

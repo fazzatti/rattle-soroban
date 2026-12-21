@@ -5,3 +5,9 @@
 /examples/*/out/
 /.stellar/
 /.soroban/
+
+/editor/node_modules/
+/editor/dist/
+/editor/*.vsix
+/editor/server/target/
+/editor/.vscode-test/

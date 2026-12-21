@@ -4,6 +4,102 @@ use super::*;
 use crate::report::Counterexample;
 use z3::{Model, SatResult, Solver};
 
+fn condition_text(rule: &Rule) -> String {
+    if rule.text.is_empty() {
+        format!("{} {{}}", rule.kind)
+    } else if !rule.text.contains('\n') && rule.kind.len() + rule.text.len() <= 83 {
+        format!("{} {{ {} }}", rule.kind, rule.text)
+    } else {
+        block(&rule.kind, &rule.text, rule.line)
+    }
+}
+
+// Use token boundaries so commas and whitespace inside strings survive.
+// Keep one checkmark for the clause even when several calls share it.
+fn block(kind: &str, text: &str, line: usize) -> String {
+    use rustc_lexer::TokenKind::*;
+    let margin = " ".repeat(9 + line.to_string().len().max(3));
+    let mut result = format!("{kind} {{\n{margin}    ");
+    let mut remaining = text;
+    let mut depth = 0usize;
+    let mut separate = false;
+    let mut opens_block = false;
+    let mut width = 0;
+    for token in rustc_lexer::tokenize(text) {
+        let (part, rest) = remaining.split_at(token.len);
+        remaining = rest;
+        match token.kind {
+            OpenParen | OpenBracket | OpenBrace => depth += 1,
+            CloseParen | CloseBracket | CloseBrace => depth = depth.saturating_sub(1),
+            Whitespace
+                if separate
+                    || part.contains('\n')
+                    || width > 82
+                    || (depth == 1 && (opens_block || rest.starts_with('}'))) =>
+            {
+                result.push('\n');
+                result.push_str(&margin);
+                result.push_str("    ");
+                if !separate && !rest.starts_with('}') {
+                    result.push_str("    ");
+                }
+                width = 0;
+                separate = false;
+                opens_block = false;
+                continue;
+            }
+            _ => {}
+        }
+        opens_block = token.kind == OpenBrace;
+        separate = token.kind == Comma && depth == 0;
+        result.push_str(part);
+        width += part.len();
+    }
+    format!("{result}\n{margin}}}")
+}
+
+pub(super) fn conditions(method: &Method) {
+    let mut last = None;
+    for rule in &method.rules {
+        if rule.applied.as_ref() != last {
+            last = rule.applied.as_ref();
+            if let Some(site) = last {
+                println!("    {site}");
+            }
+        }
+        crate::report::condition(rule.line, condition_text(rule));
+    }
+}
+
+/// A single counterexample can refute several claims. It cannot prove the
+/// others. Do not single out one member of a conjunction or an ordered trace.
+fn failed_conditions(out: &mut Counterexample<'_>, method: &Method, failures: &[&Obligation]) {
+    out.legend();
+    let mut last = None;
+    let mut needs_detail = true;
+    for (i, rule) in method.rules.iter().enumerate() {
+        if rule.applied.as_ref() != last {
+            last = rule.applied.as_ref();
+            if let Some(site) = last {
+                out.reason(site);
+            }
+        }
+        let violated = failures.iter().any(|q| match q.origin {
+            Origin::Rule(index) => index == i,
+            Origin::Group(kind) => {
+                kind == rule.kind && method.rules.iter().filter(|r| r.kind == kind).count() == 1
+            }
+        });
+        out.condition(rule.line, condition_text(rule), violated);
+        if violated && failures[0].label == effects::label(rule) {
+            needs_detail = false;
+        }
+    }
+    if needs_detail {
+        out.reason(&failures[0].label);
+    }
+}
+
 fn display(model: &Model, ty: &Ty, raw: &Int) -> Option<String> {
     let v = model.eval(raw, true).unwrap();
     match ty {
@@ -18,7 +114,7 @@ impl Execution<'_> {
     // Prefer a successful call on empty storage to an unrelated boundary
     // trap. If no such witness exists use a successful call, then the
     // original model (a precondition may promise an impossible success).
-    pub(super) fn counterexample(&self, solver: &Solver) -> String {
+    pub(super) fn counterexample(&self, solver: &Solver, focused: bool) -> String {
         let original = solver.get_model().unwrap();
         let reachable = all(&[all(&self.guards), all(&self.premises)]);
         let mut empty = vec![reachable.clone()];
@@ -33,21 +129,26 @@ impl Execution<'_> {
         if solver.check_assumptions(&empty) == SatResult::Sat
             || empty.len() > 1 && solver.check_assumptions(&[reachable]) == SatResult::Sat
         {
-            return self.describe(&solver.get_model().unwrap());
+            return self.describe(&solver.get_model().unwrap(), focused);
         }
-        self.describe(&original)
+        self.describe(&original, focused)
     }
 
-    fn describe(&self, model: &Model) -> String {
+    fn describe(&self, model: &Model, focused: bool) -> String {
         let name = &self.method.name;
         let defs = &self.program.defs;
         let mut out = Counterexample::new(model);
-        let failed = self
+        let failures = self
             .obligations
             .iter()
-            .find(|q| !out.holds(&q.holds))
-            .unwrap();
-        out.reason(&failed.label);
+            .filter(|q| !out.holds(&q.holds))
+            .collect::<Vec<_>>();
+        let failed = failures[0];
+        if focused {
+            failed_conditions(&mut out, self.method, &failures);
+        } else {
+            out.reason(&failed.label);
+        }
         let active = self
             .effects
             .iter()
@@ -131,17 +232,15 @@ impl Execution<'_> {
             }
         }
         if out.holds(&all(&self.guards)) {
-            for (rule, claim) in self
+            for ((i, rule), claim) in self
                 .method
                 .rules
                 .iter()
-                .filter(|r| r.kind == "ensures")
+                .enumerate()
+                .filter(|(_, r)| r.kind == "ensures")
                 .zip(&self.claims)
             {
-                if !failed
-                    .label
-                    .starts_with(&format!("Line {}   ensures", rule.line))
-                {
+                if failed.origin != Origin::Rule(i) {
                     continue;
                 }
                 if let Term::Binary(op, a, b) = claim.term.as_ref() {

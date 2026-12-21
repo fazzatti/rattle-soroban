@@ -1,7 +1,7 @@
 //! Parse the supported Rattle Rust dialect. Every accepted construct has a
 //! lowering. In particular, never silently erase an unrecognized specification.
+use crate::manifest::{validate_contracts, Contract};
 use crate::spec::{normalize, Clause, Effects, Kind};
-use crate::verifier::{validate_contracts, Contract};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use syn::parse::{discouraged::Speculative, Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Ident, LitInt, LitStr, Result, Token};
@@ -41,10 +41,36 @@ pub fn parse(src: &str) -> Result<Program> {
     syn::parse_str(&normalize(src))
 }
 
+pub(crate) fn parse_error(source: &str, err: syn::Error) -> String {
+    use std::fmt::Write;
+    let pos = err.span().start();
+    let mut message = format!("Line {}, column {}   {err}", pos.line, pos.column + 1);
+    if let Some(line) = source.lines().nth(pos.line.saturating_sub(1)) {
+        let indent: String = line
+            .chars()
+            .take(pos.column)
+            .map(|c| if c == '\t' { '\t' } else { ' ' })
+            .collect();
+        write!(message, "\n\n    {line}\n    {indent}^").unwrap();
+    }
+    message
+}
+
 impl Program {
-    /// Require a specification for every export when checking the module.
+    pub fn annotated(&self) -> bool {
+        self.0.iter().any(|f| {
+            !f.clauses.is_empty()
+                || !f.effects.is_empty()
+                || matches!(f.output, Output::Constructor)
+                || f.body
+                    .iter()
+                    .any(|op| matches!(op, Op::RequireAuth(_) | Op::Emit(_)))
+        })
+    }
+
+    /// Require a specification for each selected export.
     /// Only interface, storage names and specifications cross this boundary.
-    pub fn manifest(&self) -> std::result::Result<Vec<Contract>, String> {
+    pub fn manifest(&self, target: Option<&str>) -> std::result::Result<Vec<Contract>, String> {
         let mut entries = vec![];
         for f in &self.0 {
             if matches!(f.output, Output::String(_)) {
@@ -73,7 +99,7 @@ impl Program {
             };
             entries.push(entry);
         }
-        validate_contracts(&entries)?;
+        validate_contracts(&entries, target)?;
         Ok(entries)
     }
 }

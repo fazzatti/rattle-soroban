@@ -18,7 +18,7 @@ stellar plugin ls
 stellar rattle --version
 ```
 
-Look for `rattle` in the list and `rattle-soroban 0.1.0` in the version
+Look for `rattle` in the list and `rattle-soroban 0.2.0` in the version
 output. If discovery fails, check `command -v stellar-rattle`. The plugin
 uses the compiler beside it first, then `rattle-soroban` on `PATH`.
 
@@ -42,11 +42,29 @@ Change only the returned greeting, leaving the `ensures` rule alone. Run
 `stellar rattle verify`. It should show the failed rule and leave your
 previous Wasm file intact. Restore the greeting before continuing.
 
+The [VS Code extension](../editor/) can use the same installation.
+Open `contract.rt` and run **Rattle: Verify Current Contract** on a saved
+file to check it without replacing the Wasm.
+
+### Verify one function
+
+With the [local development build](../README.md#build-locally), use this
+in the greeting directory.
+
+```sh
+stellar rattle verify --function hello
+```
+
+Look for two checked conditions and `Verification complete for hello.`
+With [Rattle for Soroban](../editor/), you can also click **Verify hello**
+above the method in VS Code. See [what a focused proof covers](../compiler/README.md#verify-one-function).
+
 ## Work with an existing contract
 
 | Command inside a project | Result |
 | --- | --- |
 | `stellar rattle verify` | Check the source model and the generated Wasm without writing a module. |
+| `stellar rattle verify contract.rt --function hello` | Check `hello` and its local calls. Leave every artifact unchanged. |
 | `stellar rattle build --smt-dir out/proof` | Run both checks and save the verified module and proof inputs. |
 | `stellar rattle verify out/proof/spec.json out/contract.wasm` | Replay the Wasm check on those two files. |
 | `stellar rattle build --unverified` | Compile to `out/unverified/contract.wasm` without either proof. |

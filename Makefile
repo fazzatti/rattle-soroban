@@ -28,6 +28,7 @@ test-stellar: compiler
 
 test-release:
 	@python3 release/tests/guides.py
+	@python3 -B -m unittest release.tests.test_marketplace
 	@bash release/tests/installer.sh
 	@bash release/tests/publish.sh
 

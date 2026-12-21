@@ -1,0 +1,7 @@
+{
+  "name": "rattle-vsix-tests",
+  "publisher": "local",
+  "version": "0.0.0",
+  "private": true,
+  "engines": { "vscode": "^1.110.0" }
+}

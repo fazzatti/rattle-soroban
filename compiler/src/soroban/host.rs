@@ -10,12 +10,22 @@ pub type Import = (
     &'static str,
 );
 
+macro_rules! documentation {
+    (doc = $text:literal) => {
+        $text
+    };
+    ($($other:tt)*) => {
+        ""
+    };
+}
+
 macro_rules! catalog {
     ($( $(#[$mod_attr:meta])* mod $module:ident $namespace:literal {
-        $( $(#[$attr:meta])* { $export:literal, $($min:literal)?, $($max:literal)?,
+        $( $(#[$($attr:tt)*])* { $export:literal, $($min:literal)?, $($max:literal)?,
             fn $name:ident($($arg:ident: $ty:ident),*) -> $ret:ident } )*
     })*) => {
-        const IMPORTS:&[Import]=&[$($( (stringify!($name),$namespace,$export,&[$(stringify!($ty)),*],stringify!($ret)), )*)*];
+        pub(super) const IMPORTS:&[Import]=&[$($( (stringify!($name),$namespace,$export,&[$(stringify!($ty)),*],stringify!($ret)), )*)*];
+        pub(super) const HELP:&[(&[&str], &str)]=&[$($( (&[$(stringify!($arg)),*], concat!($(documentation!($($attr)*)),*)), )*)*];
     };
 }
 soroban_env_common::call_macro_with_all_host_functions!(catalog);
@@ -52,4 +62,42 @@ pub fn accepts(t: &Ty, raw: &str) -> bool {
             | (Ty::Vec(_) | Ty::Tuple(_), "VecObject")
             | (Ty::BytesN(_), "BytesObject")
     ) || *t == ty(raw)
+}
+
+/// Read-only host observations shared by rule validation and the prover.
+pub(crate) fn observer(id: &str) -> bool {
+    matches!(
+        id,
+        "bytes_len"
+            | "bytes_new"
+            | "vec_new"
+            | "map_new"
+            | "vec_first_index_of"
+            | "vec_last_index_of"
+            | "vec_len"
+            | "map_len"
+            | "string_len"
+            | "symbol_len"
+            | "vec_get"
+            | "map_get"
+            | "map_key_by_pos"
+            | "map_val_by_pos"
+            | "map_has"
+            | "bytes_get"
+            | "vec_front"
+            | "vec_back"
+            | "bytes_front"
+            | "bytes_back"
+            | "get_address_from_muxed_address"
+            | "get_id_from_muxed_address"
+            | "get_delegated_signers_for_current_auth_check"
+            | "create_executable_tag"
+            | "compute_hash_sha256"
+            | "compute_hash_keccak256"
+            | "serialize_to_bytes"
+            | "address_to_strkey"
+            | "string_to_bytes"
+            | "i256_val_to_be_bytes"
+            | "u256_val_to_be_bytes"
+    )
 }

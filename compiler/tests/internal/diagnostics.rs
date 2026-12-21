@@ -19,7 +19,7 @@ fn an_incomplete_interpreter_trace_does_not_invent_a_failed_clause() {
     let solver = solver_for(&Bool::from_bool(true)).unwrap();
     assert!(satisfiable(&solver, "zero").unwrap());
     let model = solver.get_model().unwrap();
-    let msg = scope.witness(&model, &paths, &domain);
+    let msg = scope.witness(&model, &paths, &domain, false);
     assert!(msg.contains("No failing clause was found"));
     assert!(!msg.contains("Expected result"));
 }

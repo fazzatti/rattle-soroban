@@ -14,7 +14,7 @@ fn solver(domain: &[Bool], query: &Bool) -> crate::verifier::Result<Solver> {
 }
 
 impl Execution<'_> {
-    pub(super) fn prove(&self, hash: &str) -> crate::verifier::Result<String> {
+    pub(super) fn prove(&self, hash: &str, focused: bool) -> crate::verifier::Result<String> {
         use crate::verifier::satisfiable;
         let label = &self.method.name;
         let reachable = all(&[all(&self.premises), all(&self.guards)]);
@@ -52,7 +52,7 @@ impl Execution<'_> {
         let check = solver(&self.domain, &violations)?;
         let query = format!("; {label} counterexample, wasm sha256 {hash}\n{check}\n(check-sat)\n");
         if satisfiable(&check, label)? {
-            return Err(self.counterexample(&check).into());
+            return Err(self.counterexample(&check, focused).into());
         }
         Ok(query)
     }

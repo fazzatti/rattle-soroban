@@ -1,17 +1,25 @@
 //! Typed Soroban dialect. All values crossing function boundaries use the
 //! host's Val ABI. The compiler never invokes rustc on contract source.
+#[cfg(feature = "compiler")]
 mod abi;
+#[cfg(feature = "compiler")]
 mod backend;
+#[cfg(feature = "compiler")]
 mod client;
+#[cfg(feature = "compiler")]
 pub use client::{client, interface, Interface};
+mod analysis;
+pub use analysis::{analyze, host_functions, HostFunction, SourceAnalysis, StorageInfo};
 mod frontend;
 mod host;
 mod parse;
+#[cfg(feature = "compiler")]
 mod proof;
 mod types;
 mod wrappers;
 use wrappers::Wrapper;
 
+#[cfg(feature = "compiler")]
 use crate::{verifier::Contract, Checks, Compilation};
 use std::collections::{BTreeMap, BTreeSet};
 use types::{name, number, symbol, unsigned, Ty};
@@ -51,6 +59,7 @@ struct Defs {
     clients: BTreeMap<String, Signature>,
     interfaces: BTreeMap<String, Signature>,
     functions: BTreeMap<String, Signature>,
+    groups: BTreeMap<String, parse::Group>,
     views: BTreeSet<String>,
     constants: BTreeMap<String, (Ty, syn::Expr)>,
 }
@@ -154,6 +163,8 @@ struct Rule {
     kind: String,
     line: usize,
     text: String,
+    // Show the caller as well as the defining line in proof failures.
+    applied: Option<String>,
     condition: Code,
     effects: Vec<Expected>,
     limits: Vec<Code>,
@@ -341,7 +352,7 @@ impl Expr {
 
 fn build(source: &str) -> Res<Program> {
     let file = syn::parse_str::<parse::File>(&crate::spec::normalize(source))
-        .map_err(|e| crate::report::parse_error(source, e))?;
+        .map_err(|e| crate::compiler::parse_error(source, e))?;
     let (mut defs, bodies) = file.declarations()?;
     for (qualified, expected) in &defs.interfaces {
         let (_, method) = qualified.split_once("::").unwrap();
@@ -367,18 +378,23 @@ fn build(source: &str) -> Res<Program> {
         );
     }
     let methods = frontend::methods(&mut defs, &bodies)?;
+    #[cfg(feature = "compiler")]
     if defs.contract.is_some() {
         abi::select_exports(&mut defs, &methods);
     }
     Ok(Program { defs, methods })
 }
 
-pub fn compile(source: &str, verify: bool, skip: bool) -> Res<Compilation> {
+#[cfg(feature = "compiler")]
+pub fn compile(source: &str, verify: bool, skip: bool, target: Option<&str>) -> Res<Compilation> {
     let program = build(source)?;
     let wasm = backend::emit(&program)?;
     let checks = if !skip && (verify || program.methods.iter().any(|m| !m.rules.is_empty())) {
+        let (rattle_source, calls) = proof::model(&program, target)?;
         Some(Checks {
-            rattle_source: proof::model(&program)?,
+            rattle_source,
+            calls,
+            target: target.map(str::to_owned),
             contracts: vec![Contract {
                 name: "soroban".into(),
                 args: vec![],
@@ -398,10 +414,11 @@ pub fn compile(source: &str, verify: bool, skip: bool) -> Res<Compilation> {
     })
 }
 
+#[cfg(feature = "compiler")]
 pub fn verify(
     wasm: &[u8],
     specs: &[Contract],
-    output: Option<&std::path::Path>,
+    scope: crate::verifier::Scope<'_>,
     report: Option<crate::report::Report>,
 ) -> crate::verifier::Result<()> {
     let [spec] = specs else {
@@ -416,5 +433,5 @@ pub fn verify(
         return Err("mixed contract specification formats".into());
     }
     let program = build(spec.typed.as_ref().unwrap())?;
-    proof::verify(program, wasm, specs, output, report)
+    proof::verify(program, wasm, specs, scope, report)
 }

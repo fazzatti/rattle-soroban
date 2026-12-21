@@ -34,6 +34,20 @@ download() {
     (cd "$tools" && printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c -)
 }
 
+if [[ $library == libz3.so ]]; then
+    coverage=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+    download "$coverage" taiki-e/cargo-llvm-cov/releases/download/v0.6.17 \
+        070c98c1b6093aa8ce1ecf66bae64c41ca2488b0e86fb68224f88067059ae114
+    tar -xzf "$tools/$coverage" -C "$tools/bin" cargo-llvm-cov
+fi
+
+# The editor only needs the coverage tool on the Linux runner.
+if [[ ${2:-} == --coverage-only ]]; then
+    [[ -x $tools/bin/cargo-llvm-cov ]] || { echo 'Coverage tools require Linux x86-64.' >&2; exit 1; }
+    if [[ -n ${GITHUB_PATH:-} ]]; then echo "$tools/bin" >> "$GITHUB_PATH"; fi
+    exit 0
+fi
+
 stellar="stellar-cli-30.1.0-$target.tar.gz"
 download "$stellar" stellar/stellar-cli/releases/download/v30.1.0 "$stellar_sha"
 tar -xzf "$tools/$stellar" -C "$tools/bin" stellar
@@ -47,10 +61,6 @@ if [[ $library == libz3.dylib ]]; then
     install_name_tool -id "$tools/lib/$library" "$tools/lib/$library"
     codesign --force --sign - "$tools/lib/$library"
 else
-    coverage=cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
-    download "$coverage" taiki-e/cargo-llvm-cov/releases/download/v0.6.17 \
-        070c98c1b6093aa8ce1ecf66bae64c41ca2488b0e86fb68224f88067059ae114
-    tar -xzf "$tools/$coverage" -C "$tools/bin" cargo-llvm-cov
     soname=$(readelf -d "$tools/lib/$library" | awk -F'[][]' '/SONAME/{print $2}')
     if [[ $soname == libz3.so.* ]]; then ln -s "$library" "$tools/lib/$soname"; fi
     printf 'LD_LIBRARY_PATH=%s/lib\n' "$tools" >> "$tools/env"

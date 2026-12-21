@@ -1,8 +1,17 @@
-//! Keep the standalone contracts in the language guide executable.
+//! Check the contracts and verification transcripts readers can try in the guides.
 #[path = "support/case.rs"]
 mod case;
-use case::Case;
-use std::fs;
+use case::{Case, CLI};
+use std::{fs, process::Command};
+
+fn transcript(guide: &'static str, marker: &str) -> &'static str {
+    guide
+        .split("```text\n")
+        .skip(1)
+        .map(|block| block.split("```").next().unwrap().trim_end())
+        .find(|block| block.contains(marker))
+        .expect("missing verification transcript")
+}
 
 fn example(method: &str) -> &'static str {
     include_str!("../soroban.md")
@@ -45,4 +54,84 @@ fn the_attendance_guide_proves_entry_and_arbitrary_item_with_one_report() {
     assert_eq!(output.matches("record").count(), 1, "{output}");
     assert!(c.0.join("proof/record.smt2").is_file());
     assert!(c.0.join("proof/record.item.smt2").is_file());
+}
+
+#[test]
+fn both_methods_in_the_reusable_conditions_guide_verify() {
+    let c = Case::new();
+    let output = c.build(example("conditions bounded("), &[], None);
+    assert_eq!(output.matches("✓ L").count(), 10, "{output}");
+    assert!(
+        output.contains("double")
+            && output.contains("bonus")
+            && output.contains("bounded(balance, MAX_POINTS)")
+            && output.contains("bounded(amount, 100)"),
+        "{output}"
+    );
+}
+
+#[test]
+fn changing_the_bonus_body_breaks_the_guides_local_rule() {
+    let c = Case::new();
+    let source =
+        example("conditions bounded(").replace("        amount + 10\n", "        amount + 5\n");
+    fs::write(c.0.join("rewards.rt"), source).unwrap();
+    let rejection = c.run(
+        Command::new(CLI).args(["verify", "rewards.rt", "--function", "bonus"]),
+        Some("✗ bonus"),
+    );
+    let excerpt = transcript(
+        include_str!("../soroban.md"),
+        "bounded(amount, 100) applied",
+    );
+    assert!(rejection.contains(excerpt), "{rejection}");
+    assert!(!c.0.join("out").exists());
+}
+
+#[test]
+fn the_counter_guide_reports_the_applied_key_and_the_original_rule_lines() {
+    let c = Case::new();
+    let counter = include_str!("../../examples/verified-counter/counter.rt");
+    fs::write(c.0.join("counter.rt"), counter).unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&c.0)
+        .args(["verify", "counter.rt", "--function", "get"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let log = String::from_utf8(result.stdout).unwrap();
+    let excerpt = transcript(
+        include_str!("../../examples/verified-counter/README.md"),
+        "read_count(COUNT) applied",
+    );
+    assert!(log.contains(excerpt), "{log}");
+}
+
+#[test]
+fn the_compiler_guide_matches_the_complete_increment_report() {
+    let c = Case::new();
+    let counter = include_str!("../../examples/verified-counter/counter.rt");
+    fs::write(c.0.join("counter.rt"), counter).unwrap();
+    let result = Command::new(CLI)
+        .current_dir(&c.0)
+        .args(["verify", "counter.rt", "--function", "increment"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let log = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(
+        log.trim_end(),
+        transcript(
+            include_str!("../README.md"),
+            "Verifying increment in counter.rt"
+        )
+    );
 }

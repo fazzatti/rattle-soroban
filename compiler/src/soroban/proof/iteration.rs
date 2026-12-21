@@ -10,9 +10,9 @@ pub(super) struct Unit<'a> {
     pub item: Option<&'a str>,
 }
 
-pub(super) fn units(p: &Program) -> Res<Vec<Unit<'_>>> {
+pub(super) fn units<'a>(p: &'a Program, entries: &[&'a Method]) -> Res<Vec<Unit<'a>>> {
     let mut units = vec![];
-    for m in exports(p) {
+    for &m in entries {
         if let Some(plan) = &m.iteration {
             let (entry, item) = split(p, m, plan)?;
             units.push(Unit {

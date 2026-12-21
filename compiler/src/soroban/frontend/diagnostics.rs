@@ -44,6 +44,7 @@ impl Scope<'_> {
             iterator_results: self.iterator_results.clone(),
             sig: self.sig,
             names: self.names.clone(),
+            literals: self.literals.clone(),
             locals: self.locals.clone(),
             expanding: self.expanding.clone(),
             spec: self.spec,

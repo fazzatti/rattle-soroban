@@ -7,6 +7,12 @@ const COUNT: Symbol = symbol_short!("count");
 const GUARDED: Symbol = symbol_short!("guarded");
 const OWNER: Symbol = symbol_short!("owner");
 
+// Both getters read the chosen key and treat an absent entry as zero.
+conditions read_count(key: Symbol) {
+    reads { instance[key] }
+    ensures { result == old(instance[key]).unwrap_or(0) }
+}
+
 #[contractevent(topics = ["Increment"], data_format = "single-value")]
 struct Increment {
     value: u32,
@@ -18,8 +24,7 @@ pub struct Counter;
 #[contractimpl]
 impl Counter {
     pub fn get(env: Env) -> u32
-        reads { instance[COUNT] }
-        ensures { result == old(instance[COUNT]).unwrap_or(0) }
+        apply { read_count(COUNT) }
     {
         env.storage().instance().get(&COUNT).unwrap_or(0)
     }
@@ -48,8 +53,7 @@ impl Counter {
     }
 
     pub fn restricted_get(env: Env) -> u32
-        reads { instance[GUARDED] }
-        ensures { result == old(instance[GUARDED]).unwrap_or(0) }
+        apply { read_count(GUARDED) }
     {
         env.storage().instance().get(&GUARDED).unwrap_or(0)
     }
