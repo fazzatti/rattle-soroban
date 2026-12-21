@@ -108,14 +108,37 @@ pub(crate) fn source(
     program: &Program,
     checks: &[Contract],
     original: &str,
+    target: Option<&str>,
 ) -> Result<String, String> {
+    let selected = target
+        .map(|name| {
+            program
+                .0
+                .iter()
+                .position(|f| f.name == name)
+                .ok_or_else(|| crate::unknown_entry(name))
+        })
+        .transpose()?;
     if program.0[0].native {
-        return Ok(original.to_owned());
+        let Some(index) = selected else {
+            return Ok(original.to_owned());
+        };
+        // The parsed plain dialect permits only its inner attribute and
+        // one #[total] per item. Keep the original glyphs and comments.
+        let mut offset = 0;
+        let mut starts = rustc_lexer::tokenize(original).filter_map(|token| {
+            let start = offset;
+            offset += token.len;
+            (token.kind == rustc_lexer::TokenKind::Pound).then_some(start)
+        });
+        let start = starts.nth(index + 1).unwrap();
+        let end = starts.next().unwrap_or(original.len());
+        return Ok(format!("#![dialect(Rust)]\n{}", &original[start..end]));
     }
     let mut out = String::from("#![dialect(Rust)]\n");
     let mut numeric = false;
     for (f, spec) in program.0.iter().zip(checks) {
-        if matches!(f.output, Output::U32) {
+        if target.is_none_or(|name| name == f.name) && matches!(f.output, Output::U32) {
             method(&mut out, f, spec);
             numeric = true;
         }

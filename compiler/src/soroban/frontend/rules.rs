@@ -12,7 +12,7 @@ pub(super) fn pure(code: &[Step], defs: &Defs, allow_result: bool, view: bool) -
                 "read" | "get" | "lookup" | "has" | "get_or" | "any"
             ),
             Op::Host(id) => {
-                proof::collections::observer(id)
+                host::observer(id)
                     || matches!(
                         id.as_str(),
                         "get_current_contract_address"
@@ -178,6 +178,7 @@ impl Scope<'_> {
             || i.subpat.is_some()
             || name == "result"
             || self.names.contains_key(&name)
+            || self.literals.contains_key(&name)
             || self.defs.storage.contains_key(&name)
             || self.defs.constants.contains_key(&name)
         {
@@ -248,55 +249,80 @@ impl Scope<'_> {
     }
 
     pub(super) fn rules(&mut self, f: &parse::Body) -> Res<Vec<Rule>> {
-        let mut rules = vec![];
         if !f.public && !f.rules.is_empty() {
             return Err("place obligations on the public entry that calls this helper".into());
         }
+        let mut rules = vec![];
         let mut frames = BTreeSet::new();
-        for (word, entries) in &f.rules {
-            let kind = word.to_string();
-            let line = word.span().start().line;
-            let label = format!("line {line}: {kind}");
-            match kind.as_str() {
-                "reads" | "modifies" | "uses" if frames.insert(kind.clone()) => {}
-                "ensures" | "requires" | "traps_if" => count(&label, entries.len(), 1)?,
-                "requires_auth" | "calls" | "emits" | "validates" | "authorizes"
-                    if !entries.is_empty() => {}
-                _ => return Err(format!("{label} is unknown, empty or repeated")),
-            }
-
-            // Keep the author's spelling, including dotted paths, subscripts
-            // and spaces in string literals, in a counterexample.
-            let text = entries
-                .iter()
-                .map(|e| {
-                    e.span()
-                        .source_text()
-                        .unwrap_or(e.to_token_stream().to_string())
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut rule = Rule {
-                kind,
-                line,
-                text,
-                condition: vec![],
-                effects: vec![],
-                limits: vec![],
-            };
-            if matches!(rule.kind.as_str(), "ensures" | "requires" | "traps_if") {
-                let v = self.predicate(&entries[0], &label)?;
-                if !pure(&v.code, self.defs, rule.kind == "ensures", false) {
-                    return Err(format!("{label} expects a pure specification expression"));
-                }
-                rule.condition = v.code;
+        for clause in &f.rules {
+            if clause.0 == "apply" {
+                self.apply(clause, &mut frames, &mut rules)?;
             } else {
-                for e in entries {
-                    self.effects(&mut rule, &label, e)?;
-                }
+                rules.push(self.rule(clause, &mut frames, None)?);
             }
-            rules.push(rule);
         }
         Ok(rules)
+    }
+
+    pub(super) fn rule(
+        &mut self,
+        (word, entries): &parse::Clause,
+        frames: &mut BTreeSet<String>,
+        applied: Option<String>,
+    ) -> Res<Rule> {
+        rule_shape(word, entries, frames)?;
+        let kind = word.to_string();
+        let line = word.span().start().line;
+        let label = format!("line {line}: {kind}");
+        let text = entries.iter().map(spelling).collect::<Vec<_>>().join(", ");
+        let mut rule = Rule {
+            kind,
+            line,
+            text,
+            applied,
+            condition: vec![],
+            effects: vec![],
+            limits: vec![],
+        };
+        if matches!(rule.kind.as_str(), "ensures" | "requires" | "traps_if") {
+            let v = self.predicate(&entries[0], &label)?;
+            if !pure(&v.code, self.defs, rule.kind == "ensures", false) {
+                return Err(format!("{label} expects a pure specification expression"));
+            }
+            rule.condition = v.code;
+        } else {
+            for e in entries {
+                self.effects(&mut rule, &label, e)?;
+            }
+        }
+        Ok(rule)
+    }
+}
+
+// Keep the author's spelling, including dotted paths, subscripts and spaces
+// in string literals, in both rule labels and application sites.
+pub(super) fn spelling(e: &E) -> String {
+    e.span()
+        .source_text()
+        .unwrap_or(e.to_token_stream().to_string())
+}
+
+// Check declarations even if no method applies them. Recheck in the caller's
+// frame set so grouping cannot silently widen a reads, modifies or uses rule.
+pub(in crate::soroban) fn rule_shape(
+    word: &syn::Ident,
+    entries: &[E],
+    frames: &mut BTreeSet<String>,
+) -> Res<()> {
+    let kind = word.to_string();
+    let line = word.span().start().line;
+    let label = format!("line {line}: {kind}");
+    match kind.as_str() {
+        "reads" | "modifies" | "uses" if frames.insert(kind.clone()) => Ok(()),
+        "ensures" | "requires" | "traps_if" => count(&label, entries.len(), 1),
+        "requires_auth" | "calls" | "emits" | "validates" | "authorizes" if !entries.is_empty() => {
+            Ok(())
+        }
+        _ => Err(format!("{label} is unknown, empty or repeated")),
     }
 }

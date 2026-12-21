@@ -49,7 +49,7 @@ from the repository root. Expect the constructor and three methods to pass.
 | --- | --- |
 | [Anthropic Rattle](https://github.com/anthropics/rattle) | The supported subset includes functions, integer expressions, control flow and logical claims such as `requires` and `ensures`. |
 | Soroban surface | `#![soroban]` selects the typed compiler. It recognizes the contract declarations, value types, `Env` calls and a fixed set of SDK macros. A single `#![no_std]` header also selects this dialect. |
-| Verification extensions | Key-specific `reads` and `modifies`, event and authorization rules, `traps_if`, `#[view]` and `#[bounded]` describe Soroban behavior. They are local extensions. |
+| Verification extensions | Key-specific `reads` and `modifies`, event and authorization rules, `traps_if`, `#[view]` and `#[bounded]` describe Soroban behavior. [`conditions` and `apply`](#reuse-conditions) let methods share rules. These are Rattle Soroban extensions. |
 
 The compiler emits Wasm directly and generates a [Rattle model](#proof-boundaries)
 for the upstream prover. The SDK comparison uses Rust only in the
@@ -339,6 +339,11 @@ which writes survive.
 
 ## Specifications
 
+In [VS Code](../editor/#read-and-fold-conditions), place the cursor on a
+clause for an inline explanation. Hover over its keyword for details.
+**Rattle: Toggle Conditions Here** collapses just this section.
+Run **Rattle: Verify Current Contract** for proofs.
+
 Give every export at least one rule for a verified build. Rules describe
 what the method must do. For instance, `requires_auth { owner }` requires
 an actual `owner.require_auth()` call in the body.
@@ -379,7 +384,7 @@ A `BytesN<N>` value can use `.into()` when the destination expects
 `Bytes`, as in a signature payload.
 
 The verifier checks order and count **within** each of `requires_auth`,
-`calls`, `emits`, `validates` and `authorizes`. Omitting a group permits
+`calls`, `emits`, `validates` and `authorizes`. Omitting one of these clauses permits
 no effects of that kind. Use guarded entries for conditional effects, such
 as `emits { if enabled { Paid(owner, amount) } }`. An authorization or
 signature check must precede writes, events and external calls.
@@ -395,6 +400,151 @@ For instance, `Shares[owner]` refers to the value of
 default to zero and booleans to false. Use `Shares.has(owner)` to check
 presence. A bare table name in a frame permits every key in that table.
 Use the explicit domain when multiple keys share a name.
+
+### Reuse conditions
+
+Write a rule directly on a method when it explains just that operation.
+When several methods make the same promise, name their shared rules with
+`conditions` at file scope. Use `apply` between a signature and its body.
+Both keywords are Rattle Soroban extensions.
+
+#### Pass a storage key
+
+The [counter](../examples/verified-counter/counter.rt) has two getters.
+Each can read one key and must return its previous value, or zero if that
+key was absent. Only the key changes.
+
+```rust
+conditions read_count(key: Symbol) {
+    reads { instance[key] }
+    ensures { result == old(instance[key]).unwrap_or(0) }
+}
+```
+
+| Method | Rule in the method | What `key` refers to |
+| --- | --- | --- |
+| `get` | `apply { read_count(COUNT) }` | The public counter |
+| `restricted_get` | `apply { read_count(GUARDED) }` | The owner-controlled counter |
+
+The verifier checks each method separately. In `get`, writing the two
+clauses below has the same effect as applying `read_count(COUNT)`.
+
+```rust
+reads { instance[COUNT] }
+ensures { result == old(instance[COUNT]).unwrap_or(0) }
+```
+
+The body still has to call the storage API. `reads` limits which entries
+the method may read. It does not require a read. The `ensures` clause is
+what rules out a getter that always returns zero. Follow the
+[counter walkthrough](../examples/verified-counter/README.md#reuse-conditions)
+to try both bindings.
+
+#### Combine shared rules with a local guarantee
+
+Save this example as `rewards.rt`. Both methods award points without
+touching storage. They share the rule that the total must increase.
+Each method sets its own input limit and says exactly how many points
+to return.
+
+```rust
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl};
+
+const MAX_POINTS: u32 = 1000;
+
+conditions NO_STORAGE {
+    reads {}
+    modifies {}
+}
+
+conditions bounded(points: u32, limit: u32) {
+    requires { points > 0 && points <= limit }
+    ensures { result > points }
+}
+
+#[contract]
+pub struct Rewards;
+
+#[contractimpl]
+impl Rewards {
+    pub fn double(balance: u32) -> u32
+        apply { NO_STORAGE }
+        apply { bounded(balance, MAX_POINTS) }
+        ensures { result == balance * 2 }
+    {
+        balance * 2
+    }
+
+    pub fn bonus(amount: u32) -> u32
+        apply { NO_STORAGE }
+        apply { bounded(amount, 100) }
+        ensures { result == amount + 10 }
+    {
+        amount + 10
+    }
+}
+```
+
+Run `stellar rattle verify rewards.rt` or `rattle-soroban verify rewards.rt`
+with [compiler 0.2.0 or later](../README.md#quick-start).
+Expect five conditions per method.
+
+| Form | How to read it |
+| --- | --- |
+| `apply { NO_STORAGE }` | Apply the two permissions without arguments. Empty `reads` and `modifies` forbid storage reads and changes. |
+| `apply { bounded(balance, MAX_POINTS) }` | Bind the group parameters to a method input and a constant. The proof covers balances from 1 through 1,000. |
+| `apply { bounded(amount, 100) }` | Pass a literal limit. The proof covers amounts from 1 through 100. |
+| `ensures { result == amount + 10 }` | Require a specific bonus in addition to the shared promise that the total increases. |
+
+**Try a failing proof.** Change only the body of `bonus` to `amount + 5`.
+Keep the `ensures` line unchanged. Run the following command.
+
+```sh
+stellar rattle verify rewards.rt --function bonus
+```
+
+Look for this part of the report if you copied the example as shown.
+
+```text
+    bounded(amount, 100) applied on line 33
+    · L14   requires { points > 0 && points <= limit }
+    · L15   ensures { result > points }
+    ✗ L34   ensures { result == amount + 10 }
+```
+
+For an amount of 1, the method now returns 6. It still increases the total,
+but the local rule requires 11. The cross identifies the broken promise.
+A dot means this counterexample gives no verdict on that rule. Restore
+`amount + 10` and run the same command to see all five checks pass.
+
+**A precondition sets the proof domain.** In the original example,
+`bonus(101)` returns `111` even though the proof covers only 1 through 100.
+If other inputs must fail, add a guard to the body and a corresponding
+`traps_if` clause. The [counter increment](../examples/verified-counter/README.md#check-just-the-increment)
+shows how to describe the success and overflow cases separately.
+
+#### Binding and ordering
+
+- Give every parameter a type. Pass arguments by position. Method inputs,
+  constants and literals are supported. Expressions such as
+  `bounded(amount + 1, 100)` are rejected.
+- `result`, `old(…)` and `response(i)` refer to the applying method. Use
+  `env` for its environment when available. A group sees module constants
+  and storage declarations. Pass method inputs explicitly.
+- Each use checks the group's expressions in its own context. Groups and
+  inline rules keep their source order, including external call numbering.
+  Declare `reads`, `modifies` and `uses` at most once each per phase.
+  An extra declaration cannot widen an earlier permission.
+- Groups must be nonempty and defined in the same file. Apply one group
+  per clause. A group cannot apply another group. Keep rules for a
+  [terminal vector loop](#verifying-a-vector-loop) inline.
+
+Groups add no exports, storage keys, runtime checks or Wasm instructions.
+A failed grouped condition identifies the rule and the application site.
+Even `--unverified` checks names, argument types and rule syntax.
 
 ### Events and batches
 
@@ -757,6 +907,12 @@ Changing one tag can change the code run by every subscriber. Restrict publishin
 For lower-level access, `host::<function>` uses the name and argument order from the [protocol 30 host catalog](https://github.com/stellar/rs-soroban-env/blob/v30.0.1/soroban-env-common/env.json). The compiler derives all production imports from the pinned Stellar dependency. Import support and proof semantics are separate. Raw storage, event, cross-contract and linear-memory operations require typed equivalents or `--unverified`.
 
 ## Proof boundaries
+
+A [per-function check](README.md#verify-one-function) starts at one public
+entry. It keeps local helper bodies in the proof and checks the independent
+obligations of reachable public entries. An external client call checks the
+caller’s declared effects and how it handles the response. Proving the
+callee requires its own source and specification.
 
 1. The [source projection](src/soroban/proof/projection.rs) emits total functions for Rattle and AnTT. It handles scalar equalities up to 128 bits, selected arithmetic and structural checks on effects. If both operands are known to be `Some`, it compares the values inside. Returning a stored value unmodified with `if let Some` and a literal fallback uses the same input as `unwrap_or`. Arithmetic in a branch still has its own obligation. The projection separates equalities joined by `&&` so each can be proved independently. For a rule such as `a == b || Balance[a] == old(Balance[a]) - n`, the arithmetic check evaluates the debit under distinct address keys. A separate `a != b || Balance[a] == old(Balance[a])` checks self-transfers. The projection specializes up to eight such address comparisons per phase. It keeps general disjunctions intact for the Wasm check. External values and unsupported numeric subexpressions become parameters. Inspect `model.rt` for the exact obligations.
 2. The [Wasm decoder](src/soroban/backend/lift.rs) reconstructs the canonical bytes, rejects any mismatch and reads the actual method instructions. It interprets validated helper calls using the compiler's models. The [Z3 pass](src/soroban/proof/) checks typed guards, checked arithmetic including wide integers, aliases, postconditions and effect arguments on bounded paths. For a [terminal vector loop](#verifying-a-vector-loop), it checks the entry and the transition for an arbitrary item.

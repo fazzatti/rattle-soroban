@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#1b3352"/>
+      <stop offset="1" stop-color="#091529"/>
+    </linearGradient>
+    <linearGradient id="bowl" x1="0" y1="0" x2="0.35" y2="1">
+      <stop stop-color="#acfbff"/>
+      <stop offset="1" stop-color="#54baff"/>
+    </linearGradient>
+    <linearGradient id="leg" x1="0" y1="0" x2="0.78" y2="1">
+      <stop stop-color="#16dfab"/>
+      <stop offset="1" stop-color="#86ffda"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="484" height="484" rx="108" fill="url(#surface)"/>
+  <g transform="translate(44 90) scale(22)">
+    <path fill="url(#bowl)" fill-rule="evenodd" d="M2 1h5.7c3.76 0 6 1.81 6 4.76 0 2.2-1.1 3.72-3.32 4.45L8.52 7.47c1.18-.2 1.68-.8 1.68-1.73C10.2 4.55 9.4 4 7.85 4H5.5v11H2z"/>
+    <path fill="url(#leg)" d="M5.5 7.47h3.02c.76 0 1.32.23 1.72.78L15 15h-4.26z"/>
+  </g>
+  <g transform="translate(407 102) scale(.9)">
+    <circle r="94" fill="#0e1c31"/>
+    <circle r="84" fill="#ffe255"/>
+    <g fill="#0d1b30">
+      <path d="M-42-49h7v98h-7zm38 0h8v98h-8zm39 0h7v98h-7z"/>
+      <path d="M-56-8H56" stroke="#0d1b30" stroke-width="8" stroke-linecap="round"/>
+      <path d="M-55-29l7-9h19l7 9-7 9h-19zm38 0 7-9h20l7 9-7 9h-20zm39 0 7-9h19l7 9-7 9H29z"/>
+      <path d="M-55 12l7-9h19l7 9-7 9h-19zm38 23 7-9h20l7 9-7 9h-20zm39-23 7-9h19l7 9-7 9H29z"/>
+      <path d="M-55 35l7-9h19l7 9-7 9h-19zm77 0 7-9h19l7 9-7 9H29z"/>
+    </g>
+  </g>
+</svg>

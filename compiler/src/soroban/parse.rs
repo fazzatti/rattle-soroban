@@ -1,7 +1,10 @@
 //! Parse Rattle's Rust dialect with Soroban declarations and inline clauses.
 //! syn handles ordinary Rust expressions. Only the syntax accepted by the
 //! type checker has a lowering. There is no Rust macro expansion or FFI.
+mod conditions;
 mod contract;
+pub(super) use conditions::Group;
+pub(super) type Clause = (Ident, Vec<syn::Expr>);
 use super::*;
 use syn::{
     braced,
@@ -14,6 +17,7 @@ use syn::{
 pub struct File(Vec<Item>);
 enum Item {
     Function(Body),
+    Conditions(conditions::Declaration),
     Impl(String),
     Static(String, String, syn::Type),
     Struct(syn::ItemStruct),
@@ -32,7 +36,7 @@ pub struct Body {
     pub associated: bool,
     pub custom_auth: bool,
     pub view: bool,
-    pub rules: Vec<(Ident, Vec<syn::Expr>)>,
+    pub rules: Vec<Clause>,
     pub block: syn::Block,
 }
 
@@ -177,6 +181,8 @@ impl Parse for File {
                 items.push(Item::Function(contract::function(input, false)?));
             } else if look.peek(Token![impl]) {
                 contract::implementation(input, &mut items)?;
+            } else if look.peek(Ident) && look.parse::<Ident>()? == "conditions" {
+                items.push(Item::Conditions(input.parse()?));
             } else if look.peek(Token![static]) {
                 let tag = attribute(&input.call(Attribute::parse_outer)?)?;
                 input.parse::<Token![static]>()?;
@@ -554,6 +560,7 @@ impl File {
         let mut bodies = vec![];
         let mut names = BTreeSet::new();
         let mut targets = vec![];
+        let mut groups = vec![];
         let sdk = self.0.iter().any(|i| matches!(i, Item::Impl(_)));
         for item in &self.0 {
             if let Item::Alias(t) = item {
@@ -576,6 +583,7 @@ impl File {
             let (key, limit) = match &item {
                 Item::Impl(target) => (target.clone(), 1024),
                 Item::Function(f) => (f.sig.ident.to_string(), 32),
+                Item::Conditions(g) => (g.name.to_string(), 1024),
                 Item::Static(_, id, _) => (id.clone(), 32),
                 Item::Struct(s) => (s.ident.to_string(), 1024),
                 Item::Enum(e) => (e.ident.to_string(), 1024),
@@ -600,6 +608,7 @@ impl File {
             }
             match item {
                 Item::Impl(target) => targets.push(target),
+                Item::Conditions(g) => groups.push(g),
                 Item::Alias(_) => {}
                 Item::Metadata(m) => metadata(&m.mac, &mut defs)?,
                 Item::Function(mut f) => {
@@ -767,6 +776,10 @@ impl File {
         }
         for (ty, _) in defs.constants.values() {
             ty.valid(&defs)?
+        }
+        for group in groups {
+            defs.groups
+                .insert(group.name.to_string(), group.check(&defs)?);
         }
         Ok((defs, bodies))
     }

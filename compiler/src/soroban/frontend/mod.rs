@@ -3,6 +3,7 @@ mod assignment;
 mod bytes;
 mod calls;
 mod collections;
+mod conditions;
 mod crypto;
 mod curves;
 mod deploy;
@@ -15,6 +16,7 @@ mod numbers;
 mod pattern;
 mod prng;
 mod rules;
+pub(super) use rules::rule_shape;
 mod sdk;
 mod storage;
 use super::*;
@@ -33,6 +35,8 @@ struct Scope<'a> {
     iterator_results: BTreeMap<u32, Expr>,
     sig: &'a Signature,
     names: BTreeMap<String, (u32, bool)>,
+    // Literal arguments to a conditions group have no executable local.
+    literals: BTreeMap<String, Expr>,
     locals: Vec<Ty>,
     expanding: BTreeSet<String>,
     spec: bool,
@@ -96,6 +100,7 @@ fn lower(
         iterator_results: BTreeMap::new(),
         sig,
         names: BTreeMap::new(),
+        literals: BTreeMap::new(),
         locals: vec![],
         expanding: BTreeSet::new(),
         spec: true,
@@ -341,6 +346,9 @@ impl Scope<'_> {
                 return Ok(value.clone());
             }
             return Ok(Expr::one(self.locals[id as usize].clone(), Step::Get(id)));
+        }
+        if let Some(value) = self.literals.get(key) {
+            return Ok(value.clone());
         }
         if let Some((ty, e)) = self.defs.constants.get(key) {
             if !self.expanding.insert(key.into()) {

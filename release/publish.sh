@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The only publishing step. Never authorize this on a PR or a manual check.
+# Publish the compiler and Stellar plugin only from a push to main.
 set -euo pipefail
 if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_EVENT_NAME:-} != push ||
       ${GITHUB_REPOSITORY:-} != fazzatti/rattle-soroban || ${GITHUB_REF:-} != refs/heads/main ]]; then

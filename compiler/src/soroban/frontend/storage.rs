@@ -200,7 +200,11 @@ impl Scope<'_> {
         if let Some(slot) = self.defs.storage.get(name) {
             return Some((name.to_owned(), slot));
         }
-        if !self.spec || self.names.contains_key(name) || self.defs.constants.contains_key(name) {
+        if !self.spec
+            || self.names.contains_key(name)
+            || self.literals.contains_key(name)
+            || self.defs.constants.contains_key(name)
+        {
             return None;
         }
         let mut matches = self.schema.entries.iter().filter(|(_, slot)| {

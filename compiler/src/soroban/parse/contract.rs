@@ -56,11 +56,7 @@ pub(super) fn function(input: ParseStream, associated: bool) -> syn::Result<Body
     let sig = input.parse()?;
     let mut rules = vec![];
     while !input.peek(syn::token::Brace) {
-        let keyword = input.parse::<Ident>()?;
-        let entries;
-        braced!(entries in input);
-        let args = Punctuated::<syn::Expr, Token![,]>::parse_terminated(&entries)?;
-        rules.push((keyword, args.into_iter().collect()));
+        rules.push(conditions::clause(input)?);
     }
     Ok(Body {
         doc: docs(&attrs),

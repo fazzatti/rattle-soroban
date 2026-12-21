@@ -2,8 +2,12 @@
 //! and published events are ordered, exact traces on every successful path.
 use super::*;
 
-fn label(rule: &Rule) -> String {
-    format!("Line {}   {} {{ {} }}", rule.line, rule.kind, rule.text)
+pub(super) fn label(rule: &Rule) -> String {
+    let mut text = format!("Line {}   {} {{ {} }}", rule.line, rule.kind, rule.text);
+    if let Some(site) = &rule.applied {
+        text.push_str(&format!("\n    {site}"));
+    }
+    text
 }
 
 // A suggested frame must be valid in a specification. A body's local
@@ -118,9 +122,9 @@ impl Execution<'_> {
         let mut expected: BTreeMap<&str, Vec<Effect>> = BTreeMap::new();
         let mut labels = BTreeMap::new();
         let mut call_position = Int::from(0);
-        for rule in &self.method.rules {
+        for (i, rule) in self.method.rules.iter().enumerate() {
+            self.current_rule = i;
             let kind = rule.kind.as_str();
-            labels.insert(kind, label(rule));
             match kind {
                 "requires" => {
                     let v = self
@@ -133,16 +137,25 @@ impl Execution<'_> {
                 "traps_if" => {
                     let v = self.spec(&rule.condition, Phase::Before)?.pop().unwrap();
                     self.obligations.push(Obligation {
+                        origin: Origin::Rule(i),
                         label: label(rule),
                         holds: success.implies(v.test().not()),
                     });
                 }
                 "ensures" => {}
                 _ => {
+                    // A trace is ordered across declarations and applications.
+                    // Its failure cannot be attributed to the final row alone.
+                    let text = labels.entry(kind).or_insert_with(String::new);
+                    if !text.is_empty() {
+                        text.push_str("\n    ");
+                    }
+                    text.push_str(&label(rule));
                     let target = expected.entry(kind).or_default();
                     for limit in &rule.limits {
                         let ok = self.spec(limit, Phase::Before)?.pop().unwrap().test();
                         self.obligations.push(Obligation {
+                            origin: Origin::Rule(i),
                             label: format!("{} exceeds the stated bound", label(rule)),
                             holds: success.implies(ok),
                         });
@@ -172,14 +185,34 @@ impl Execution<'_> {
         let pre = all(&self.premises);
         if !self.premises.is_empty() {
             self.obligations.push(Obligation {
-                label: "a local guard or checked operation fails under the stated preconditions"
-                    .into(),
+                origin: Origin::Group("requires"),
+                label: self
+                    .method
+                    .rules
+                    .iter()
+                    .filter(|r| r.kind == "requires" && r.applied.is_some())
+                    .fold(
+                        "a local guard or checked operation fails under the stated preconditions"
+                            .into(),
+                        |mut text: String, rule| {
+                            text.push_str(&format!("\n    {}", label(rule)));
+                            text
+                        },
+                    ),
                 holds: pre.implies(&success),
             });
         }
-        for rule in self.method.rules.iter().filter(|r| r.kind == "ensures") {
+        for (i, rule) in self
+            .method
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.kind == "ensures")
+        {
+            self.current_rule = i;
             let v = self.spec(&rule.condition, Phase::After)?.pop().unwrap();
             self.obligations.push(Obligation {
+                origin: Origin::Rule(i),
                 label: label(rule),
                 holds: all(&[pre.clone(), success.clone()]).implies(v.test()),
             });
@@ -190,6 +223,7 @@ impl Execution<'_> {
             let group = e.op.category();
             if matches!(group, "requires_auth" | "validates") {
                 self.obligations.push(Obligation {
+                    origin: Origin::Group(group),
                     label: "authorization must precede writes, events and external calls".into(),
                     holds: all(&[success.clone(), e.active.clone()]).implies(any(&prior).not()),
                 });
@@ -248,6 +282,7 @@ impl Execution<'_> {
                     }
                 }
                 self.obligations.push(Obligation {
+                    origin: Origin::Group(group),
                     label: reason,
                     holds: all(&[success.clone(), e.active.clone()]).implies(any(&allowed)),
                 });
@@ -285,6 +320,11 @@ impl Execution<'_> {
                 .get(group)
                 .cloned()
                 .unwrap_or_else(|| format!("undeclared {group} effect"));
+            if self.method.rules.iter().filter(|r| r.kind == group).count() > 1 {
+                reason = format!(
+                    "The ordered {group} trace must match these rules together.\n    {reason}"
+                );
+            }
             if group == "emits"
                 && self.method.rules.iter().any(|rule| {
                     rule.kind == group
@@ -295,6 +335,7 @@ impl Execution<'_> {
                 reason.push_str("\n    The event must carry the returned value.");
             }
             self.obligations.push(Obligation {
+                origin: Origin::Group(group),
                 label: reason,
                 holds: success.implies(all(&checks)),
             });

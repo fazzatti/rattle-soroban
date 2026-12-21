@@ -50,6 +50,10 @@ fn prior(slot: &Slot) -> BV {
 }
 
 fn render(clause: &Clause) -> String {
+    format!("Line {}   {}", clause.line, expression(clause))
+}
+
+fn expression(clause: &Clause) -> String {
     fn sum(terms: &[Term]) -> String {
         terms
             .iter()
@@ -67,17 +71,58 @@ fn render(clause: &Clause) -> String {
         Kind::TrapsIf => "traps_if",
     };
     format!(
-        "Line {}   {kind} {{ {} {} {} }}",
-        clause.line,
+        "{kind} {{ {} {} {} }}",
         sum(&clause.left),
         clause.op,
         sum(&clause.right)
     )
 }
 
+/// Frames and ordered effects each have one declaration in the numeric
+/// dialect. Clauses can repeat on the same line, so retain their identity.
 enum Check<'a> {
     Rule(String),
-    Postcondition(&'a Clause),
+    Effect(&'static str, String),
+    Clause(&'a Clause),
+}
+
+fn conditions(contract: &Contract, failures: &[Check<'_>]) -> Vec<(usize, String, bool)> {
+    let mut lines = contract
+        .clauses
+        .iter()
+        .map(|clause| {
+            let failed = failures
+                .iter()
+                .any(|f| matches!(f, Check::Clause(c) if std::ptr::eq(*c, clause)));
+            (clause.line, expression(clause), failed)
+        })
+        .collect::<Vec<_>>();
+    let effects = &contract.effects;
+    let mut effect = |kind, line, value: String| {
+        let failed = failures
+            .iter()
+            .any(|f| matches!(f, Check::Effect(k,_) if *k == kind));
+        let text = if value.is_empty() {
+            format!("{kind} {{}}")
+        } else {
+            format!("{kind} {{ {value} }}")
+        };
+        lines.push((line, text, failed));
+    };
+    for (name, frame) in [("reads", &effects.reads), ("modifies", &effects.modifies)] {
+        if let Some(keys) = frame {
+            effect(name, keys.line, keys.value.join(", "));
+        }
+    }
+    if let Some(auth) = &effects.requires_auth {
+        effect("requires_auth", auth.line, auth.value.clone());
+    }
+    if let Some(event) = &effects.emits {
+        let args = if event.value.result { "(result)" } else { "" };
+        effect("emits", event.line, format!("{}{args}", event.value.topic));
+    }
+    lines.sort_by_key(|(line, _, _)| *line);
+    lines
 }
 
 struct Inputs<'a> {
@@ -248,14 +293,16 @@ impl<'a> Inputs<'a> {
 
     fn check_effects(&self, state: &Outcome, checks: &mut Vec<(Check<'_>, Bool)>) {
         let effects = &self.contract.effects;
-        let mut check =
-            |reason: String, condition: Bool| checks.push((Check::Rule(reason), condition));
+        let mut check = |kind, reason: String, condition: Bool| {
+            checks.push((Check::Effect(kind, reason), condition))
+        };
         // Reads are unrestricted within the modeled keys unless listed.
         // A postcondition never grants permission to write.
         if let Some(reads) = &effects.reads {
             for &code in &state.reads {
                 if !reads.value.iter().any(|key| symbol(key) == code) {
                     check(
+                        "reads",
                         format!(
                             "Line {}   reads {{ {} }}\n    Unexpected read of '{}'.",
                             reads.line,
@@ -274,7 +321,7 @@ impl<'a> Inputs<'a> {
                 Some(clause) => format!("Line {}   modifies {{ {} }}\n    Unexpected write to '{key}'.", clause.line, clause.value.join(", ")),
                 None => format!("Unexpected write to '{key}'. No storage writes were declared.\n    If intended, declare modifies {{ {key} }}."),
             };
-            check(reason, Bool::from_bool(false));
+            check("modifies", reason, Bool::from_bool(false));
         }
 
         if let Some(auth) = &effects.requires_auth {
@@ -299,6 +346,7 @@ impl<'a> Inputs<'a> {
                 _ => "Request authorization exactly once.".into(),
             };
             check(
+                "requires_auth",
                 format!(
                     "Line {}   requires_auth {{ {} }}\n    {advice}",
                     auth.line, auth.value
@@ -307,6 +355,7 @@ impl<'a> Inputs<'a> {
             );
         } else {
             check(
+                "requires_auth",
                 "unexpected authorization request".into(),
                 Bool::from_bool(state.authorizations.is_empty()),
             );
@@ -334,6 +383,7 @@ impl<'a> Inputs<'a> {
                 };
                 let payload = if declared.result { "(result)" } else { "" };
                 check(
+                    "emits",
                     format!(
                         "Line {}   emits {{ {}{} }}\n    {advice}",
                         event.line, declared.topic, payload
@@ -342,10 +392,12 @@ impl<'a> Inputs<'a> {
                 );
             }
             (_, None) => check(
+                "emits",
                 "event before trap".into(),
                 Bool::from_bool(state.events.is_empty()),
             ),
             (None, Some(_)) => check(
+                "emits",
                 "undeclared event".into(),
                 Bool::from_bool(state.events.is_empty()),
             ),
@@ -391,7 +443,7 @@ impl<'a> Inputs<'a> {
                 ));
                 for (clause, trap) in self.clauses(Kind::TrapsIf).zip(&domain.traps) {
                     checks.push((
-                        Check::Rule(format!("{} (expected a trap)", render(clause))),
+                        Check::Clause(clause),
                         Bool::and(&[&domain.valid, trap]).not(),
                     ));
                 }
@@ -408,7 +460,7 @@ impl<'a> Inputs<'a> {
                 }
                 for clause in self.clauses(Kind::Ensures) {
                     checks.push((
-                        Check::Postcondition(clause),
+                        Check::Clause(clause),
                         domain.succeeds.implies(self.evaluate(clause, Some(s))),
                     ));
                 }
@@ -470,7 +522,7 @@ impl<'a> Inputs<'a> {
         Some(self.sum(terms, None))
     }
 
-    fn witness(&self, model: &Model, paths: &[Outcome], domain: &Domain) -> String {
+    fn witness(&self, model: &Model, paths: &[Outcome], domain: &Domain, focused: bool) -> String {
         let mut example = Counterexample::new(model);
         for (name, word) in self.contract.args.iter().zip(&self.args) {
             example.argument(name, word);
@@ -490,12 +542,25 @@ impl<'a> Inputs<'a> {
                 .into_iter()
                 .filter_map(|(check, condition)| (!example.holds(&condition)).then_some(check))
                 .collect::<Vec<_>>();
+            if focused {
+                example.legend();
+                for (line, text, violated) in conditions(self.contract, &failed) {
+                    example.condition(line, text, violated);
+                }
+            }
             let multiple = failed.len() > 1;
             for check in failed {
                 match check {
-                    Check::Rule(reason) => example.reason(reason),
-                    Check::Postcondition(clause) => {
-                        example.reason(render(clause));
+                    Check::Rule(reason) | Check::Effect(_, reason) => example.reason(reason),
+                    Check::Clause(clause) if clause.kind == Kind::TrapsIf => {
+                        if !focused {
+                            example.reason(format!("{} (expected a trap)", render(clause)));
+                        }
+                    }
+                    Check::Clause(clause) => {
+                        if !focused {
+                            example.reason(render(clause));
+                        }
                         if let Some(value) = self
                             .expected_result(clause)
                             .and_then(|v| example.number(&v))
@@ -528,7 +593,7 @@ impl<'a> Inputs<'a> {
         example.render(&self.contract.name)
     }
 
-    fn prove(&self, module: &Module<'_>, hash: &str) -> Result<Proof> {
+    fn prove(&self, module: &Module<'_>, hash: &str, focused: bool) -> Result<Proof> {
         let name = &self.contract.name;
         let domain = self.domain()?;
         let paths = module.paths_with_owner(name, &self.args, &self.before, self.owner)?;
@@ -540,7 +605,7 @@ impl<'a> Inputs<'a> {
         let query = smt_query(&solver, name, hash);
         if satisfiable(&solver, name)? {
             return Err(self
-                .witness(&self.simple_model(&solver)?, &paths, &domain)
+                .witness(&self.simple_model(&solver)?, &paths, &domain, focused)
                 .into());
         }
         Ok(Proof {
@@ -609,7 +674,7 @@ struct Proof {
 
 /// Check silently when looking for a counterexample to an open source proof.
 pub fn verify(wasm: &[u8], contracts: &[Contract], output: Option<&Path>) -> Result<()> {
-    verify_all(wasm, contracts, output, None)
+    verify_all(wasm, contracts, super::Scope::Contract(output), None)
 }
 
 pub fn verify_with_report(
@@ -618,19 +683,24 @@ pub fn verify_with_report(
     output: Option<&Path>,
     report: Report,
 ) -> Result<()> {
-    verify_all(wasm, contracts, output, Some(report))
+    verify_all(
+        wasm,
+        contracts,
+        super::Scope::Contract(output),
+        Some(report),
+    )
 }
 
-fn verify_all(
+pub(crate) fn verify_all(
     wasm: &[u8],
     contracts: &[Contract],
-    output: Option<&Path>,
+    scope: super::Scope<'_>,
     report: Option<Report>,
 ) -> Result<()> {
     if contracts.iter().any(|c| c.typed.is_some()) {
-        return crate::soroban::verify(wasm, contracts, output, report);
+        return crate::soroban::verify(wasm, contracts, scope, report);
     }
-    super::validate_contracts(contracts)?;
+    super::validate_contracts(contracts, scope.target())?;
     let signatures = contracts
         .iter()
         .map(|c| (c.name.as_str(), c.args.as_slice()))
@@ -641,15 +711,21 @@ fn verify_all(
         report.module(&hash, wasm.len());
     }
     let mut proofs = Vec::new();
-    for contract in contracts {
+    for contract in contracts
+        .iter()
+        .filter(|c| scope.target().is_none_or(|name| name == c.name))
+    {
         let proof = if contract.name == "__constructor" {
             prove_constructor(&module, &contract.args[0], &hash)?
         } else {
-            Inputs::new(contract).prove(&module, &hash)?
+            Inputs::new(contract).prove(&module, &hash, scope.target().is_some())?
         };
         proofs.push((contract, proof));
     }
-    if let Some(dir) = output {
+    if proofs.is_empty() {
+        return Err("No selected entry in the Wasm specification.".into());
+    }
+    if let super::Scope::Contract(Some(dir)) = scope {
         fs::create_dir_all(dir)?;
         for (contract, proof) in &proofs {
             fs::write(dir.join(format!("{}.smt2", contract.name)), &proof.query)?;
@@ -662,6 +738,9 @@ fn verify_all(
     if let Some(report) = report {
         for (contract, proof) in proofs {
             report.function(contract, proof.paths, proof.partial);
+            for (line, text, _) in conditions(contract, &[]) {
+                crate::report::condition(line, text);
+            }
         }
     }
     Ok(())

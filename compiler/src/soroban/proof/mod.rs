@@ -1,17 +1,18 @@
 //! Two checks share the typed vocabulary. The Rattle projection is made
 //! from the source program. The independent SMT pass runs only after lifting
 //! the actual final module and validating all of its adapters.
-pub(super) mod collections;
+mod collections;
 mod diagnostic;
 mod effects;
 mod execute;
 mod iteration;
 mod math;
 mod projection;
+mod scope;
 mod solve;
 
 use super::*;
-use std::{path::Path, rc::Rc};
+use std::rc::Rc;
 use z3::{
     ast::{Ast, Bool, Int},
     FuncDecl, Sort,
@@ -154,7 +155,16 @@ struct Frame {
     returned: Vec<(Bool, Value)>,
 }
 
+// More than one application or condition may occupy the same source line.
+// Keep identity through solving. Frame and trace constraints are collective.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Rule(usize),
+    Group(&'static str),
+}
+
 struct Obligation {
+    origin: Origin,
     label: String,
     holds: Bool,
 }
@@ -173,6 +183,7 @@ struct Execution<'a> {
     effects: Vec<Effect>,
     stack: Vec<String>,
     obligations: Vec<Obligation>,
+    current_rule: usize,
     premises: Vec<Bool>,
     claims: Vec<Value>,
     equalities: Vec<(Value, Value)>,
@@ -209,6 +220,7 @@ impl<'a> Execution<'a> {
             effects: vec![],
             stack: vec![],
             obligations: vec![],
+            current_rule: 0,
             premises: vec![],
             claims: vec![],
             equalities: vec![],
@@ -306,6 +318,7 @@ impl<'a> Execution<'a> {
             }
         } else {
             self.obligations.push(Obligation {
+                origin: Origin::Rule(self.current_rule),
                 label: "undefined specification expression".into(),
                 holds: if self.phase == Phase::Precondition {
                     all(&self.premises).implies(g)
@@ -333,20 +346,21 @@ fn exports(p: &Program) -> impl Iterator<Item = &Method> {
         .filter(|m| p.defs.functions[&m.name].public)
 }
 
-pub(super) fn model(p: &Program) -> Res<String> {
+pub(super) fn model(p: &Program, target: Option<&str>) -> Res<(String, Vec<crate::Callees>)> {
+    let plan = scope::plan(p, target)?;
     let mut source = String::from("#![dialect(Rust)]\n");
-    for unit in iteration::units(p)? {
+    for unit in iteration::units(p, &plan.entries)? {
         let x = Execution::run(p, &unit.method, unit.item)?;
         projection::project(&mut source, &x)?;
     }
-    Ok(source)
+    Ok((source, plan.calls))
 }
 
 pub(super) fn verify(
     mut program: Program,
     wasm: &[u8],
     specs: &[Contract],
-    output: Option<&Path>,
+    scope: crate::verifier::Scope<'_>,
     report: Option<crate::report::Report>,
 ) -> crate::verifier::Result<()> {
     use std::fs;
@@ -356,11 +370,12 @@ pub(super) fn verify(
         r.module(&hash, wasm.len())
     }
     let mut proofs = vec![];
-    let units = iteration::units(&program)?;
+    let plan = scope::plan(&program, scope.target())?;
+    let units = iteration::units(&program, &plan.entries)?;
     for unit in &units {
         let m = &*unit.method;
         let x = Execution::run(&program, m, unit.item)?;
-        let proof = x.prove(&hash)?;
+        let proof = x.prove(&hash, scope.target().is_some())?;
         proofs.push((
             m,
             proof,
@@ -370,7 +385,7 @@ pub(super) fn verify(
             unit.item.is_some(),
         ));
     }
-    if let Some(dir) = output {
+    if let crate::verifier::Scope::Contract(Some(dir)) = scope {
         fs::create_dir_all(dir)?;
         for (m, proof, _, _, _, item) in &proofs {
             let suffix = if *item { ".item" } else { "" };
@@ -384,12 +399,17 @@ pub(super) fn verify(
     if let Some(r) = report {
         let mut iter = proofs.into_iter().peekable();
         while let Some((m, _, mut branches, mut ensures, partial, _)) = iter.next() {
-            if let Some((_, _, step_branches, step_ensures, _, true)) = iter.peek() {
+            let item = iter.next_if(|proof| proof.5);
+            if let Some((_, _, step_branches, step_ensures, _, _)) = &item {
                 branches += step_branches;
                 ensures += step_ensures;
-                iter.next();
             }
             r.typed(&m.name, branches, ensures, partial);
+            diagnostic::conditions(m);
+            if let Some((step, ..)) = item {
+                println!("    For each item");
+                diagnostic::conditions(step);
+            }
         }
     }
     Ok(())

@@ -19,6 +19,12 @@ make build
 rattle-soroban verify out/proof/spec.json out/counter.wasm
 test -s out/proof/model.rt
 cp out/counter.wasm original.wasm
+rattle-soroban verify counter.rt --function get > focused.log
+grep -q 'read_count(COUNT) applied' focused.log
+grep -q 'Verification complete for get.' focused.log
+test "$(grep -c '✓ L' focused.log)" -eq 2
+if grep -q 'All functions verified.' focused.log; then exit 1; fi
+cmp original.wasm out/counter.wasm
 if rattle-soroban build wrong-increment.rt -o out/counter.wasm > failure.log 2>&1; then
     echo 'The bundled prover accepted an incorrect increment.' >&2
     exit 1

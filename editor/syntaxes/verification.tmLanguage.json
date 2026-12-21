@@ -1,0 +1,79 @@
+{
+  "name": "Rattle Verification",
+  "scopeName": "text.rattle-verification",
+  "patterns": [
+    {
+      "match": "^(Verifying) (?:([a-zA-Z_]\\w*) (in) )?",
+      "captures": {
+        "1": { "name": "keyword.control.verification.rattle" },
+        "2": { "name": "entity.name.function.rattle" },
+        "3": { "name": "keyword.control.verification.rattle" }
+      }
+    },
+    {
+      "match": "^  (✓) (\\S+)\\s+(Verified\\b.*)$",
+      "captures": {
+        "1": { "name": "markup.inserted.rattle" },
+        "2": { "name": "entity.name.function.rattle" },
+        "3": { "name": "markup.inserted.rattle" }
+      }
+    },
+    {
+      "match": "^    (✓) (L\\d+)\\s+([a-z_]+)\\b",
+      "captures": {
+        "1": { "name": "markup.inserted.rattle" },
+        "2": { "name": "constant.language.line.rattle" },
+        "3": { "name": "keyword.control.verification.rattle" }
+      }
+    },
+    {
+      "match": "^    (✗ violated here)\\s+(· no verdict)$",
+      "captures": {
+        "1": { "name": "markup.deleted.rattle" },
+        "2": { "name": "comment.line.rattle" }
+      }
+    },
+    {
+      "match": "^    · L\\d+\\s+.*$",
+      "name": "comment.line.rattle"
+    },
+    {
+      "match": "^(?:  ✗ |    ✗ L\\d+\\s+|    Line \\d+\\s+|Verification stopped\\.).*$",
+      "name": "markup.deleted.rattle"
+    },
+    {
+      "match": "^    (\\w+(?:\\(.*\\))?) (applied on line \\d+)$",
+      "captures": {
+        "1": { "name": "entity.name.function.rattle" },
+        "2": { "name": "comment.line.rattle" }
+      }
+    },
+    {
+      "match": "^  (?:Local calls|External calls \\(caller side only\\))$|^    Counterexample$",
+      "name": "markup.heading.rattle"
+    },
+    {
+      "match": "^    (\\w+) (→) ",
+      "captures": {
+        "1": { "name": "entity.name.function.rattle" },
+        "2": { "name": "keyword.operator.rattle" }
+      }
+    },
+    {
+      "match": "^      Expected result\\s+.+$",
+      "name": "constant.language.expected.rattle"
+    },
+    {
+      "match": "^      Actual result\\s+.+$",
+      "name": "markup.deleted.rattle"
+    },
+    {
+      "match": "^(?:  [?!] |Verification cancelled\\.|The file changed during verification\\.).*$",
+      "name": "markup.changed.rattle"
+    },
+    {
+      "match": "^(?:All functions verified|Verification complete for \\w+)\\.$",
+      "name": "markup.inserted.rattle"
+    }
+  ]
+}

@@ -170,6 +170,8 @@ and compares verified and unverified output bytes.
 
 The examples below assume `rattle-soroban` is on your `PATH` and the current
 directory contains [`counter.rt`](../examples/verified-counter/counter.rt).
+[Install version 0.2.0 or later](../README.md#quick-start) to use the
+[named conditions](soroban.md#reuse-conditions) shared by its getters.
 
 Run `rattle-soroban --version` to check the installed version. With the
 [plugin](../plugin/), use `stellar rattle` in place of `rattle-soroban`.
@@ -181,6 +183,7 @@ The plugin can also start a project with `stellar rattle new greeting`.
 | --- | --- | --- |
 | `rattle-soroban build counter.rt` | Rattle model and final Wasm | `out/counter.wasm` |
 | `rattle-soroban verify counter.rt` | Rattle model and final Wasm | No module written |
+| `rattle-soroban verify counter.rt --function increment` | Both checks for `increment` and its local calls | No files written |
 | `rattle-soroban build counter.rt --unverified` | Parse and compile without proofs | `out/unverified/counter.wasm` |
 | `rattle-soroban verify out/proof/spec.json out/counter.wasm` | Replay saved rules against this Wasm | No module written |
 
@@ -267,10 +270,53 @@ the full contract declarations, including constructor, callbacks and events.
 The default trait name is `Interface`. Use these declarations to
 [check an implementation](soroban.md#implement-an-existing-interface).
 
+### Verify one function
+
+From [the counter directory](../examples/verified-counter/), run either
+command with compiler 0.2.0 or later.
+
+```sh
+stellar rattle verify counter.rt --function increment
+```
+
+The standalone equivalent is `rattle-soroban verify counter.rt --function increment`.
+In VS Code, click **Verify increment** above the method.
+
+The compiler type-checks the whole file and builds the same Wasm in memory.
+A syntax or type error anywhere in the file stops the check. Both proof
+stages start at `increment`. An unrelated entry can fail its own proof
+without blocking this one.
+
+| What the selected function calls | What the verifier checks |
+| --- | --- |
+| Private helper or local view | Its implementation is part of the caller’s proof. |
+| Another public method | The call runs inside the caller’s proof. The callee’s own rules are also checked once as a public entry. |
+| External contract | The call and its declared response in the caller. The remote implementation stays outside the proof. |
+
+The report groups calls by caller. In the [vault](../examples/vault/vault.rt),
+`deposit` calls `enter`, a private helper. The report lists `enter` under
+**Local calls** and shows its token transfers under **External calls**.
+The compiler follows both sides of each branch, so a conditional call can
+bring another public method into scope. Recursion remains unsupported.
+
+Use `verify` without `--function` to check every entry point. In the
+[compact numeric form](#authorization), the built-in check for the address
+constructor requires this whole-contract command. Typed Soroban constructors
+can be selected with `--function __constructor`.
+
+Verified builds, `--smt-dir` and replay always cover the entire module.
+A focused check cannot publish a Wasm file or update saved proofs.
+
 ### Proof files
 
-To save the proof inputs, build with `--smt-dir`. The counter's `make build`
-already does this.
+Rattle's [theorem step](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/proofs.bzl#L225-L232)
+produces a theorem for the source model. The [compiler](src/prover.rs)
+requests it as `contract.theorem`, checks that Rattle exited successfully
+and wrote a fresh, nonempty file, then removes the temporary files.
+
+Rattle Soroban generates the checklist and can save the inputs for replay.
+Use `--smt-dir` to save these files. The counter's `make build` already
+does this.
 
 ```sh
 rattle-soroban build counter.rt --smt-dir out/proof
@@ -300,24 +346,38 @@ files can differ.
 
 ## Read verification output
 
-A successful build lists each function once. If a proof only covers
-successful returns under specific preconditions, the report says so.
-Here is a [counter build](../examples/verified-counter/README.md).
+Each checkmark below a method corresponds to a declared condition. The line
+number points to its source. For a [reusable group](soroban.md#reuse-conditions),
+the heading also identifies the application and its arguments. The
+[focused counter check](#verify-one-function) prints the following result.
 
 ```text
-Verifying counter.rt
+Verifying increment in counter.rt
 
-  ✓ get                   Verified
   ✓ increment             Verified
-  ✓ __constructor         Verified
-  ✓ restricted_get        Verified
-  ✓ restricted_increment  Verified
+    ✓ L33   reads { instance[COUNT] }
+    ✓ L34   modifies { instance[COUNT] }
+    ✓ L35   requires { instance[COUNT].unwrap_or(0) < u32::MAX }
+    ✓ L36   traps_if { instance[COUNT] == Some(u32::MAX) }
+    ✓ L37   ensures { result == old(instance[COUNT]).unwrap_or(0) + 1 }
+    ✓ L38   ensures { result > old(instance[COUNT]).unwrap_or(0) }
+    ✓ L39   ensures { instance[COUNT] == Some(result) }
 
-All functions verified.
-  Proofs   out/proof
-  ✓ Built out/counter.wasm (925 bytes)
+Verification complete for increment.
 ```
 
+Read the conditions together. For example, `requires` defines the inputs
+on which the method must succeed. A checkmark there says the implementation
+meets that obligation under the combined preconditions. The caller can still
+supply a value outside that range. `reads` and `modifies` limit access to
+the listed entries. They never force an access.
+
+A failed focused check marks the conditions contradicted by the displayed
+counterexample with `✗`. A dot (`·`) leaves the condition undecided. Several
+rules can describe one ordered event or authorization sequence. In that
+case the report can identify a mismatch in the sequence as a whole.
+
+A successful whole-contract check ends with `All functions verified.`
 If verification fails, the previous Wasm stays in place. Check the command's
 exit status before using a file from `out/`.
 
@@ -344,6 +404,13 @@ host objects. It submits no transactions.
 | `Actual result` | Value returned on this path, or `trap` if execution stopped. |
 | `Final key` | Storage at the end of the modeled path. |
 | `Writes` | Number of attempted writes, including repeated writes to the same key. |
+
+For a [reusable condition](soroban.md#reuse-conditions), the first line
+locates the rule inside its group. The application line names the method's
+binding, such as `read_count(COUNT) applied on line 27`. In the
+[counter](../examples/verified-counter/README.md#check-both-bindings), both
+getters refer to lines 12 and 13. Compare the bound key with the key
+the method actually reads before changing a shared rule.
 
 Authorization and event failures can also show call counts, topics and
 payloads. [Compare two counterexamples](../examples/verification-failures/README.md#compare-two-counterexamples)

@@ -4,6 +4,7 @@ use rattle_soroban::{compile, compile_unverified, verifier::verify};
 
 mod typed {
     mod collections;
+    mod conditions;
     mod declarations;
     mod expressions;
     mod iteration;

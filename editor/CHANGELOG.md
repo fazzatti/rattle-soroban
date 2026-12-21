@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0
+
+- Added syntax highlighting, contract snippets and live compiler diagnostics for `.rt` files.
+- Added light and dark R icons for `.rt` files and a Soroban abacus badge on the extension logo.
+- Added IntelliSense for Soroban methods and verification clauses, including inline parameters and return types.
+- Added Rust SDK declarations, descriptions and source links on hover. Signature help includes type bounds and documented failure conditions.
+- Added help for Rust primitives, patterns, macros, attributes, storage entries and generated clients.
+- Added Go to Definition for bundled SDK source and local declarations, file-local references and a contract outline.
+- Added plain-language hints for every rule when the cursor is on a function or group signature. Move to one rule to focus on it, or adjust `rattle.conditionHints` to show all hints or hide them.
+- Added reusable `conditions` groups with `apply`, argument help, references and navigation.
+- Added independent folding for verification conditions, groups and method bodies.
+- Added manual verification of a saved contract or one public function and its local calls, with a result for each condition.
+- Added theme-aware colors for verified conditions, failures and counterexamples in the Rattle Verification output.

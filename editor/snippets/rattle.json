@@ -1,0 +1,79 @@
+{
+  "Soroban contract": {
+    "prefix": "rt-contract",
+    "description": "Start a contract with a read-only method and a postcondition.",
+    "body": [
+      "#![dialect(Rust)]",
+      "#![soroban]",
+      "",
+      "use soroban_sdk::{contract, contractimpl, Env, String};",
+      "",
+      "#[contract]",
+      "pub struct ${1:HelloWorld};",
+      "",
+      "#[contractimpl]",
+      "impl $1 {",
+      "\tpub fn ${2:hello}(env: Env) -> String",
+      "\t\treads {}",
+      "\t\tensures { result == \"${3:Hello, World!}\" }",
+      "\t{",
+      "\t\tString::from_str(&env, \"$3\")",
+      "\t}",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Contract method": {
+    "prefix": "rt-method",
+    "description": "Add a method with a postcondition inside a contract impl.",
+    "body": [
+      "pub fn ${1:identity}(${2:value}: ${3:u32}) -> $3",
+      "\tensures { result == $2 }",
+      "{",
+      "\t$2",
+      "}$0"
+    ]
+  },
+  "Storage key": {
+    "prefix": "rt-key",
+    "description": "Declare a short Symbol storage key. Import Symbol and symbol_short first.",
+    "body": "const ${1:COUNT}: Symbol = symbol_short!(\"${2:count}\");$0"
+  },
+  "Contract event": {
+    "prefix": "rt-event",
+    "description": "Declare a contract event with a single data value.",
+    "body": [
+      "#[contractevent(topics = [\"${1:Changed}\"], data_format = \"single-value\")]",
+      "struct $1 {",
+      "\t${2:value}: ${3:u32},",
+      "}$0"
+    ]
+  },
+  "Reusable conditions": {
+    "prefix": "rt-conditions",
+    "description": "Declare a file-local group of verification conditions.",
+    "body": [
+      "conditions ${1:bounded}(${2:x}: ${3:u32}) {",
+      "\trequires { $2 > ${4:3} && $2 <= ${5:7} }",
+      "}$0"
+    ]
+  },
+  "Apply conditions": {
+    "prefix": "rt-apply",
+    "description": "Apply a named group between a method signature and its body.",
+    "body": "apply { ${1:bounded}(${2:amount}) }$0"
+  },
+  "Storage frame": {
+    "prefix": "rt-storage",
+    "description": "Constrain the keys this method can read and change.",
+    "body": [
+      "reads { ${1|instance,persistent,temporary|}[${2:COUNT}] }",
+      "modifies { $1[$2] }$0"
+    ]
+  },
+  "Require authorization": {
+    "prefix": "rt-auth",
+    "description": "Require authorization from the named address in the specification.",
+    "body": "requires_auth { ${1:owner} }$0"
+  }
+}

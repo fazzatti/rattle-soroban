@@ -165,7 +165,7 @@ impl Execution<'_> {
         {
             self.track(live, &c.op, args);
         }
-        if collections::observer(id)
+        if host::observer(id)
             || id.starts_with("map_")
             || id.starts_with("vec_")
             || id.starts_with("bytes_")
@@ -449,6 +449,7 @@ impl Execution<'_> {
                         .ok_or("missing external response")?;
                     if available.as_bool() != Some(true) {
                         self.obligations.push(Obligation {
+                            origin: Origin::Rule(self.current_rule),
                             label: format!("response({i}) is used on a path without its call"),
                             holds: all(&self.guards).implies(frame.live.implies(available)),
                         });

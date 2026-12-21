@@ -83,6 +83,13 @@ mv "second contract.rt" ../other.rt
 # The hosted macOS runner cannot launch nested virtual machines. Still
 # exercise verification failure, discovery and compilation on that platform.
 if [[ ${1:-} != --without-vm ]]; then
+    stellar rattle verify --function hello > focused
+    grep -F 'Verification complete for hello.' focused
+    grep -F 'ensures {' focused >/dev/null
+    if grep -Fq 'All functions verified.' focused; then exit 1; fi
+    reject 'No public entry point' verify contract.rt --function missing
+    reject 'whole-contract' verify --function hello --smt-dir partial
+    test ! -e partial
     stellar rattle verify --verbose > check
     grep -F 'All functions verified.' check
     test ! -e out/contract.wasm

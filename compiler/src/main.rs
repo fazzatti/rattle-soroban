@@ -2,7 +2,7 @@ mod migration;
 mod prover;
 
 use rattle_soroban::{
-    compile, compile_unverified,
+    compile, compile_function, compile_unverified,
     report::{self, Report},
     verifier::{digest, verify_with_report, Contract},
 };
@@ -20,7 +20,7 @@ const USAGE: &str = "Rattle Soroban
 
   rattle-soroban migrate [file.rs | Cargo.toml | directory] [--out <dir>] [--dry-run]
   rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
-  rattle-soroban verify <file.rt> [--smt-dir <dir>] [--verbose]
+  rattle-soroban verify <file.rt> [--function <name> | --smt-dir <dir>] [--verbose]
   rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
   rattle-soroban client <file.wasm> [--name Client]
   rattle-soroban interface <file.wasm> [--name Interface]
@@ -33,6 +33,7 @@ const USAGE: &str = "Rattle Soroban
   Client generates declarations to call another contract.
   Interface generates the public declarations a new implementation must satisfy.
   --unverified      Skip verification and write to out/unverified/ by default
+  --function <name> Verify one public entry and the local functions it calls
   --smt-dir <dir>   Save proof queries and the specification after verification
   -o <file.wasm>    Choose where to write the compiled Wasm
   --verbose         Show Rattle / AnTT diagnostics, Wasm hash, Z3 version and proof details";
@@ -50,10 +51,16 @@ fn main() -> ExitCode {
             "Migration stopped. Rust sources were left untouched.",
         ),
         Some("build") => (build(args, false), "Build failed. No new Wasm written."),
-        Some("verify") if args.peek().is_some_and(|p| p.ends_with(".rt")) => (
-            build(args, true),
-            "Verification stopped. No new Wasm written.",
-        ),
+        Some("verify")
+            if args
+                .peek()
+                .is_some_and(|p| p.ends_with(".rt") || p == "--function") =>
+        {
+            (
+                build(args, true),
+                "Verification stopped. No new Wasm written.",
+            )
+        }
         Some("verify") => (verify(args), "Verification stopped. No proof produced."),
         Some("client") => (declarations(args, false), "No client written."),
         Some("interface") => (declarations(args, true), "No interface written."),
@@ -121,11 +128,28 @@ fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
 fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResult<()> {
     let mut source = None;
     let mut verification = None;
+    let mut target = None;
     let mut output = None;
     let mut smt = None;
     let mut report = Report::default();
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--function" if !check_only => {
+                return Err(
+                    "Use verify <file.rt> --function <name>. A build checks the whole contract."
+                        .into(),
+                )
+            }
+            "--function" if target.is_some() => {
+                return Err("Select one function per verification.".into())
+            }
+            "--function" => {
+                let name = args
+                    .next()
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .ok_or("Provide a public function name after --function.")?;
+                target = Some(name);
+            }
             "--verify" | "--unverified" if verification.is_none() => {
                 verification = Some(flag == "--verify")
             }
@@ -147,6 +171,12 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
     if check_only && (verification == Some(false) || output.is_some()) {
         return Err("Source verification always checks both stages and writes no Wasm. Use build to produce a module.".into());
     }
+    if target.is_some() && smt.is_some() {
+        return Err(
+            "Saved proof files require whole-contract verification. Omit --function or --smt-dir."
+                .into(),
+        );
+    }
     let verify = verification.unwrap_or(true);
     if !verify && smt.is_some() {
         return Err(
@@ -166,13 +196,18 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
     }
     let source_text = fs::read_to_string(&source)
         .map_err(|err| format!("Cannot read {}. {err}", source.display()))?;
-    let compilation = if verify {
+    let compilation = if let Some(name) = &target {
+        compile_function(&source_text, name)
+    } else if verify {
         compile(&source_text, true)
     } else {
         compile_unverified(&source_text)
     }
     .map_err(|err| format!("  ✗ Cannot compile {}\n\n    {err}", source.display()))?;
-    if verify {
+    if let Some(name) = &target {
+        println!("Verifying {name} in {}\n", source.display());
+        report::calls(&compilation.checks.as_ref().unwrap().calls);
+    } else if verify {
         println!("Verifying {}\n", source.display());
     } else {
         println!("Building {}\n", source.display());
@@ -209,11 +244,12 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
             // supply an independent Wasm counterexample, never publish files.
             if report.verbose {
                 println!("  {module}");
-                if let Err(witness) = verify_with_report(&wasm, &checks.contracts, None, report) {
+                report.module(&digest(&wasm), wasm.len());
+                if let Err(witness) = checks.verify_wasm(&wasm, None, None) {
                     return Err(format!("{witness}\n\n{error}").into());
                 }
             } else {
-                rattle_soroban::verifier::verify(&wasm, &checks.contracts, None)?;
+                checks.verify_wasm(&wasm, None, None)?;
             }
             return Err(error.into());
         }
@@ -221,11 +257,15 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
             report::success("  ✓ Rattle / AnTT         Source model verified");
             println!("\n  {module}");
         }
-        verify_with_report(&wasm, &checks.contracts, smt.as_deref(), report)?;
+        checks.verify_wasm(&wasm, smt.as_deref(), Some(report))?;
         if let Some(dir) = &smt {
             fs::write(dir.join("model.rt"), checks.rattle_source)?;
         }
-        report::complete(smt.as_deref());
+        if let Some(name) = target {
+            report::success(format_args!("\nVerification complete for {name}."));
+        } else {
+            report::complete(smt.as_deref());
+        }
     } else if report.verbose {
         println!("  SHA-256  {}\n", digest(&wasm));
     }

@@ -284,3 +284,31 @@ impl Accounts {
     assert!(error.contains("Rattle / AnTT could not prove"), "{error}");
     assert!(!c.out().exists());
 }
+
+#[test]
+fn named_condition_groups_build_and_replay_from_the_saved_source() {
+    let c = Case::new();
+    let input = include_str!("../../examples/verified-counter/counter.rt");
+    let built = c.build(input, &["--smt-dir", "proof"], None);
+    assert!(built.contains("read_count(COUNT)") && built.contains("read_count(GUARDED)"));
+    let replayed = c.run(
+        Command::new(CLI).args(["verify", "proof/spec.json", "out/test.wasm"]),
+        None,
+    );
+    assert!(replayed.contains("read_count(COUNT)") && replayed.contains("read_count(GUARDED)"));
+}
+
+#[test]
+fn a_failed_group_names_the_source_and_the_use_and_does_not_write_wasm() {
+    let c = Case::new();
+    let source = include_str!("../../examples/verified-counter/counter.rt").replace(
+        "old(instance[key]).unwrap_or(0)",
+        "old(instance[key]).unwrap_or(1)",
+    );
+    let rejected = c.build(&source, &[], Some("read_count(COUNT) applied on line 27"));
+    assert!(
+        rejected.contains("Line 13") && rejected.contains("✗ get"),
+        "{rejected}"
+    );
+    assert!(!c.out().exists());
+}

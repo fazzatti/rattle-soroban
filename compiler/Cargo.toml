@@ -1,6 +1,6 @@
 [package]
 name = "rattle-soroban"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Compile Rattle contracts for Stellar Soroban and verify the final Wasm"
@@ -15,23 +15,33 @@ include = [
 ]
 publish = false
 
+# The editor embeds the front end only. The CLI always includes both proof stages.
+[features]
+default = ["compiler"]
+compiler = ["dep:glob", "dep:serde_json", "dep:sha2", "dep:toml", "dep:wasm-encoder", "dep:wasmparser", "dep:z3"]
+
+[[bin]]
+name = "rattle-soroban"
+path = "src/main.rs"
+required-features = ["compiler"]
+
 [dependencies]
-glob = "0.3"
+glob = { version = "0.3", optional = true }
 heck = "0.5"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 rustc_lexer = "0.1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-sha2 = "0.10"
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
 syn = { version = "2.0", default-features = false, features = ["full", "parsing", "printing", "clone-impls"] }
 quote = "1"
-toml = { version = "0.9", default-features = false, features = ["parse","serde","std"] }
+toml = { version = "0.9", default-features = false, features = ["parse","serde","std"], optional = true }
 stellar-xdr = "=30.0.0"
 soroban-env-common = "=30.0.1"
 ethnum = "=1.5.3"
-wasm-encoder = { version = "=0.240.0", default-features = false }
-wasmparser = { version = "=0.240.0", default-features = false, features = ["std", "validate", "features", "prefer-btree-collections"] }
-z3 = "0.25"
+wasm-encoder = { version = "=0.240.0", default-features = false, optional = true }
+wasmparser = { version = "=0.240.0", default-features = false, features = ["std", "validate", "features", "prefer-btree-collections"], optional = true }
+z3 = { version = "0.25", optional = true }
 
 [dev-dependencies]
 wasmi = { version = "1.1", default-features = false, features = ["std"] }

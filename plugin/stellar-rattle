@@ -12,6 +12,8 @@ Rattle contracts for Stellar
   stellar rattle build [file.rt] [-o file.wasm] [--smt-dir dir] [--unverified]
                                              Verify and build a contract
   stellar rattle verify [file.rt]            Check source and Wasm without publishing a file
+  stellar rattle verify [file.rt] --function <name>
+                                            Verify one entry and its local calls
   stellar rattle verify <spec.json> <file.wasm>
                                              Recheck Wasm against saved rules
   stellar rattle client <file.wasm> [--name Client]
@@ -56,6 +58,8 @@ storage reads and the `ensures` clause checks the returned text.
 
 Run `stellar rattle build` to check both proofs and write `out/contract.wasm`.
 Run `stellar rattle verify` to check edits without replacing that file.
+To check just this method and its local calls, run
+`stellar rattle verify --function hello`.
 
 Try changing only the returned greeting. Verification should reject the
 contract and show the failing clause. Restore it before the next build.
@@ -87,7 +91,7 @@ if [[ $action == build || $action == verify ]]; then
     for value in "$@"; do
         if $next_is_value; then next_is_value=false; continue; fi
         case "$value" in
-            -o|--smt-dir) next_is_value=true ;;
+            -o|--smt-dir|--function) next_is_value=true ;;
             *.rt|*.json|*.wasm) exec "$compiler" "$action" "$@" ;;
         esac
     done

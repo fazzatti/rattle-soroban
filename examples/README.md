@@ -10,7 +10,7 @@ syntax and shows how Rattle rules fit into a method.
 | Example | What you can try |
 | --- | --- |
 | [Hello World](hello-world/) | Prove the exact string a function returns. |
-| [Verified counter](verified-counter/) | Compare public and owner-only writes and check an event. |
+| [Verified counter](verified-counter/) | [Share two rules between getters](verified-counter/README.md#reuse-conditions), then compare public and owner-only writes and check the event. |
 | [Membership](membership/) | Grant access until a ledger deadline and revoke it early. |
 | [Invoices](invoice/) | Pay a merchant once in Testnet XLM or cancel an open invoice. |
 | [Real-world asset (RWA)](rwa/) | Issue participation units, enforce eligibility in a second contract and freeze transfers. |
@@ -26,7 +26,12 @@ syntax and shows how Rattle rules fit into a method.
 | Inspect a module | Install the [Stellar CLI](https://developers.stellar.org/docs/tools/cli/install-cli) and check `stellar contract info interface --help`. |
 | Deploy, invoke or check Testnet | Use Bash and a Stellar CLI that supports protocol 30. Check `stellar --version`. These examples were exercised with 30.1.0. |
 
-The Makefiles use `rattle-soroban` on `PATH` when available and otherwise run Cargo. If you have an older compiler installed, run `export PATH="$PWD/target/debug:$PATH"` from the repository root after `make compiler`. The packaged compiler includes an optimizer for local builds. Testnet commands use the separate Stellar CLI.
+The [verified counter](verified-counter/) uses `conditions` and `apply`.
+Use `rattle-soroban --version` to check that you have version 0.2.0 or later.
+
+The Makefiles use `rattle-soroban` on `PATH` when available and otherwise run
+Cargo. The packaged compiler includes an optimizer for local builds.
+Testnet commands use the separate Stellar CLI.
 
 To check an example without replacing the Wasm, use the
 [Stellar CLI plugin](../plugin/) from the repository root.
