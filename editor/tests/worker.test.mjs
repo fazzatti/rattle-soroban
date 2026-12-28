@@ -65,7 +65,7 @@ test('the isolated worker publishes a diagnostic and clears it on a new version'
 test('the installed front end reads the full contract corpus without running proofs', async t => {
   const { readdir } = await import('node:fs/promises');
   const send = await connect(t);
-  const failures = [];
+  const diagnostics = [];
   let count = 0;
   for (const root of ['examples', 'compiler/tests/fixtures', 'compiler/tests/parity']) {
     const dir = new URL('../../' + root + '/', import.meta.url);
@@ -75,11 +75,19 @@ test('the installed front end reads the full contract corpus without running pro
       const response = await send({ method: 'textDocument/didOpen', params: {
         textDocument: { uri, languageId: 'rattle', version: ++count, text },
       } });
-      if (response.params.diagnostics.length) failures.push([file, response.params.diagnostics]);
+      for (const item of response.params.diagnostics) {
+        diagnostics.push([root, file.replaceAll('\\', '/'), item]);
+      }
     }
   }
-  assert.ok(count >= 71);
-  assert.deepEqual(failures, []);
+  assert.ok(count >= 143);
+  // Only the CLI may open the Wasm next to this source. The worker must
+  // identify the exact macro and offer the explicit verification command.
+  assert.deepEqual(diagnostics, [['compiler/tests/parity', 'files/contract.rt', {
+    severity: 3, source: 'Rattle',
+    range: { start: { line: 5, character: 17 }, end: { line: 5, character: 31 } },
+    message: 'Live checking needs the Wasm file referenced by contractimport!. Save the file and run Verify Current Contract.',
+  }]]);
 });
 
 test('the large RWA contract remains navigable after an incomplete edit', async t => {

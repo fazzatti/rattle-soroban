@@ -3,6 +3,7 @@
 use crate::source::Source;
 use lsp_types::{Diagnostic, DiagnosticSeverity};
 use rattle_soroban::SourceAnalysis;
+use rustc_lexer::{LiteralKind, TokenKind};
 use std::ops::Range;
 
 pub fn check(src: &Source) -> (Vec<Diagnostic>, SourceAnalysis) {
@@ -21,16 +22,68 @@ pub fn check(src: &Source) -> (Vec<Diagnostic>, SourceAnalysis) {
             Err(message) => locate(src, &message),
         }
     };
+    // A CLI build expands the file macros before resolving local imports.
+    // The in-memory worker cannot read the interface. Explain where its
+    // analysis stopped and direct the user to an explicit file-aware check.
+    let (span, severity, message) = match external_interface(src, &message) {
+        Some(site) => (
+            site,
+            DiagnosticSeverity::INFORMATION,
+            "Live checking needs the Wasm file referenced by contractimport!. Save the file and run Verify Current Contract.".into(),
+        ),
+        None => (span, DiagnosticSeverity::ERROR, message),
+    };
     (
         vec![Diagnostic {
             range: src.range(span),
-            severity: Some(DiagnosticSeverity::ERROR),
+            severity: Some(severity),
             source: Some("Rattle".to_owned()),
             message,
             ..Default::default()
         }],
         SourceAnalysis::default(),
     )
+}
+
+fn external_interface(src: &Source, message: &str) -> Option<Range<usize>> {
+    let (module, _) = message
+        .strip_prefix("expected a function, a supported SDK or local import, found use ")?
+        .split_once("::")?;
+    // Only consider a direct SDK invocation in the unresolved module.
+    // Ignore strings, comments, other modules and nested macro bodies.
+    let i = (3..src.tokens.len()).find(|&i| {
+        if src.word(i) != "contractimport" || src.word(i + 1) != "!" {
+            return false;
+        }
+        let open = src.parent(i).unwrap_or(0);
+        let sdk =
+            src.word(i - 3) == "soroban_sdk" && src.word(i - 2) == ":" && src.word(i - 1) == ":";
+        let path = if sdk { i - 3 } else { i };
+        open >= 2
+            && src.parent(open).is_none()
+            && src.word(open - 2) == "mod"
+            && src.word(open - 1) == module
+            && src.word(open) == "{"
+            && path > open
+            && matches!(src.word(path - 1), "{" | "}" | ";")
+            && src.word(i + 2) == "("
+            && src.pair(i + 2).is_some_and(|end| {
+                (i + 3..end).any(|p| {
+                    src.parent(p) == Some(i + 2)
+                        && src.word(p) == "file"
+                        && src.word(p + 1) == "="
+                        && p + 2 < end
+                        && matches!(
+                            src.tokens[p + 2].kind,
+                            TokenKind::Literal {
+                                kind: LiteralKind::Str { .. } | LiteralKind::RawStr { .. },
+                                ..
+                            }
+                        )
+                })
+            })
+    })?;
+    Some(src.tokens[i].span.clone())
 }
 
 fn locate(src: &Source, raw: &str) -> (Range<usize>, String) {

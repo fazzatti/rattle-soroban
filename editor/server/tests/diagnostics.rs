@@ -3,6 +3,47 @@ use serde_json::json;
 use support::*;
 
 #[test]
+fn live_checks_distinguish_external_interfaces_from_invalid_imports() {
+    let sample = include_str!("../../../compiler/tests/parity/files/contract.rt");
+    for text in [
+        sample.to_owned(),
+        sample.replace("soroban_sdk::contractimport!", "contractimport!"),
+        sample.replace("rates", "pricing"),
+    ] {
+        let response = open(&mut ready(), &text);
+        let entries = response["diagnostics"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let item = &entries[0];
+        assert_eq!(item["severity"], 3, "{response}");
+        assert_eq!(
+            item["range"]["start"],
+            at(&text, "contractimport!")["position"]
+        );
+        let message = item["message"].as_str().unwrap();
+        assert!(message.contains("Wasm file") && message.contains("Verify Current Contract"));
+    }
+    for text in [
+        sample.replace("use rates::", "use missing::"),
+        sample.replace("soroban_sdk::contractimport!", "other::contractimport!"),
+        sample.replace("file = \"rates.wasm\"", "file = 9"),
+        sample.replace(
+            "file = \"rates.wasm\"",
+            "file = make(file = \"rates.wasm\")",
+        ),
+        sample
+            .replace(
+                "mod rates {",
+                "mod rates { /* contractimport!(file = \"other.wasm\") */",
+            )
+            .replace("soroban_sdk::contractimport!", "another!"),
+        format!("{sample}("),
+    ] {
+        let response = open(&mut ready(), &text);
+        assert_eq!(response["diagnostics"][0]["severity"], 1, "{response}");
+    }
+}
+
+#[test]
 fn reads_unsaved_source_and_reports_a_type_error() {
     let mut server = ready();
     let params = open(

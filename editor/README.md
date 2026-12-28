@@ -182,6 +182,14 @@ help. The extension leaves your project's `.rs` files to your Rust tools.
 ## Check a proof
 
 Live checks report the first syntax or type error in the current buffer.
+They do not open neighboring Wasm files. In the [file import example](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/files/contract.rt),
+the editor places an informational message on `contractimport!` when
+it needs the external interface for `use rates::{Args, Client, Quote}`.
+Save the file alongside `rates.wasm` and run **Rattle: Verify Current
+Contract** with compiler 0.3.0 or later. The compiler checks the dependency
+and its digest before resolving the generated types. Live editing alone
+does not validate the import or the rest of that contract.
+
 A well-typed method can still violate its specification. For example,
 this method promises to return the sum of two values and returns only
 the first one.
