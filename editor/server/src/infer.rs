@@ -97,6 +97,13 @@ impl Document {
                 (false, Kind::Impl | Kind::Enum) | (true, Kind::Struct | Kind::Event) => {
                     result.extend(self.index.children(d.name));
                 }
+                (true, Kind::Impl | Kind::Trait) => {
+                    result.extend(self.index.children(d.name).filter(|item| {
+                        self.index
+                            .children(item.name)
+                            .any(|arg| self.src.word(arg.name) == "self")
+                    }));
+                }
                 _ => {}
             }
         }

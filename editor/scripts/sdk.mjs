@@ -155,6 +155,18 @@ for (const key of ['Storage.instance', 'Storage.persistent', 'Storage.temporary'
 }
 
 entries.get('Executable').docs ||= 'The executable associated with an address. It can be Wasm, a Stellar asset contract or an account.';
+entries.get('CryptoHazmat').docs ||= 'Low-level cryptographic operations. Prefer the high-level methods on `Crypto` where available.';
+for (const kind of ['Token', 'StellarAsset']) {
+  const spec = entries.get(kind + 'FnSpec');
+  spec.docs ||= `Generated specification entries for the \`${kind}Interface\` methods.`;
+  // Rustdoc copies the interface method docs onto the specification
+  // accessor. Keep the accessor's behavior separate from the invocation.
+  for (const [name, method] of Object.entries(spec.methods)) {
+    const entry = name.replace(/^spec_xdr_/, '');
+    method.docs = `Return the encoded specification for \`${kind}Interface::${entry}\` without invoking the contract.`;
+    method.editorNote = true;
+  }
+}
 
 for (const name of types) {
   const entry = entries.get(name);
@@ -167,8 +179,9 @@ for (const key of supported) {
   if (!value?.signature.includes(`fn ${name}`) || !value.signature.includes('(')) {
     throw new Error(`Missing signature for ${key}`);
   }
-  if (!value.docs && descriptions[name]) {
-    value.docs = descriptions[name];
+  const note = descriptions[key] ?? descriptions[name];
+  if (!value.docs && note) {
+    value.docs = note;
     value.editorNote = true;
   }
   if (!value.docs) throw new Error(`Missing documentation for ${key}`);

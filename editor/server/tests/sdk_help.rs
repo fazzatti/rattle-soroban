@@ -82,7 +82,9 @@ fn supported_environment_members_all_offer_documentation_and_an_inline_signature
         .iter()
         .filter(|item| item["label"] != "clone")
         .collect();
-    assert_eq!(sdk.len(), 13);
+    assert_eq!(sdk.len(), 14);
+    assert!(sdk.iter().any(|item| item["label"] == "crypto_hazmat"
+        && item["labelDetails"]["description"] == "CryptoHazmat"));
     assert!(sdk.into_iter().all(|item| item["documentation"]["value"]
         .as_str()
         .is_some_and(|text| text.contains("#method."))));

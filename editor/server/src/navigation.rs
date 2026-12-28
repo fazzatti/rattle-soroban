@@ -16,7 +16,20 @@ impl Document {
         {
             return None;
         }
-        let name = s.word(open - 1);
+        let name = if s.word(open - 1) == "Self" {
+            s.word(self.index.containing_impl(open)?.name)
+        } else {
+            s.word(open - 1)
+        };
+        if open >= 4 && s.word(open - 2) == ":" && s.word(open - 3) == ":" {
+            let mut ty = s.word(open - 4);
+            if ty == "Self" {
+                ty = s.word(self.index.containing_impl(open)?.name);
+            }
+            if self.index.named(ty).any(|d| d.kind == Kind::Enum) {
+                return Some(name);
+            }
+        }
         (self
             .index
             .named(name)
@@ -39,7 +52,11 @@ impl Document {
         if let Some(d) = idx.entries.get(&i).filter(|d| d.kind != Kind::Impl) {
             return Some(d);
         }
-        if i >= 2 && s.word(i - 2) == "apply" && s.word(i - 1) == "{" {
+        if i >= 2
+            && s.word(i - 2) == "apply"
+            && s.word(i - 1) == "{"
+            && self.rule_at(i) == Some("apply")
+        {
             return idx.named(s.word(i)).find(|d| d.kind == Kind::Conditions);
         }
         if let Some(name) = self.field_owner(i) {
@@ -168,7 +185,7 @@ impl Document {
 
     pub fn hover(&self, i: usize) -> Option<Value> {
         let s = &self.src;
-        let contents = markup(self.hover_text(i)?);
+        let contents = markup(self.hover_text(i).or_else(|| self.reference(i))?);
         Some(json!({"range":s.range(s.tokens[i].span.clone()), "contents":contents}))
     }
 
@@ -332,6 +349,9 @@ impl Document {
                     "Associated constant of the integer type.",
                 ));
             }
+        }
+        if i > 0 && s.word(i - 1) == "." && matches!(name, "data" | "expect") {
+            return None;
         }
         let mut start = i;
         while start >= 3

@@ -27,8 +27,9 @@ test('every catalog type, method, field and variant has a packaged definition', 
 test('every location selects its declaration in an actual bundled source file', () => {
   for (const [key, { uri, range: { start, end } }] of Object.entries(locations)) {
     const [owner, member] = key.split('.');
-    const token = /^(Token|StellarAsset)(Client|Args)$/.test(owner);
-    const expected = token && member === 'new' ? owner : token && member ? member.replace(/^try_/, '') : member ?? owner;
+    const token = /^(Token|StellarAsset)(Client|Args|FnSpec)$/.test(owner);
+    const expected = member === 'spec_xdr' || (token && member === 'new') ? owner
+      : token && member ? member.replace(/^(?:try_|spec_xdr_)/, '') : member ?? owner;
     assert.equal(start.line, end.line);
     assert.match(uri, /^rattle-sdk:\//);
     const text = sources[uri.slice('rattle-sdk:'.length)];
@@ -40,6 +41,8 @@ test('every location selects its declaration in an actual bundled source file', 
 test('the two balance methods refer to distinct interface declarations', () => {
   const token = locations['TokenClient.balance'];
   const asset = locations['StellarAssetClient.try_balance'];
+  assert.deepEqual(locations['TokenFnSpec.spec_xdr_balance'], token);
+  assert.deepEqual(locations['StellarAssetFnSpec.spec_xdr_balance'], asset);
   assert.equal(token.uri, asset.uri);
   assert.notEqual(token.range.start.line, asset.range.start.line);
   const lines = sources[token.uri.slice('rattle-sdk:'.length)].split('\n');
@@ -51,4 +54,12 @@ test('the SDK archive follows the version of the parity contracts', () => {
   assert.ok(locations.Env.uri.endsWith(`/soroban-sdk-${sdk.version}/src/env.rs`));
   assert.ok(locations.contractevent.uri.endsWith(`/soroban-sdk-macros-${sdk.version}/src/lib.rs`));
   assert.match(locations.Val.uri, /soroban-env-common-.*\/src\/val\.rs$/);
+  for (const name of ['from_i32', 'from_u32']) {
+    const { uri, range } = locations['Val.' + name];
+    assert.match(uri, /soroban-env-common-.*\/src\/num\.rs$/);
+    const lines = sources[uri.slice('rattle-sdk:'.length)].split('\n');
+    const first = lines.indexOf('impl Val {');
+    assert.ok(first >= 0 && range.start.line > first && range.start.line < lines.indexOf('}', first));
+  }
+  assert.deepEqual(locations['Context.spec_xdr'], locations.Context);
 });

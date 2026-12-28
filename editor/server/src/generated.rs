@@ -116,7 +116,15 @@ impl Document {
                 "Bind the client to the target contract. Construction does not invoke it.",
             ));
         }
-        let methods: Vec<_> = self.index.children(client.name).collect();
+        // A second contractclient(impl_only = true) adds methods to the
+        // original client without generating another constructor.
+        let methods: Vec<_> = self
+            .index
+            .entries
+            .values()
+            .filter(|d| d.client == client.client)
+            .flat_map(|d| self.index.children(d.name))
+            .collect();
         for d in &methods {
             let name = self.src.word(d.name);
             let mut params = vec![];

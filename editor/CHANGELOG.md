@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Expanded the bundled SDK 30.1.0 reference to 584 method signatures, including generated token specifications and value constructors.
+- Added hover help for imports, patterns, macros and library methods with ambiguous receivers. Attribute completion now includes contract traits, argument builders and crate names.
+
 ## 0.1.0
 
 - Added syntax highlighting, contract snippets and live compiler diagnostics for `.rt` files.
