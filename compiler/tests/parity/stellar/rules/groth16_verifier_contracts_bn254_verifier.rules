@@ -1,0 +1,5 @@
+fn verify_proof
+reads {}
+traps_if { (public_inputs.len() as u64) + 1u64 != (verification_key.ic.len() as u64) }
+ensures { public_inputs.len() < verification_key.ic.len() }
+ensures { result.is_ok() }

@@ -1,0 +1,24 @@
+fn __constructor
+reads {}
+reads { for i in 0..signers.len() {} }
+modifies { for i in 0..signers.len() { persistent[ModularAccountDataKey::Signer(signers.get_unchecked(i))] } }
+ensures { for i in 0..signers.len() { persistent[ModularAccountDataKey::Signer(signers.get_unchecked(i))].is_some() } }
+
+fn __check_auth
+reads {}
+traps_if { env.custom_account().get_delegated_signers().is_empty() }
+reads {
+    for i in 0..env.custom_account().get_delegated_signers().len() {
+        persistent[ModularAccountDataKey::Signer(env.custom_account().get_delegated_signers().get_unchecked(i))]
+    }
+}
+ensures {
+    for i in 0..env.custom_account().get_delegated_signers().len() {
+        persistent[ModularAccountDataKey::Signer(env.custom_account().get_delegated_signers().get_unchecked(i))].is_some()
+    }
+}
+authorizes {
+    for i in 0..env.custom_account().get_delegated_signers().len() {
+        env.custom_account().delegate_auth(&env.custom_account().get_delegated_signers().get_unchecked(i))
+    }
+}

@@ -1,5 +1,5 @@
 #![no_std]
-use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Val};
+use soroban_sdk::{contract, contractimpl, Bytes, BytesN, ConversionError, Env, String, Val};
 
 #[contract]
 pub struct Fixed;
@@ -55,5 +55,47 @@ impl Fixed {
             b.to_bytes(),
             b.into_bytes(),
         )
+    }
+
+    pub fn header(data: Bytes) -> (Option<BytesN<4>>, Option<u32>) {
+        let fixed = BytesN::<4>::try_from(&data).ok();
+        let raw: Result<[u8; 4], ConversionError> = data.try_into();
+        let code = match raw {
+            Ok(array) => Some(u32::from_be_bytes(array)),
+            Err(_) => None,
+        };
+        (fixed, code)
+    }
+
+    pub fn widths(data: Bytes) -> (bool, bool, bool, bool) {
+        let a = <[u8; 32]>::try_from(&data);
+        let b: Result<BytesN<32>, _> = (&data).try_into();
+        let c = BytesN::<32>::try_from(data.clone());
+        let d = TryInto::<[u8; 0]>::try_into(data);
+        (a.is_ok(), b.is_ok(), c.is_ok(), d.is_ok())
+    }
+
+    pub fn stamp(data: BytesN<4>) -> (Bytes, u32, u32, Val) {
+        let bytes = Bytes::from(&data);
+        let first = <[u8; 4]>::from(&data);
+        let second: [u8; 4] = data.clone().into();
+        let word: Val = data.into();
+        (
+            bytes,
+            u32::from_be_bytes(first),
+            u32::from_be_bytes(second),
+            word,
+        )
+    }
+
+    pub fn checked(data: Bytes) -> BytesN<4> {
+        data.try_into().unwrap()
+    }
+
+    pub fn text(data: Bytes) -> (String, Bytes, Val) {
+        let s = String::from(&data);
+        let copied = Bytes::from(&s);
+        let word: Val = s.clone().into();
+        (s, copied, word)
     }
 }

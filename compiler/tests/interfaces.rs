@@ -9,6 +9,8 @@ use wasmparser::{Parser, Payload};
 
 #[path = "support/case.rs"]
 mod case;
+#[path = "interfaces/qualified.rs"]
+mod qualified;
 
 fn signatures(wasm: &[u8]) -> Vec<ScSpecFunctionV0> {
     exported(wasm, false)
@@ -353,10 +355,10 @@ fn invalid_identifier_encoding_is_rejected() {
 }
 
 #[test]
-fn a_keyword_cannot_become_an_executable_method_name() {
+fn a_non_escapable_path_keyword_cannot_become_an_executable_method_name() {
     use stellar_xdr::ScSymbol;
     let f = ScSpecFunctionV0 {
-        name: ScSymbol("match".try_into().unwrap()),
+        name: ScSymbol("self".try_into().unwrap()),
         ..Default::default()
     };
     let err = client(&entry(ScSpecEntry::FunctionV0(f)), "Remote").unwrap_err();
@@ -700,7 +702,7 @@ fn an_invalid_prefix_cannot_escape_an_event_declaration() {
 #[test]
 fn invalid_event_names_fail_before_writing_source() {
     let event = stellar_xdr::ScSpecEventV0 {
-        name: "type".try_into().unwrap(),
+        name: "crate".try_into().unwrap(),
         ..Default::default()
     };
     let error = interface(&entry(ScSpecEntry::EventV0(event)), "Imported")
@@ -718,7 +720,7 @@ fn event_field_names_are_checked_even_for_unused_events() {
     let event = ScSpecEventV0 {
         name: "Transfer".try_into().unwrap(),
         params: vec![ScSpecEventParamV0 {
-            name: "mod".try_into().unwrap(),
+            name: "super".try_into().unwrap(),
             ..Default::default()
         }]
         .try_into()

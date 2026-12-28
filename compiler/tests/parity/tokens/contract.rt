@@ -4,6 +4,10 @@ use soroban_sdk::{
     contract, contractimpl, token::{StellarAssetClient, TokenClient}, Address, Env, MuxedAddress, String,
 };
 
+fn amount(c: &TokenClient<'_>, who: &Address) -> i128 {
+    c.balance(who)
+}
+
 #[contract]
 pub struct Treasury;
 
@@ -23,6 +27,14 @@ impl Treasury {
     {
         let t = TokenClient::new(&e, &asset);
         (t.balance(&owner), t.allowance(&owner, &spender))
+    }
+
+    pub fn balances(e: Env, asset: Address, owner: Address, other: Address) -> (i128, i128)
+        calls { token::balance(asset, owner), token::balance(asset, other) }
+        ensures { result.0 == response(0) && result.1 == response(1) }
+    {
+        let t = TokenClient::new(&e, &asset);
+        (amount(&t, &owner), amount(&t, &other))
     }
 
     pub fn send(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128)

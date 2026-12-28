@@ -1,0 +1,67 @@
+// Private SDK trait signatures, using the same syntax as local traits.
+// Only a matching impl activates one of these definitions. The SDK's
+// blanket implementations are selected separately at each call site.
+
+trait Gen {
+    fn gen(prng: &soroban_sdk::prng::Prng) -> Self;
+}
+
+trait GenLen {
+    type Len;
+    fn gen_len(prng: &soroban_sdk::prng::Prng, len: Self::Len) -> Self;
+}
+
+trait GenRange {
+    type RangeBound;
+    fn gen_range(prng: &soroban_sdk::prng::Prng, r: impl RangeBounds<Self::RangeBound>) -> Self;
+}
+
+trait Fill {
+    fn fill(&mut self, prng: &soroban_sdk::prng::Prng);
+}
+
+trait Shuffle {
+    fn shuffle(&mut self, prng: &soroban_sdk::prng::Prng);
+}
+
+trait ToShuffled {
+    type Shuffled;
+    fn to_shuffled(&self, prng: &soroban_sdk::prng::Prng) -> Self::Shuffled;
+}
+
+trait ToXdr {
+    fn to_xdr(self, env: &Env) -> Bytes;
+}
+
+trait FromXdr {
+    type Error;
+    fn from_xdr(env: &Env, bytes: &Bytes) -> Result<Self, Self::Error>;
+}
+
+trait SpecShakingMarker {
+    fn spec_shaking_marker() {}
+}
+
+trait Event {
+    fn topics(&self, env: &Env) -> Vec<Val>;
+    fn data(&self, env: &Env) -> Val;
+
+    // Available only for owners implementing SpecShakingMarker.
+    fn publish(&self, env: &Env) {
+        env.events().publish_event(self);
+    }
+}
+
+trait ConstructorArgs {}
+trait Topics {}
+
+trait UnwrapInfallible {
+    type Output;
+    fn unwrap_infallible(self) -> Self::Output;
+}
+
+trait UnwrapOptimized {
+    type Output;
+    fn unwrap_optimized(self) -> Self::Output;
+    fn expect_optimized(self, msg: &'static str) -> Self::Output;
+}

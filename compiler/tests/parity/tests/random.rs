@@ -99,3 +99,56 @@ fn shuffling_an_empty_vector_keeps_it_empty() {
         (v.clone(), v.clone(), v.clone(), v),
     );
 }
+
+#[test]
+fn fixed_draws_match_the_selected_slice_and_leave_the_same_next_word() {
+    let p = Pair::new("random");
+    let e = p.env();
+    let seed = BytesN::from_array(e, &[27; 32]);
+    let draws = p.compare("batches", (seed.clone(),)).unwrap();
+    let (first, second, _) =
+        <(BytesN<6>, BytesN<4>, u64)>::try_from_val(e, &Val::try_from_val(e, &draws).unwrap())
+            .unwrap();
+    assert_ne!(second.to_array(), [0; 4]);
+    let window = |start: u32, end: u32| {
+        let out = p.compare("window", (seed.clone(), start, end)).unwrap();
+        let (bytes, next) =
+            <(BytesN<8>, u64)>::try_from_val(e, &Val::try_from_val(e, &out).unwrap()).unwrap();
+        (bytes.to_array(), next)
+    };
+    let (left, next) = window(0, 6);
+    assert_eq!(&left[..6], &first.to_array());
+    assert_eq!(&left[6..], &[165; 2]);
+    for start in [1, 2] {
+        let mut expected = [165; 8];
+        expected[start..start + 6].copy_from_slice(&first.to_array());
+        assert_eq!(window(start as u32, start as u32 + 6), (expected, next));
+    }
+    let empty = window(0, 0);
+    assert_eq!(empty.0, [165; 8]);
+    assert_eq!(window(8, 8), empty);
+    assert_eq!(window(3, 3), empty);
+    assert_ne!(window(0, 8).0, empty.0);
+    p.rejects("window", (seed.clone(), 5u32, 3u32));
+    p.rejects("window", (seed.clone(), 0u32, 9u32));
+    p.rejects("window", (seed, u32::MAX, u32::MAX));
+}
+
+#[test]
+fn typed_handles_preserve_open_bounds_and_the_persistent_draw() {
+    let p = Pair::new("random");
+    p.returns("ticket", (1u32, 5u64, 7u64), (6u64, 100u32));
+    p.returns(
+        "ticket",
+        (1u32, u64::MAX - 2, u64::MAX),
+        (u64::MAX - 1, 100u32),
+    );
+    let out = p.compare("ticket", (2u32, 1u64, 99u64)).unwrap();
+    let (draw, seq) =
+        <(u64, u32)>::try_from_val(p.env(), &Val::try_from_val(p.env(), &out).unwrap()).unwrap();
+    assert!((2..99).contains(&draw));
+    assert_eq!(seq, 100);
+    for (lo, hi) in [(4, 5), (11, 9), (u64::MAX, u64::MAX), (0, 0)] {
+        p.rejects("ticket", (1u32, lo, hi));
+    }
+}

@@ -8,7 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn methods(html: &str) -> impl Iterator<Item = &str> {
+pub(super) const LEGACY: &str = include_str!("../../legacy.tsv");
+
+fn methods(html: &str) -> impl Iterator<Item = (&str, bool)> {
     // Exclude trait, deref and blanket impls, even if a method has the
     // same name as an inherent one. Only declarations in this section count.
     let section = html
@@ -18,14 +20,22 @@ fn methods(html: &str) -> impl Iterator<Item = &str> {
         .split(r#"<section id="method."#)
         .skip(1)
         .filter_map(|entry| {
-            let (name, body) = entry.split_once(r#"" class="method">"#)?;
-            (!body.contains(r#"class="stab deprecated""#)
-                && !body.contains(r#"class="deprecated""#))
-            .then_some(name)
+            // Rustdoc puts the marker on the section itself when the
+            // deprecated method has no documentation (e.g. Logs::log).
+            let (name, rest) = entry.split_once(r#"" class=""#)?;
+            let (classes, body) = rest.split_once(r#"">"#)?;
+            let has_class = |key| classes.split_ascii_whitespace().any(|c| c == key);
+            if !has_class("method") {
+                return None;
+            }
+            let deprecated = has_class("deprecated")
+                || body.contains(r#"class="stab deprecated""#)
+                || body.contains(r#"class="deprecated""#);
+            Some((name, deprecated))
         })
 }
 
-fn visit(dir: &Path, all: &mut BTreeSet<String>) {
+fn visit(dir: &Path, public: &mut BTreeSet<String>, legacy: &mut BTreeSet<String>) {
     for page in fs::read_dir(dir).unwrap() {
         let page = page.unwrap();
         let path = page.path();
@@ -33,7 +43,7 @@ fn visit(dir: &Path, all: &mut BTreeSet<String>) {
         let file = file.to_str().unwrap();
         if path.is_dir() {
             if !matches!(file, "xdr" | "internal") {
-                visit(&path, all);
+                visit(&path, public, legacy);
             }
             continue;
         }
@@ -46,7 +56,12 @@ fn visit(dir: &Path, all: &mut BTreeSet<String>) {
         if !matches!(kind, "struct" | "enum" | "union" | "type") {
             continue;
         }
-        for method in methods(&fs::read_to_string(&path).unwrap()) {
+        for (method, deprecated) in methods(&fs::read_to_string(&path).unwrap()) {
+            let all = if deprecated {
+                &mut *legacy
+            } else {
+                &mut *public
+            };
             let key = format!("{ty}.{method}");
             assert!(
                 all.insert(key.clone()),
@@ -62,53 +77,44 @@ pub(super) fn check(witnesses: &BTreeMap<&str, &str>, report: bool) {
         return;
     };
     let mut public = BTreeSet::new();
-    visit(&root, &mut public);
+    let mut legacy = BTreeSet::new();
+    visit(&root, &mut public, &mut legacy);
+    assert_eq!(legacy.len(), 7, "review deprecated guest methods");
+    assert!(public.is_disjoint(&legacy));
     assert_eq!(
         public.len(),
-        572,
+        583,
         "review the rustdoc inventory and SDK version"
     );
     let other: Vec<_> = witnesses
         .keys()
         .copied()
-        .filter(|name| !public.contains(*name))
+        .filter(|name| !public.contains(*name) && !legacy.contains(*name))
         .collect();
     // Bytes::to_buffer returns this type, which has no standalone page.
     assert_eq!(other, ["BytesBuffer.as_slice"]);
 
-    let mut text = String::new();
-    let mut measured = 0;
-    for name in &public {
-        let example = match witnesses.get(name.as_str()) {
-            Some(example) => {
-                measured += 1;
-                *example
-            }
-            None => {
-                assert!(
-                    name.contains(".spec_xdr") || name.starts_with("Val."),
-                    "missing {name}"
-                );
-                "-"
-            }
-        };
-        text.push_str(&format!("{name}\t{example}\n"));
-    }
-    assert!(
-        100 * measured >= 90 * public.len(),
-        "SDK coverage fell below 90%"
-    );
-    assert!(
-        measured >= 523,
-        "a previously exercised SDK method lost its witness"
-    );
-    if report {
-        fs::write(artifacts().join("public.txt"), text).unwrap();
-        println!(
-            "Public Wasm SDK methods with typed and runtime witnesses: {measured}/{} ({:.2}%)",
-            public.len(),
-            100.0 * measured as f64 / public.len() as f64
-        );
+    for (group, file, names) in [
+        ("Public", "public.txt", &public),
+        ("Deprecated", "legacy.tsv", &legacy),
+    ] {
+        let mut text = String::new();
+        for name in names {
+            let example = witnesses
+                .get(name.as_str())
+                .unwrap_or_else(|| panic!("no typed, executed SDK witness for {name}"));
+            text.push_str(&format!("{name}\t{example}\n"));
+        }
+        if file == "legacy.tsv" {
+            assert_eq!(text, LEGACY, "review the deprecated SDK witnesses");
+        }
+        if report {
+            fs::write(artifacts().join(file), text).unwrap();
+            println!(
+                "{group} Wasm SDK methods with typed and runtime witnesses: {0}/{0} (100%)",
+                names.len()
+            );
+        }
     }
 }
 
@@ -117,9 +123,14 @@ fn deprecated_and_trait_methods_cannot_change_the_count() {
     let html = r#"<h2 id="implementations">
         <section id="method.live" class="method">active</section>
         <section id="method.old" class="method"><span class="stab deprecated"></span></section>
+        <section id="method.log" class="method deprecated"></section>
+        <section id="method.other" class="item"></section>
         <h2 id="trait-implementations">
         <section id="method.clone" class="method">trait method</section>"#;
-    assert_eq!(methods(html).collect::<Vec<_>>(), ["live"]);
+    assert_eq!(
+        methods(html).collect::<Vec<_>>(),
+        [("live", false), ("old", true), ("log", true)]
+    );
 }
 
 #[test]

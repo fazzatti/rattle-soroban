@@ -64,6 +64,14 @@ pub(super) fn host_expr(id: &str, args: Vec<Expr>, ty: Ty) -> Expr {
     Expr::call(Op::Host(id.into()), args, ty)
 }
 
+pub(super) fn token_builder(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix("soroban_sdk::token::")
+        .or_else(|| id.strip_prefix("token::"))
+        .unwrap_or(id)
+        .split_once("::")
+        .filter(|(owner, _)| matches!(*owner, "TokenArgs" | "StellarAssetArgs"))
+}
+
 fn argument_types(sig: &Signature) -> Vec<Ty> {
     sig.args.iter().map(|(_, t)| t.clone()).collect()
 }
@@ -107,12 +115,28 @@ impl Scope<'_> {
             let ty = host::ty(abi);
             let v = self.expr(
                 e,
-                if matches!(ty, Ty::Val | Ty::Vec(_) | Ty::Map(..)) {
+                if ty == Ty::Val
+                    && matches!(
+                        e,
+                        E::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(_),
+                            ..
+                        })
+                    )
+                {
+                    Some(&Ty::String)
+                } else if matches!(ty, Ty::Val | Ty::Vec(_) | Ty::Map(..)) {
                     None
                 } else {
                     Some(&ty)
                 },
             )?;
+            // The host serializes a Val. Use the same wire representation as
+            // ToXdr so a shorthand call and its SDK postcondition agree.
+            if id == "serialize_to_bytes" {
+                values.push(self.convert_sdk(v, Ty::Val, false)?);
+                continue;
+            }
             if *abi == "ExecutableTagObject" && v.ty == Ty::String {
                 values.push(host_expr("create_executable_tag", vec![v], Ty::Val));
                 continue;
@@ -169,18 +193,21 @@ impl Scope<'_> {
                 value
             });
         }
+        if matches!(id, "vec_new" | "bytes_new") {
+            return Ok(Expr::call(Op::ExplicitConstructor(id.into()), values, ret));
+        }
         Ok(host_expr(id, values, ret))
     }
 
     fn error(&self, e: &E) -> Res<Op> {
         if let Ok(v) = unsigned(e) {
-            return Ok(Op::Guard(v, None));
+            return Ok(Op::Guard(Some(v), None));
         }
         let name = path(e)?;
         if let Some((ty, case)) = name.split_once("::") {
             if let Some(Data::Enum(codes, true)) = self.defs.types.get(ty) {
                 if let Some(&n) = codes.get(case) {
-                    return Ok(Op::Guard(n, Some(ty.to_owned())));
+                    return Ok(Op::Guard(Some(n), Some(ty.to_owned())));
                 }
             }
         }
@@ -188,6 +215,12 @@ impl Scope<'_> {
     }
 
     pub(super) fn mac(&mut self, m: &syn::Macro, hint: Option<&Ty>) -> Res<Expr> {
+        if format::recognizes(&m.path) {
+            return self.format_text(m);
+        }
+        if heap::is_vec(&m.path) {
+            return self.heap_literal(m, hint);
+        }
         let name = m.path.get_ident().ok_or("unknown macro")?.to_string();
         if name == "matches" {
             return self.matches(m);
@@ -196,6 +229,15 @@ impl Scope<'_> {
             .parse_body_with(Punctuated::<E, Token![,]>::parse_terminated)
             .map_err(|e| e.to_string())?;
         let mut args = inputs.iter().collect::<Args>();
+        // SDK 30 still exports this deprecated two-expression macro.
+        // Keep the Rattle shorthand for panic_with_error! separate.
+        if name == "panic_error" {
+            if args.len() != 2 || inputs.trailing_punct() {
+                return Err("use panic_error!(&env, error)".into());
+            }
+            self.require_env(Some(args[0]))?;
+            return self.fail(args[1], hint);
+        }
         if matches!(
             name.as_str(),
             "vec" | "map" | "panic_with_error" | "assert_with_error" | "bytes" | "bytesn"
@@ -207,25 +249,20 @@ impl Scope<'_> {
             }
         }
         match name.as_str() {
+            // Deprecated by the SDK. Its test-only body is absent in
+            // production guests and does not evaluate the environment.
+            "assert_in_contract" => {
+                count(&name, args.len(), 1)?;
+                Ok(Expr::void())
+            }
             "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "log" => {
                 self.debug_only(&name, &args)
             }
             "assert_eq" | "assert_ne" => self.compare_assertion(&name, &args),
-            "panic"
-                if args.is_empty()
-                    || matches!(
-                        args.as_slice(),
-                        [E::Lit(syn::ExprLit {
-                            lit: syn::Lit::Str(_),
-                            ..
-                        })]
-                    ) =>
-            {
-                Ok(Expr::call(
-                    Op::Assert,
-                    vec![Expr::literal(Ty::Bool, 0)],
-                    hint.cloned().unwrap_or(Ty::Void),
-                ))
+            "panic" => self.panic_value(&args, hint),
+            "assert" if args.len() > 2 => {
+                let test = self.expr(args[0], Some(&Ty::Bool))?;
+                self.assertion(&name, test, &args[1..])
             }
             "require" | "ensure" | "assert" | "assert_with_error"
                 if (1..=2).contains(&args.len()) =>
@@ -245,7 +282,15 @@ impl Scope<'_> {
                         )) {
                     Op::Assert
                 } else if args.len() == 1 {
-                    Op::Guard(1, None)
+                    Op::Guard(Some(1), None)
+                } else if name == "assert_with_error" {
+                    if let Ok(op) = self.error(args[1]) {
+                        op
+                    } else {
+                        // The SDK macro evaluates its error only on failure.
+                        let fail = self.fail(args[1], None)?;
+                        return Ok(expr::select(test, Expr::void(), fail));
+                    }
                 } else {
                     self.error(args[1])?
                 };
@@ -265,25 +310,55 @@ impl Scope<'_> {
         }
     }
 
-    fn fail(&self, e: &E, hint: Option<&Ty>) -> Res<Expr> {
-        Ok(Expr::call(
-            self.error(e)?,
-            vec![Expr::literal(Ty::Bool, 0)],
-            hint.cloned().unwrap_or(Ty::Void),
-        ))
+    pub(super) fn fail(&mut self, e: &E, hint: Option<&Ty>) -> Res<Expr> {
+        self.fail_as(e, hint, None)
+    }
+
+    pub(super) fn fail_as(
+        &mut self,
+        e: &E,
+        hint: Option<&Ty>,
+        declared: Option<&syn::Type>,
+    ) -> Res<Expr> {
+        let mut args = vec![Expr::literal(Ty::Bool, 0)];
+        let op = if let Ok(op) = self.error(e) {
+            if let Some(ty) = declared {
+                let expected = self.defs.names.parse(ty)?;
+                if !matches!(&op,Op::Guard(_,Some(name)) if expected==Ty::Named(name.clone())) {
+                    return Err("wrong panic_with_error type argument".into());
+                }
+            }
+            op
+        } else {
+            let error = self.service_argument(e, declared)?;
+            if !error.ty.contract_error(self.defs) {
+                return Err(
+                    "expected a contract error code, #[contracterror] value or SDK Error".into(),
+                );
+            }
+            let name = match &error.ty {
+                Ty::Named(name) => Some(name.clone()),
+                _ => None,
+            };
+            args.push(error);
+            Op::Guard(None, name)
+        };
+        Ok(Expr::call(op, args, hint.cloned().unwrap_or(Ty::Void)))
     }
 
     pub(super) fn call(&mut self, id: &str, mut args: Args, hint: Option<&Ty>) -> Res<Expr> {
+        let id = self.qualified_method(id, &mut args)?.unwrap_or(id);
         let id = match id.split_once("::") {
-            Some((ns, method))
-                if ((ns == "Self" && self.associated)
-                    || self.defs.contract.as_deref() == Some(ns))
-                    && self.defs.associated.contains(method) =>
-            {
-                method
-            }
+            Some((ns, method)) if self.owns(ns, method) => method,
             _ => id,
         };
+        if self.defs.helpers.contains_key(id) {
+            if self.defs.environments.contains_key(id) {
+                self.require_env(args.first().copied())?;
+                args.remove(0);
+            }
+            return self.helper(id, args);
+        }
         if let Some(sig) = self.defs.functions.get(id) {
             if id == "__constructor" || id == "__check_auth" {
                 return Err(format!("cannot call reserved entry {id}"));
@@ -292,37 +367,110 @@ impl Scope<'_> {
                 self.require_env(args.first().copied())?;
                 args.remove(0);
             }
-            let values = self.many(id, &args, &argument_types(sig))?;
+            let sig = sig.rust_call(id, self.defs)?;
+            let values = self.rust_arguments(id, &args, &sig.args)?;
             let mut code: Code = values.into_iter().flat_map(|v| v.code).collect();
-            code.push(Step::Invoke(id.to_owned()));
-            return Ok(Expr {
-                ty: sig.ret.clone(),
-                code,
-            });
+            let ty = sig.ret.clone();
+            code.push(self.instances.rust_invoke(id, sig));
+            return Ok(Expr { ty, code });
+        }
+        if let Some(name) = id.strip_prefix("soroban_sdk::Error::").or_else(|| {
+            id.strip_prefix("Error::")
+                .filter(|_| !self.defs.types.contains_key("Error"))
+        }) {
+            return self.sdk_error(name, &args);
+        }
+        if !self.defs.types.contains_key("AddressPayload") {
+            if let Some(v) = self.payload_call(id, &args)? {
+                return Ok(v);
+            }
         }
         if let Some((ns, method)) = id.split_once("::") {
+            if let Some(fields) = self.defs.names.solidity.get(ns) {
+                if method == "abi_decode" {
+                    return self.sol_decode(ns, fields, args);
+                }
+            }
             if let Some(kind) = Wrapper::parse(ns) {
                 return self.wrapper(kind, method, args);
             }
         }
-        if let Some((kind @ ("TokenArgs" | "StellarAssetArgs"), method)) = id
-            .strip_prefix("soroban_sdk::token::")
-            .or_else(|| id.strip_prefix("token::"))
-            .unwrap_or(id)
-            .split_once("::")
+        let core = id
+            .strip_prefix("core::")
+            .or_else(|| id.strip_prefix("std::"))
+            .unwrap_or(id);
+        if let Some(id) = core.strip_prefix("str::") {
+            return self.str_function(id, args, hint);
+        }
+        if let Some(id) = core.strip_prefix("mem::") {
+            return self.mem_call(id, &args);
+        }
+        if let Some(op @ ("min" | "max")) = core.strip_prefix("cmp::") {
+            count(op, args.len(), 2)?;
+            let left = self.expr(args[0], hint)?;
+            let right = self.expr(args[1], Some(&left.ty))?;
+            return self.arithmetic(op, left, right);
+        }
+        if let Some(id) = id.strip_prefix("xdr::int128_helpers::") {
+            return self.xdr_helper(id, &args);
+        }
+        if let Some((owner, method)) = id
+            .rsplit_once("::")
+            .filter(|(_, name)| name.starts_with("spec_xdr"))
         {
-            let (types, _) = token(method, kind)?;
-            let values = self.many(id, &args, &types)?;
-            return Ok(if types.is_empty() {
-                Expr::void()
+            let owner = if owner == "Self" {
+                self.associated.as_deref().unwrap_or(owner)
             } else {
-                Expr::call(Op::Pack(vec![]), values, Ty::Tuple(types))
-            });
+                owner
+            };
+            let bytes = if let Some(data) = self.sdk_spec(owner, method) {
+                Some(data.to_vec())
+            } else {
+                self.defs.generated_spec(owner, method)?
+            };
+            if let Some(bytes) = bytes {
+                count(id, args.len(), 0)?;
+                let n = bytes.len() as u32;
+                return Ok(Expr::call(Op::Data(bytes), vec![], Ty::BytesN(n))
+                    .array_view(Ty::Array(Box::new(Ty::U8), n)));
+            }
+        }
+        if let Some(sig) = self.defs.builders.get(id) {
+            return self.argument_tuple(id, &args, argument_types(sig));
+        }
+        if let Some((kind, method)) = token_builder(id) {
+            let (types, _) = token(method, kind)?;
+            return self.argument_tuple(id, &args, types);
         }
         if let Some(name) = id.strip_suffix("::default") {
             count(id, args.len(), 0)?;
-            let ty = Ty::simple(name).unwrap_or_else(|| Ty::Named(name.into()));
+            if name == "Default" || (name == "Option" && matches!(hint, Some(Ty::Option(_)))) {
+                return self
+                    .defs
+                    .default_value(hint.ok_or("provide the target type of Default::default")?);
+            }
+            // A contract's own error enum can also be named Error.
+            let ty = Ty::local_primitive(name)
+                .filter(|_| !self.defs.enum_defaults.contains_key(name))
+                .unwrap_or_else(|| self.defs.names.record(name));
             return self.defs.default_value(&ty);
+        }
+        if let Some(method) = id
+            .strip_prefix("soroban_sdk::")
+            .unwrap_or(id)
+            .strip_prefix("Val::")
+        {
+            return self.val_constructor(method, &args);
+        }
+        if matches!(
+            id,
+            "core::array::from_fn" | "array::from_fn" | "std::array::from_fn"
+        ) {
+            count(id, args.len(), 1)?;
+            let Some(Ty::Array(_, n)) = hint else {
+                return Err("annotate the array returned by from_fn".into());
+            };
+            return self.array_generate(None, *n, args[0], hint);
         }
         if id == "old" && self.spec && args.len() == 1 {
             let v = self.expr(args[0], hint)?;
@@ -336,11 +484,33 @@ impl Scope<'_> {
                 .ok_or("response needs an earlier calls clause")?;
             return Ok(Expr::one(t.clone(), Step::Response(index)));
         }
+        if id == "Symbol::short" {
+            count(id, args.len(), 1)?;
+            return self.short_symbol(args[0]);
+        }
+        if id == "String::from_slice" {
+            // SDK 30 retains this hidden, deprecated alias of from_str.
+            count(id, args.len(), 2)?;
+            self.service_receiver("Env", args[0])?;
+            if matches!(
+                args[1],
+                E::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(_),
+                    ..
+                })
+            ) {
+                return self.expr(args[1], Some(&Ty::String));
+            }
+            let text = self.expr(args[1], None)?;
+            if !matches!(text.ty, Ty::Text(_)) {
+                return Err("String::from_slice expects &str".into());
+            }
+            return text.expect(&Ty::String);
+        }
         if matches!(
             id,
             "Vec::from_array"
                 | "Vec::from_slice"
-                | "Vec::from_iter"
                 | "Map::from_array"
                 | "Bytes::from_array"
                 | "Bytes::from_slice"
@@ -348,13 +518,16 @@ impl Scope<'_> {
         ) {
             count(id, args.len(), 2)?;
             self.require_env(Some(args[0]))?;
+            if id == "Vec::from_slice" {
+                return self.sdk_vec_slice(args[1], hint);
+            }
             let kind = match id.split_once("::").unwrap().0 {
                 "Vec" => "vec",
                 "Map" => "map",
                 "Bytes" => "bytes",
                 _ => "bytesn",
             };
-            return self.array_literal(kind, args[1], hint);
+            return self.array_input(kind, args[1], hint, true);
         }
         if matches!(
             id,
@@ -365,7 +538,6 @@ impl Scope<'_> {
                 | "Vec::new"
                 | "Map::new"
                 | "Bytes::new"
-                | "String::from_bytes"
                 | "I256::min_value"
                 | "I256::max_value"
                 | "U256::min_value"
@@ -385,30 +557,36 @@ impl Scope<'_> {
             args.remove(0);
         }
         match (id, args.as_slice(), hint) {
-            ("Some", [e], _) => {
-                let inner = if let Some(Ty::Option(t)) = hint {
-                    Some(&**t)
-                } else {
-                    None
-                };
-                let v = self.expr(e, inner)?;
-                let ty = Ty::Option(Box::new(v.ty.clone()));
+            ("Some" | "Option::Some", [e], _) => {
+                let target = hint.filter(|t| matches!(t, Ty::Option(_) | Ty::LocalOption(_)));
+                let v = self.expr(e, target.map(|ty| outcomes::parts(ty).unwrap().0))?;
+                let ty = target.cloned().unwrap_or_else(|| v.ty.clone().optional());
                 ty.valid(self.defs)?;
-                return Ok(Expr::call(Op::Wrap, vec![v], ty));
+                return Ok(outcomes::wrap(v, &ty));
             }
-            ("Ok", [e], Some(t @ Ty::Result(ok, _))) => {
+            ("Ok" | "Result::Ok", [e], Some(t @ (Ty::Result(ok, _) | Ty::LocalResult(ok, _)))) => {
                 let v = self.expr(e, Some(ok))?;
-                return Ok(Expr::call(Op::Wrap, vec![v], t.clone()));
+                return Ok(outcomes::wrap(v, t));
             }
-            ("Err", [e], Some(t @ Ty::Result(_, err))) => {
+            (
+                "Err" | "Result::Err",
+                [e],
+                Some(t @ (Ty::Result(_, err) | Ty::LocalResult(_, err))),
+            ) => {
                 let error = self.expr(e, Some(err))?;
-                return Ok(Expr::call(Op::Failure, vec![error], t.clone()));
+                return Ok(outcomes::absent(Some(error), t));
             }
             ("Vec::new", [], Some(t @ Ty::Vec(_))) => {
-                return Ok(host_expr("vec_new", vec![], t.clone()))
+                if !self.defs.contracts.is_empty() {
+                    self.defs.collection_safe(t)?;
+                }
+                return Ok(host_expr("vec_new", vec![], t.clone()));
             }
             ("Map::new", [], Some(t @ Ty::Map(..))) => {
-                return Ok(host_expr("map_new", vec![], t.clone()))
+                if !self.defs.contracts.is_empty() {
+                    self.defs.collection_safe(t)?;
+                }
+                return Ok(host_expr("map_new", vec![], t.clone()));
             }
             ("Bytes::new", [], _) => return Ok(host_expr("bytes_new", vec![], Ty::Bytes)),
             ("Duration::from_seconds" | "Timepoint::from_unix", [e], _) => {
@@ -457,7 +635,14 @@ impl Scope<'_> {
                     t.clone(),
                 ));
             }
-            ("String::from_bytes", [e], _) => {
+            ("String::from_bytes", [env, data], _) => {
+                self.service_receiver("Env", env)?;
+                // Soroban String::from_bytes copies all octets, including
+                // malformed UTF-8. Rust str::from_utf8 checks remain separate.
+                let bytes = self.native_slice(data, Ty::U8)?.array_view(Ty::Bytes);
+                return Ok(host_expr("bytes_to_string", vec![bytes], Ty::String));
+            }
+            ("String::from_bytes", [e], _) if self.defs.contracts.is_empty() => {
                 return Ok(host_expr(
                     "bytes_to_string",
                     vec![self.expr(e, Some(&Ty::Bytes))?],
@@ -499,7 +684,18 @@ impl Scope<'_> {
                     if id.contains("min") { min } else { max },
                 ));
             }
-            ("Symbol::new", [e], _) => return self.expr(e, Some(&Ty::Symbol)),
+            ("Symbol::new", [e], _) => {
+                // Keep compile-time validation for literal names. SDK
+                // conversion of a runtime str instead validates its bytes.
+                if matches!(borrows::strip(e), E::Lit(_)) {
+                    return self.expr(e, Some(&Ty::Symbol));
+                }
+                let source = owned_text::view(self.expr(e, None)?);
+                return match source.ty {
+                    Ty::Text(_) => self.convert_sdk(source, Ty::Symbol, false),
+                    _ => source.expect(&Ty::Symbol),
+                };
+            }
             ("String::from_str", [e], _) => return self.expr(e, Some(&Ty::String)),
             _ => {}
         }
@@ -521,33 +717,57 @@ impl Scope<'_> {
             ));
         }
         if let Some(Data::TupleStruct(fields)) = self.defs.types.get(id) {
-            let types = fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
+            let ty = self.defs.names.record(id).local(self.defs);
+            let types = fields
+                .iter()
+                .map(|(_, t)| self.defs.record_member(&ty, t))
+                .collect::<Vec<_>>();
             return Ok(Expr::call(
                 Op::Pack(vec![]),
                 self.many(id, &args, &types)?,
-                Ty::Named(id.into()),
+                ty,
             ));
         }
         if let Some(Data::Union(cases)) = self.defs.types.get(ns) {
             let fields = cases
                 .get(method)
                 .ok_or_else(|| format!("unknown variant {id}"))?;
-            return Ok(Expr::call(
-                Op::Variant(method.into()),
-                self.many(id, &args, fields)?,
-                Ty::Named(ns.into()),
-            ));
+            let ty = Ty::Named(ns.into()).local(self.defs);
+            let values =
+                if id == "ContractExecutable::Wasm" && fields.as_slice() == [Ty::BytesN(32)] {
+                    count(id, args.len(), 1)?;
+                    vec![self.executable_hash(args[0])?]
+                } else {
+                    let types = fields
+                        .iter()
+                        .map(|t| self.defs.record_member(&ty, t))
+                        .collect::<Vec<_>>();
+                    self.many(id, &args, &types)?
+                };
+            return Ok(Expr::call(Op::Variant(method.into()), values, ty));
         }
         if ns == "env" && matches!(method, "invoke_contract" | "try_invoke_contract") {
             let params = [Ty::Address, Ty::Symbol, Ty::Vec(Box::new(Ty::Val))];
             let values = self.many(id, &args, &params)?;
             let fallible = method.starts_with("try_");
+            // Ordinary calls check fixed widths inside a selected
+            // Option, Result or tuple. SDK containers stay lazy. A
+            // try_call leaves the word untouched until the success arm.
+            let bytes = hint
+                .filter(|_| !fallible)
+                .and_then(|t| t.client_bytes().map(|wire| (t, wire)));
+            let custom = hint.filter(|t| !fallible && self.defs.guest_read(t));
             let ret = if fallible {
                 Ty::Result(Box::new(Ty::Val), Box::new(Ty::Error))
+            } else if custom.is_some() {
+                Ty::Val
+            } else if let Some((_, wire)) = &bytes {
+                wire.clone()
             } else {
                 hint.cloned().unwrap_or(Ty::Val)
             };
-            return Ok(Expr::call(
+            ret.require_abi_width()?;
+            let external = Expr::call(
                 Op::External(Invocation {
                     method: None,
                     fallible,
@@ -555,7 +775,14 @@ impl Scope<'_> {
                 }),
                 values,
                 ret,
-            ));
+            );
+            if let Some(ty) = custom {
+                return self.convert_sdk(external, ty.clone(), false);
+            }
+            return Ok(match bytes {
+                Some((t, _)) if !self.spec => external.array_view(t.clone()),
+                _ => external,
+            });
         }
         if matches!(
             ns,
@@ -571,45 +798,57 @@ impl Scope<'_> {
                 hint,
             );
         }
-        if ns == "token"
-            || self
-                .defs
-                .clients
-                .keys()
-                .any(|k| k.starts_with(&format!("{ns}::")))
-        {
+        if ns == "token" {
             return self.client_method(ns, method, args, None);
         }
-        if let Some(t) = Ty::simple(ns).filter(|t| t.integer().is_some()) {
+        if ns == "char" {
+            return self.char_function(method, args, hint);
+        }
+        if let Some(t) = Ty::local_primitive(ns).filter(|t| t.integer().is_some()) {
+            // Ordinary From calls have already resolved through the Rust or
+            // SDK trait implementation. The named constructors below take
+            // exactly the integer type given by their suffix.
             if matches!(
                 method,
-                "from"
-                    | "from_u32"
-                    | "from_i32"
-                    | "from_u64"
-                    | "from_i64"
-                    | "from_i128"
-                    | "from_u128"
+                "from_u32" | "from_i32" | "from_u64" | "from_i64" | "from_i128" | "from_u128"
             ) && args.len() == 1
             {
                 let src = self.expr(
                     args[0],
                     Ty::simple(method.trim_start_matches("from_")).as_ref(),
                 )?;
-                if src.ty.integer().is_some() {
-                    if matches!((&src.ty, &t), (Ty::I32, Ty::I256) | (Ty::U32, Ty::U256)) {
-                        if let [Step::Call(Call {
-                            op: Op::Literal(n), ..
-                        })] = &*src.code
-                        {
-                            return Ok(Expr::literal(t, n));
-                        }
+                if matches!((&src.ty, &t), (Ty::I32, Ty::I256) | (Ty::U32, Ty::U256)) {
+                    if let [Step::Call(Call {
+                        op: Op::Literal(n), ..
+                    })] = &*src.code
+                    {
+                        return Ok(Expr::literal(t, n));
                     }
-                    return Ok(Expr::call(Op::Convert, vec![src], t));
+                }
+                return Ok(Expr::call(Op::Convert, vec![src], t));
+            }
+            if t.primitive() {
+                if let Some(value) = self.integer_function(&t, method, &args)? {
+                    return Ok(value);
+                }
+                // Also accept the Rust associated-function spelling, e.g.
+                // u64::checked_add(x, y), without an implicit receiver.
+                if let Some((receiver, rest)) = args.split_first() {
+                    let x = self.expr(receiver, Some(&t))?;
+                    return self.method(x, method, rest.to_vec(), hint);
                 }
             }
         }
         Err(format!("unknown function {id}"))
+    }
+
+    fn argument_tuple(&mut self, id: &str, args: &Args, types: Vec<Ty>) -> Res<Expr> {
+        let values = self.many(id, args, &types)?;
+        Ok(if types.is_empty() {
+            Expr::void()
+        } else {
+            Expr::call(Op::Pack(vec![]), values, Ty::Tuple(types))
+        })
     }
 
     pub(super) fn client_method(
@@ -632,24 +871,82 @@ impl Scope<'_> {
                 token(method, ns)?
             };
             let generated = target.is_some();
+            let invoke_error = client.and_then(|sig| sig.client_error(self.defs));
+            let wire = client.and_then(|sig| sig.client_wire_reply(self.defs));
+            let inputs = types
+                .iter()
+                .map(|t| client.and_then(|sig| sig.client_input(t, self.defs)))
+                .collect::<Vec<_>>();
+            if !generated
+                && (invoke_error.is_some() || wire.is_some() || inputs.iter().any(Option::is_some))
+            {
+                return Err(format!(
+                    "use {ns}::new with a generated client for local SDK conversions"
+                ));
+            }
+            let mut operands = vec![];
             let values = if let Some(target) = target {
-                let mut values = vec![target];
-                values.extend(self.many(&id, &args, &types)?);
+                count(&id, args.len(), types.len())?;
+                // Rust evaluates the receiver and every actual argument
+                // before entering the generated method. A private IntoVal
+                // may read or write storage, even on a try_* call. Save
+                // the operands first and encode them once in source order.
+                let capture = inputs.contains(&Some(Ty::Val));
+                let mut values = vec![if capture {
+                    self.save(target, &mut operands)
+                } else {
+                    target
+                }];
+                for ((arg, ty), input) in args.iter().zip(&types).zip(inputs) {
+                    let encode = input == Some(Ty::Val);
+                    let value = match input {
+                        Some(Ty::String) => {
+                            let text = self.expr(arg, None)?;
+                            if !matches!(text.ty, Ty::Text(_))
+                                || matches!(borrows::strip(arg), E::Index(_))
+                            {
+                                return Err(format!("{id} expected a borrowed &str"));
+                            }
+                            text.expect(&Ty::String)?
+                        }
+                        Some(Ty::Bytes) => self.native_slice(arg, Ty::U8)?.array_view(Ty::Bytes),
+                        Some(Ty::Val) | None => self.expr(arg, Some(ty))?,
+                        Some(wire) => self.expr(arg, Some(ty))?.array_view(wire),
+                    };
+                    let value = if capture {
+                        self.save(value, &mut operands)
+                    } else {
+                        value
+                    };
+                    values.push(if encode {
+                        self.convert_sdk(value, Ty::Val, false)?
+                    } else {
+                        value
+                    });
+                }
                 values
             } else {
                 types.insert(0, Ty::Address);
                 self.many(&id, &args, &types)?
             };
-            // SDK clients unwrap a declared Result<T, E> on a normal call.
-            // The Rattle static shorthand keeps its original wire-level type.
+            // An alias of Result<T,E> is the entire successful payload
+            // for SDK clients, so try_* uses the default SDK Error. Keep
+            // the Rattle static shorthand's original wire-level behavior.
+            let unpack = if generated {
+                client.is_some_and(|sig| sig.client_result)
+            } else {
+                fallible
+            };
             let (value, error) = match ret {
-                Ty::Result(ok, err) if generated || fallible => (*ok, *err),
+                Ty::Result(ok, err) | Ty::LocalResult(ok, err) if unpack => {
+                    (*ok, invoke_error.unwrap_or(*err))
+                }
                 ty => (ty, Ty::Error),
             };
             let ret = match (generated, fallible) {
                 (true, true) => Ty::Result(Box::new(Ty::Val), Box::new(Ty::Error)),
                 (false, true) => Ty::Result(Box::new(value.clone()), Box::new(Ty::Error)),
-                (_, false) => value.clone(),
+                (_, false) => wire.clone().unwrap_or_else(|| value.clone()),
             };
             let call = Expr::call(
                 Op::External(Invocation {
@@ -660,8 +957,17 @@ impl Scope<'_> {
                 values,
                 ret,
             );
+            let call = pattern::append(operands, call);
             return if generated && fallible && !self.spec {
                 self.attempted(call, value, error)
+            } else if !fallible && !self.spec && wire == Some(Ty::Val) {
+                // Preserve the raw response in a calls clause. The body
+                // decodes once and traps if the client's FromVal fails.
+                self.convert_sdk(call, value, false)
+            } else if !fallible && !self.spec && wire.is_some() {
+                // The wire check has validated tag and length on every
+                // present payload. None has the same representation.
+                Ok(call.array_view(value))
             } else {
                 Ok(call)
             };
@@ -678,8 +984,36 @@ impl Scope<'_> {
     ) -> Res<Expr> {
         use Ty::*;
         let ty = recv.ty.clone();
+        if id == "borrow" && args.is_empty() {
+            if let Some(target) = hint.filter(|t| self.defs.borrowable(&recv.ty, t)) {
+                return self.borrow_as(recv, target);
+            }
+        }
+        if (matches!(ty, Text(_)) || ty.string_storage())
+            && matches!(id, "replace" | "replacen" | "repeat")
+        {
+            return self.allocate_text(recv, id, args, None);
+        }
+        if args.is_empty() {
+            match id {
+                "to_string" if matches!(ty, Text(_) | Char | Bool) || ty.string_storage() => {
+                    return self.own_value(recv)
+                }
+                "to_owned" if matches!(ty, Text(_) | OwnedText) => return self.own_value(recv),
+                "to_owned" if matches!(ty, BoxedText | CowText) => return Ok(recv),
+                _ => {}
+            }
+        }
+        if matches!(ty, HeapMap(..) | HeapSet(_)) {
+            return self.tree_method(recv, id, args);
+        }
+        if matches!(ty, SolStruct(_)) && id == "abi_encode" {
+            count(id, args.len(), 0)?;
+            return Ok(recv.array_view(HeapVec(Box::new(U8))));
+        }
         let id = match id {
             "unwrap_optimized" => "unwrap",
+            "expect_optimized" => "expect",
             "first" => "front",
             "last" => "back",
             "first_unchecked" => "front_unchecked",
@@ -692,14 +1026,97 @@ impl Scope<'_> {
         } else {
             args
         };
+        if id == "to_xdr" {
+            count(id, args.len(), 0)?;
+            // The SDK blanket implementation serializes the IntoVal
+            // representation, including local options, slices and arrays.
+            let wire = self.convert_sdk(recv, Val, false)?;
+            return Ok(host_expr("serialize_to_bytes", vec![wire], Bytes));
+        }
         if id == "clone" && args.is_empty() {
             return Ok(recv);
+        }
+        if let BytesBuffer(capacity) = ty {
+            return match (id, args.as_slice()) {
+                ("as_slice" | "borrow", []) => Ok(recv.array_view(Slice(Box::new(U8), capacity))),
+                _ => Err(format!(
+                    "use as_slice() to access a BytesBuffer before {id}"
+                )),
+            };
+        }
+        if matches!(ty, Boxed(_) | Pinned(_)) {
+            if id == "into_vec" && boxed::slice_type(&ty) {
+                count(id, args.len(), 0)?;
+                let item = boxed::target(&ty).sequence().unwrap().0;
+                return Ok(recv.array_view(heap::ty(item)));
+            }
+            return self.method(boxed::peel(recv), id, args, hint);
+        }
+        if let Some(out) = self.ordering_method(&recv, id, &args)? {
+            return Ok(out);
+        }
+        if matches!(ty, NonZero(_)) {
+            return self.nonzero_method(recv, id, args, hint);
+        }
+        if ty.arithmetic_wrapper().is_some() {
+            return self.word_method(recv, id, args);
+        }
+        if ty == Error && matches!(id, "get_code" | "is_type" | "is_code") {
+            return self.error_query(recv, id, &args);
+        }
+        if ty == ParseIntError && id == "kind" {
+            count(id, args.len(), 0)?;
+            return Ok(recv.array_view(IntErrorKind));
+        }
+        if id == "escape_ascii" || id == "utf8_chunks" {
+            return Err(
+                "consume the escaped byte or UTF-8 chunk iterator with a loop or a terminal".into(),
+            );
+        }
+        if ty == Surrogate && id == "unpaired_surrogate" {
+            count(id, args.len(), 0)?;
+            return Ok(recv.array_view(Ty::U16));
+        }
+        if ty == Char {
+            return self.char_method(recv, id, args);
+        }
+        if ty.string_storage() || ty == FromUtf8Error {
+            return self.owned_method(recv, id, args, hint);
+        }
+        if matches!(ty, Text(_) | Utf8Chunk(_) | Utf8Error) {
+            return self.text_method(recv, id, args, hint);
+        }
+        if let BinaryHeap(t) = ty {
+            return match id {
+                "peek" => self.array_method(recv, "front", args, hint),
+                "len" | "is_empty" => self.array_method(recv, id, args, hint),
+                "as_slice" if args.is_empty() => Ok(recv.array_view(Ty::Slice(t, u32::MAX))),
+                _ => Err(format!("unsupported BinaryHeap operation {id}")),
+            };
+        }
+        if matches!(ty, HeapList(_)) {
+            if !matches!(id, "len" | "is_empty" | "front" | "back") {
+                return Err(format!("unsupported LinkedList operation {id}"));
+            }
+            return self.array_method(recv, id, args, hint);
+        }
+        if matches!(ty, HeapDeque(_)) {
+            if !matches!(
+                id,
+                "len" | "is_empty" | "front" | "back" | "get" | "get_unchecked"
+            ) {
+                return Err(format!("unsupported VecDeque operation {id}"));
+            }
+            return self.array_method(recv, id, args, hint);
+        }
+        if matches!(ty, Array(..) | Slice(..) | HeapVec(_)) {
+            return self.array_method(recv, id, args, hint);
         }
         if let Curve(kind) = ty {
             return self.wrapper_method(kind, recv, id, args);
         }
-        if let LocalResult(ok, err) = &ty {
-            return self.local_method(recv, id, args, ok, err);
+        if let Some(v) = self.combinator(&recv, id, &args, hint, views::View::Owned)? {
+            return Ok(v);
         }
         if matches!(
             (&ty, id),
@@ -715,27 +1132,48 @@ impl Scope<'_> {
         ) {
             return self.try_lookup(recv, id, args);
         }
+        // SDK get/first/last unwrap the conversion Result only. The
+        // checked forms still return None without decoding when absent.
+        if matches!(&ty, Vec(t) | Map(_, t) if self.defs.guest_item(t)) {
+            let lookup = match id {
+                "get" => Some("try_get"),
+                "get_unchecked" => Some("try_get_unchecked"),
+                "front" => Some("try_first"),
+                "front_unchecked" => Some("try_first_unchecked"),
+                "back" => Some("try_last"),
+                "back_unchecked" => Some("try_last_unchecked"),
+                _ => None,
+            };
+            if let Some(lookup) = lookup {
+                let reply = self.try_lookup(recv, lookup, args)?;
+                return self.method(reply, "unwrap", vec![], hint);
+            }
+        }
         if let (Vec(t), "binary_search", [key]) = (&ty, id, args.as_slice()) {
-            let value = self.expr(key, Some(t))?;
+            let value = self.search_argument(key, t)?;
             return self.search(recv, value);
         }
         if let (Result(_, error), "unwrap_err", []) = (&ty, id, args.as_slice()) {
             return Ok(Expr::call(Op::UnwrapError, vec![recv], *error.clone()));
         }
-        if let (Option(t), "ok_or", [e]) = (&ty, id, args.as_slice()) {
-            let error = self.expr(e, None)?;
-            let ret = Result(t.clone(), Box::new(error.ty.clone()));
+        if let (Option(t) | LocalOption(t), "ok_or", [e]) = (&ty, id, args.as_slice()) {
+            let hint = hint.and_then(outcomes::parts).and_then(|(_, e)| e);
+            let error = self.expr(e, hint)?;
+            let ret = (**t).clone().outcome(Some(&error.ty), self.defs);
             ret.valid(self.defs)?;
             // ok_or evaluates its argument even when the option is present.
             let mut code = vec![];
             let value = self.save(recv, &mut code);
             let error = self.save(error, &mut code);
-            let test = Expr::call(Op::IsSome, vec![value.clone()], Bool);
-            let inner = Expr::call(Op::Unwrap, vec![value], *t.clone());
-            let yes = Expr::call(Op::Wrap, vec![inner], ret.clone());
-            let no = Expr::call(Op::Failure, vec![error], ret.clone());
+            let test = outcomes::present(&value);
+            let inner = outcomes::get(&value, t);
+            let yes = outcomes::wrap(inner, &ret);
+            let no = outcomes::absent(Some(error), &ret);
             code.extend(expr::branch(test, yes, no)?.code);
             return Ok(Expr { ty: ret, code });
+        }
+        if outcomes::packed(&ty) {
+            return self.packed_method(recv, id, args);
         }
         if let Option(t) | Result(t, _) = &ty {
             match (id, args.as_slice()) {
@@ -762,10 +1200,16 @@ impl Scope<'_> {
                     return Ok(Expr::call(Op::Unwrap, vec![value], *t.clone()));
                 }
                 ("unwrap_or_default", []) => {
-                    return Ok(Expr::call(
-                        Op::Or,
-                        vec![recv, self.defs.default_value(t)?],
-                        *t.clone(),
+                    let fallback = self.defs.default_value(t)?;
+                    if combinators::allocation_free_default(&fallback) {
+                        return Ok(Expr::call(Op::Or, vec![recv, fallback], *t.clone()));
+                    }
+                    // The success arm must not allocate the unused default.
+                    let mut code = vec![];
+                    let item = self.save(recv, &mut code);
+                    return Ok(pattern::append(
+                        code,
+                        expr::select(outcomes::present(&item), outcomes::get(&item, t), fallback),
                     ));
                 }
                 ("unwrap_or", [e]) => {
@@ -815,7 +1259,7 @@ impl Scope<'_> {
             (Vec(_), "to_vals", []) => {
                 return Ok(Expr::call(Op::Convert, vec![recv], Vec(Box::new(Val))))
             }
-            (Vec(_) | Bytes, "slice", [E::Range(range)]) => return self.slice(recv, range),
+            (Vec(_) | Bytes, "slice", [range]) => return self.sdk_slice(recv, range),
             (Vec(_) | Map(..) | Bytes | BytesN(_) | String | Symbol, "is_empty", []) => {
                 let size = self.method(recv, "len", vec![], Some(&U32))?;
                 return self.arithmetic("==", size, Expr::literal(U32, 0));
@@ -828,7 +1272,7 @@ impl Scope<'_> {
                 };
                 let index = host_expr(
                     search,
-                    vec![recv, self.expr(e, Some(t))?],
+                    vec![recv, self.search_argument(e, t)?],
                     Option(Box::new(U32)),
                 );
                 return if id == "contains" {
@@ -850,12 +1294,12 @@ impl Scope<'_> {
                 let (n, elem) = match &ty {
                     Map(k, t) => (*k.clone(), *t.clone()),
                     Vec(t) => (U32, *t.clone()),
-                    _ => (U32, U32),
+                    _ => (U32, self.byte_item_type()),
                 };
 
                 let mut inputs = vec![recv];
                 let types = if id == "get" { vec![n] } else { vec![] };
-                inputs.extend(self.many(id, &args, &types)?);
+                inputs.extend(self.collection_args(id, &args, &types)?);
                 let value = Expr::optional(Optional::Lookup(name, elem), inputs);
                 value.ty.valid(self.defs)?;
                 return Ok(value);
@@ -873,27 +1317,49 @@ impl Scope<'_> {
                     host_expr("get_address_executable", vec![recv], Option(Box::new(Val)));
                 return Ok(Expr::call(Op::IsSome, vec![executable], Bool));
             }
-            (Address, "executable") if self.defs.contract.is_some() => {
-                ("get_address_executable", vec![], Option(Box::new(Val)))
+            (Address, "executable") if !self.defs.contracts.is_empty() => {
+                let inner = if self.defs.origins.sdk_type("Executable") {
+                    Named("Executable".into())
+                } else {
+                    Val
+                };
+                ("get_address_executable", vec![], Option(Box::new(inner)))
             }
             (Address, "executable") => ("get_address_executable", vec![], Val),
             (MuxedAddress, "address") => ("get_address_from_muxed_address", vec![], Address),
             (MuxedAddress, "id") => ("get_id_from_muxed_address", vec![], Option(Box::new(U64))),
             (MuxedAddress, "to_strkey") => ("muxed_address_to_strkey", vec![], String),
             (String, "len") => ("string_len", vec![], U32),
+            (String, "as_bytes") if args.is_empty() => {
+                if let [Step::Call(Call {
+                    op: Op::Data(data), ..
+                })] = recv.code.as_slice()
+                {
+                    return Ok(Expr::call(
+                        Op::Data(data.clone()),
+                        vec![],
+                        BytesN(data.len() as u32),
+                    ));
+                }
+                ("string_to_bytes", vec![], Bytes)
+            }
             (String, "to_bytes") => ("string_to_bytes", vec![], Bytes),
             (Symbol, "len") => ("symbol_len", vec![], U32),
             (Bytes | BytesN(_), "to_string") => ("bytes_to_string", vec![], String),
             (Bytes | BytesN(_), "len") => ("bytes_len", vec![], U32),
             (Bytes | BytesN(_), "get_unchecked") => ("bytes_get", vec![U32], U32),
-            (Bytes | BytesN(_), "set") => ("bytes_put", vec![U32, U32], ty.clone()),
-            (Bytes | BytesN(_), "push_back") => ("bytes_push", vec![U32], Bytes),
+            (Bytes | BytesN(_), "set") => {
+                ("bytes_put", vec![U32, self.byte_item_type()], ty.clone())
+            }
+            (Bytes | BytesN(_), "push_back") => ("bytes_push", vec![self.byte_item_type()], Bytes),
             (Bytes | BytesN(_), "append") => ("bytes_append", vec![Bytes], Bytes),
             (Bytes | BytesN(_), "slice") => ("bytes_slice", vec![U32, U32], Bytes),
             (Bytes | BytesN(_), "front_unchecked") => ("bytes_front", vec![], U32),
             (Bytes | BytesN(_), "back_unchecked") => ("bytes_back", vec![], U32),
             (Bytes | BytesN(_), "pop_back") => ("bytes_pop", vec![], Bytes),
-            (Bytes | BytesN(_), "insert") => ("bytes_insert", vec![U32, U32], Bytes),
+            (Bytes | BytesN(_), "insert") => {
+                ("bytes_insert", vec![U32, self.byte_item_type()], Bytes)
+            }
             (Bytes | BytesN(_), "remove") => ("bytes_del", vec![U32], Bytes),
             (Vec(_), "to_shuffled") => ("prng_vec_shuffle", vec![], ty.clone()),
             (Vec(_), "len") => ("vec_len", vec![], U32),
@@ -930,11 +1396,28 @@ impl Scope<'_> {
                 return Ok(Expr::call(Op::Convert, vec![recv], U64))
             }
             (BytesN(32), "to_bytes") if args.is_empty() && self.is_digest(&recv) => {
-                return Ok(recv)
+                return Ok(Self::hash_bytes(recv))
             }
-            (BytesN(_), "to_array") | (Bytes | BytesN(_), "as_slice") if args.is_empty() => {
-                return Ok(recv)
+            (Address, "to_payload") if args.is_empty() => return Ok(self.address_payload(recv)),
+            (AddressPayload, "to_address") => {
+                count(id, args.len(), 1)?;
+                self.require_env(args.first().copied())?;
+                return Ok(address_payload::address(recv));
             }
+            (BytesN(n), "to_array") if args.is_empty() => {
+                let recv = if self.is_digest(&recv) {
+                    Self::hash_bytes(recv)
+                } else {
+                    recv
+                };
+                return Ok(recv.array_view(Array(Box::new(U8), *n)));
+            }
+            // SDK alloc copies exactly the current bytes. Host byte objects
+            // are persistent, so later vector writes leave the source intact.
+            (Bytes, "to_alloc_vec") if args.is_empty() => {
+                return Ok(recv.array_view(HeapVec(Box::new(U8))))
+            }
+            (Bytes | BytesN(_), "as_slice") if args.is_empty() => return Ok(recv),
             (Void, "into_val") if args.is_empty() && matches!(hint, Some(Vec(t)) if **t == Val) => {
                 // The unit tuple is an empty argument list. Its producer may
                 // still perform a write, check authorization or abort.
@@ -950,9 +1433,7 @@ impl Scope<'_> {
             (Tuple(_), "into_val")
                 if args.is_empty() && matches!(hint, Some(Vec(t)) if **t == Val) =>
             {
-                // The tuple already holds the SDK's argument vector. Keep
-                // the same handle and evaluate the receiver exactly once.
-                ty.wire_safe()?;
+                let recv = self.tuple_wire(recv)?;
                 return Ok(Expr::call(
                     Op::Representation,
                     vec![recv],
@@ -960,10 +1441,9 @@ impl Scope<'_> {
                 ));
             }
 
-            (BytesN(_), "into") if args.is_empty() && hint == Some(&Bytes) => {
-                return recv.expect(&Bytes)
-            }
-            (BytesN(_), "to_bytes" | "into_bytes" | "as_bytes") if args.is_empty() => {
+            (BytesN(_), "to_bytes" | "into_bytes" | "as_bytes" | "as_ref" | "borrow")
+                if args.is_empty() =>
+            {
                 return recv.expect(&Bytes)
             }
             (U256 | I256 | Timepoint | Duration, "to_val_type")
@@ -971,11 +1451,29 @@ impl Scope<'_> {
             | (_, "as_val" | "to_val" | "into_val")
                 if args.is_empty() =>
             {
-                return recv.expect(&Val)
+                if let Some(wire) = self.defs.guest_collection(&recv.ty) {
+                    return recv.array_view(wire).expect(&Val);
+                }
+                return self.wire_value(recv)?.expect(&Val);
             }
-            (_, "to_xdr") => {
-                ty.wire_safe()?;
-                ("serialize_to_bytes", vec![], Bytes)
+            (Val, "shallow_eq") => {
+                count(id, args.len(), 1)?;
+                let other = self.expr(args[0], Some(&Val))?;
+                return Ok(Expr::call(
+                    Op::Wire(Wire::ShallowEq),
+                    vec![recv, other],
+                    Bool,
+                ));
+            }
+            (Val, "get_payload" | "get_tag" | "is_object" | "is_good") => {
+                count(id, args.len(), 0)?;
+                let (op, ret) = match id {
+                    "get_payload" => (Wire::Payload, U64),
+                    "get_tag" => (Wire::Tag, U32),
+                    "is_object" => (Wire::Object, Bool),
+                    _ => (Wire::Good, Bool),
+                };
+                return Ok(Expr::call(Op::Wire(op), vec![recv], ret));
             }
             (Val, "is_void" | "is_true" | "is_false") if args.is_empty() => {
                 let literal = (id != "is_void").then_some(id == "is_true");
@@ -991,7 +1489,22 @@ impl Scope<'_> {
             _ => return Err(format!("unknown method {id} on {ty:?}")),
         };
         let mut inputs = vec![recv];
-        inputs.extend(self.many(id, &args, &params)?);
-        Ok(host_expr(host, inputs, ret))
+        if matches!(ty, Vec(_) | Map(..)) {
+            inputs.extend(self.collection_args(id, &args, &params)?);
+        } else {
+            inputs.extend(self.many(id, &args, &params)?);
+        }
+        if matches!(host, "bytes_put" | "bytes_push" | "bytes_insert") {
+            // The SDK evaluates the entire last argument at byte width.
+            // Only the completed value is widened to a host U32Val.
+            let byte = inputs.pop().unwrap();
+            inputs.push(byte.expect(&U32)?);
+        }
+        let result = host_expr(host, inputs, ret);
+        if matches!(host, "bytes_get" | "bytes_front" | "bytes_back") {
+            Ok(self.byte_item(result))
+        } else {
+            Ok(result)
+        }
     }
 }

@@ -1,4 +1,5 @@
 #![no_std]
+use soroban_sdk::xdr::{ScVal, ScValType};
 use soroban_sdk::{
     contract, contractimpl, Bytes, BytesN, Duration, Env, String, Symbol, Timepoint, Val,
 };
@@ -8,13 +9,45 @@ pub struct Values;
 
 #[contractimpl]
 impl Values {
+    pub fn immediates(n: u32, i: i32, b: bool) -> (Val, Val, Val, Val) {
+        (
+            Val::from_u32(n).to_val(),
+            Val::from_i32(i).to_val(),
+            Val::from_bool(b).to_val(),
+            Val::from_void().to_val(),
+        )
+    }
+
+    pub fn inspect(bits: u64, other: u64) -> (u64, u32, bool, bool, bool) {
+        let word = Val::from_payload(bits);
+        (
+            word.get_payload(),
+            word.get_tag() as u32,
+            word.is_object(),
+            word.is_good(),
+            word.shallow_eq(&Val::from_payload(other)),
+        )
+    }
+
+    pub fn represent(n: u32) -> (bool, bool, bool, bool, bool, bool) {
+        (
+            Val::can_represent_scval_type(ScValType::Vec),
+            Val::can_represent_scval_type(ScValType::LedgerKeyNonce),
+            Val::can_represent_scval(&ScVal::U32(n)),
+            Val::can_represent_scval(&ScVal::Vec(None)),
+            Val::can_represent_scval_recursive(&ScVal::Map(None)),
+            Val::can_represent_scval_recursive(&ScVal::Void),
+        )
+    }
+
     pub fn classify(value: Val) -> (bool, bool, bool) {
         (value.is_void(), value.is_true(), value.is_false())
     }
 
     pub fn text(e: Env, s: String) -> (String, String, Bytes, bool, u32) {
         let greeting = String::from_str(&e, "Olá, 世界");
-        let raw = String::from_bytes(s.env(), b"\xff\0");
+        let input: &[u8] = b"\xff\0";
+        let raw = String::from_bytes(s.env(), input);
         (greeting, raw, s.to_bytes(), s.is_empty(), s.len())
     }
 

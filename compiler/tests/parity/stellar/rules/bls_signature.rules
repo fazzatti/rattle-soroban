@@ -1,0 +1,22 @@
+fn __constructor
+reads {}
+modifies { persistent[DataKey::Owners], instance[DataKey::Dst], instance[DataKey::Counter] }
+ensures { persistent[DataKey::Owners] == Some(agg_pk) }
+ensures { instance[DataKey::Dst] == Some(Bytes::from_slice(&env, DST.as_bytes())) }
+ensures { instance[DataKey::Counter] == Some(0_u32) }
+
+fn increment
+reads { instance[DataKey::Counter] }
+modifies { instance[DataKey::Counter] }
+requires_auth { env.current_contract_address() }
+requires { instance[DataKey::Counter].unwrap_or(0) < u32::MAX }
+traps_if { instance[DataKey::Counter].unwrap_or(0) == u32::MAX }
+ensures { result == old(instance[DataKey::Counter]).unwrap_or(0) + 1 }
+ensures { instance[DataKey::Counter] == Some(result) }
+
+fn __check_auth
+reads { persistent[DataKey::Owners], instance[DataKey::Dst] }
+modifies {}
+traps_if { persistent[DataKey::Owners].is_none() || instance[DataKey::Dst].is_none() }
+ensures { persistent[DataKey::Owners] == old(persistent[DataKey::Owners]) }
+ensures { instance[DataKey::Dst] == old(instance[DataKey::Dst]) }

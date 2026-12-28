@@ -18,7 +18,7 @@ stellar plugin ls
 stellar rattle --version
 ```
 
-Look for `rattle` in the list and `rattle-soroban 0.2.0` in the version
+Look for `rattle` in the list and `rattle-soroban 0.3.0` in the version
 output. If discovery fails, check `command -v stellar-rattle`. The plugin
 uses the compiler beside it first, then `rattle-soroban` on `PATH`.
 
@@ -77,6 +77,24 @@ combined, the plugin selects it. Otherwise pass the path, for example
 individual proof stages. See the [compiler CLI](../compiler/README.md#compiler-cli)
 for options and output paths.
 
+## Keep the Rust SDK crate
+
+From this checkout, use the [development compiler](../README.md#build-locally)
+and Stellar CLI 30.1.0. In a trusted Rust project with a single contract,
+a lockfile and the `wasm32v1-none` target installed, run
+
+```sh
+stellar rattle build-sdk Cargo.toml --unverified -o out/unverified/app.wasm
+stellar rattle inspect-sdk out/unverified/app.wasm --verbose
+```
+
+The first command runs Cargo through Stellar CLI. Project build scripts and
+procedural macros can execute. The second prints the protocol, exports,
+production host imports and digest. Both check the Wasm and SDK declarations.
+Use `--expect-spec previous.wasm` to detect a change in those declarations.
+See [build options and proof limits](../compiler/README.md#build-an-existing-rust-sdk-project).
+To check behavior against Rattle rules, create and verify a `.rt` port.
+
 ## Migrate from Rust
 
 From a Soroban Cargo workspace, first preview the files and the methods that
@@ -107,9 +125,14 @@ The Hello World template from CLI 30.1.0 produces `rattle/hello-world.rt`.
 Its suggested rules check the length of the greeting, the `Hello` prefix
 and the recipient.
 
-Migration accepts the [supported SDK subset](../compiler/compatibility.md)
-in a single source file per contract. It does not run Cargo, expand project
-macros, copy Rust tests or infer your security policy. Read the
+Preview one package with
+`stellar rattle migrate --package hello-world --no-default-features --dry-run`.
+The [feature options](../compiler/README.md#choose-a-package-and-features)
+also include `--features` and `--all-features`. Migration reads local modules
+and path libraries, selects active code and expands supported declarative
+macros. It skips test items and never runs project build scripts. Review
+the [supported SDK subset](../compiler/compatibility.md) and add the rules
+your application needs. Read the
 [migration guide](../compiler/README.md#migrate-rust-source) for discovery,
 checks and limits. Porting source does not move ledger data.
 

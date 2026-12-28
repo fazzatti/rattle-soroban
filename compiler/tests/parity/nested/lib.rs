@@ -10,7 +10,7 @@ pub struct Nested;
 #[contractimpl]
 impl Nested {
     pub fn run(e: Env, bridge: Address, target: Address, allowed: u32, actual: u32) {
-        let owner = e.current_contract_address();
+        let owner = Env::current_contract_address(&e);
         let method = symbol_short!("store");
         let context = ContractContext {
             contract: target.clone(),
@@ -22,7 +22,7 @@ impl Nested {
             sub_invocations: Vec::new(&e),
         };
         let entry = InvokerContractAuthEntry::Contract(invocation);
-        e.authorize_as_current_contract(vec![&e, entry]);
+        Env::authorize_as_current_contract(&e, vec![&e, entry]);
         let payload: Vec<Val> = vec![&e, owner.into_val(&e), actual.into_val(&e)];
         let args = vec![
             &e,

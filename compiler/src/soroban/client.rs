@@ -1,17 +1,24 @@
 //! Import an SDK interface without loading or running its contract.
 //! Only validated identifiers and known XDR types become source tokens.
 use super::*;
-use std::{fmt::Write, io::Cursor};
+use std::fmt::Write;
 use stellar_xdr::{
-    Limited, Limits, ReadXdr, ScSpecEntry as Entry, ScSpecTypeDef as D,
-    ScSpecUdtUnionCaseV0 as Case, StringM,
+    ScSpecEntry as Entry, ScSpecTypeDef as D, ScSpecUdtUnionCaseV0 as Case, StringM,
 };
 use wasmparser::{Parser, Payload};
+
+mod reduce;
 
 fn identifier<const N: u32>(s: &StringM<N>) -> Res<String> {
     let text = s.to_utf8_string().map_err(|e| e.to_string())?;
     name(&text, N as usize)?;
-    if syn::parse_str::<syn::Ident>(&text).is_err() {
+    if text == "gen" || syn::parse_str::<syn::Ident>(&text).is_err() {
+        // Rust keywords are legal Soroban names. Accept the raw form
+        // only if it parses as one identifier (excludes self, super, etc.).
+        let raw = format!("r#{text}");
+        if syn::parse_str::<syn::Ident>(&raw).is_ok() {
+            return Ok(raw);
+        }
         return Err(format!("unsupported interface identifier {text:?}"));
     }
     Ok(text)
@@ -247,7 +254,13 @@ fn declarations(entry: &Entry, mode: Mode, out: &mut String, methods: &mut Strin
 /// Generate a typed, editable contract client from a Stellar Wasm file.
 /// Reserved host callbacks, events and documentation are not entry points.
 pub fn client(wasm: &[u8], client_name: &str) -> Res<String> {
-    Ok(generate(wasm, client_name, Mode::Client)?.0)
+    Ok(generate(wasm, client_name, Mode::Client, None)?.0)
+}
+
+/// contractimport! renders the generated declarations again after adding
+/// the SDK trait attributes. Return path diagnostics outside that syntax.
+pub(crate) fn imported_source(wasm: &[u8], notes: &mut String) -> Res<String> {
+    Ok(generate(wasm, "Contract", Mode::Interface, Some(notes))?.0)
 }
 
 /// An implementation contract in Rattle source and its independently
@@ -260,7 +273,7 @@ pub struct Interface {
 /// Preserve all exported signatures, including host callbacks, and events.
 /// Parsing the generated declarations also checks type and name resolution.
 pub fn interface(wasm: &[u8], interface_name: &str) -> Res<Interface> {
-    let (source, defs) = generate(wasm, interface_name, Mode::Interface)?;
+    let (source, defs) = generate(wasm, interface_name, Mode::Interface, None)?;
     let methods = defs
         .interfaces
         .iter()
@@ -269,11 +282,16 @@ pub fn interface(wasm: &[u8], interface_name: &str) -> Res<Interface> {
     Ok(Interface { source, spec })
 }
 
-fn generate(wasm: &[u8], client_name: &str, mode: Mode) -> Res<(String, Defs)> {
+fn generate(
+    wasm: &[u8],
+    client_name: &str,
+    mode: Mode,
+    import_notes: Option<&mut String>,
+) -> Res<(String, Defs)> {
     name(client_name, 32)?;
     let mut out = "#![dialect(Rust)]\n#![soroban]\n\n".to_owned();
     let mut methods = String::new();
-    let mut seen = BTreeSet::new();
+    let mut entries = vec![];
     for payload in Parser::new(0).parse_all(wasm) {
         let Payload::CustomSection(section) = payload.map_err(|e| e.to_string())? else {
             continue;
@@ -281,24 +299,21 @@ fn generate(wasm: &[u8], client_name: &str, mode: Mode) -> Res<(String, Defs)> {
         if section.name() != "contractspecv0" {
             continue;
         }
-        let data = section.data();
-        let mut cursor = Limited::new(
-            Cursor::new(data),
-            Limits {
-                depth: 64,
-                len: data.len(),
-            },
-        );
-        while (cursor.inner.position() as usize) < data.len() {
-            let entry =
-                Entry::read_xdr(&mut cursor).map_err(|e| format!("invalid contractspecv0: {e}"))?;
-            if seen.insert(entry.clone()) {
-                declarations(&entry, mode, &mut out, &mut methods)?
-            }
-        }
+        entries.extend(artifact::entries(section.data())?);
     }
-    if seen.is_empty() {
+    if entries.is_empty() {
         return Err("no Soroban contract specification found".into());
+    }
+    reduce::names(
+        &mut entries,
+        import_notes.is_some(),
+        import_notes.unwrap_or(&mut out),
+    )?;
+    let mut seen = BTreeSet::new();
+    for entry in &entries {
+        if seen.insert(entry) {
+            declarations(entry, mode, &mut out, &mut methods)?
+        }
     }
     match mode {
         Mode::Client => write!(

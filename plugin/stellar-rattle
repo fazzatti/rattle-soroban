@@ -7,10 +7,15 @@ usage() {
 Rattle contracts for Stellar
 
   stellar rattle new <directory>             Start a verified Hello World project
-  stellar rattle migrate [path] [--out dir] [--dry-run]
+  stellar rattle migrate [path] [--out dir] [--dry-run] [--package name]
+                         [--features list] [--no-default-features] [--all-features]
                                              Copy supported Rust contracts to .rt
   stellar rattle build [file.rt] [-o file.wasm] [--smt-dir dir] [--unverified]
                                              Verify and build a contract
+  stellar rattle build-sdk <Cargo.toml> --unverified [--package name] [-o file.wasm]
+                                             Build a trusted Cargo guest with Stellar CLI
+  stellar rattle inspect-sdk <file.wasm> [--expect-spec file.wasm]
+                                             Check protocol and SDK declarations
   stellar rattle verify [file.rt]            Check source and Wasm without publishing a file
   stellar rattle verify [file.rt] --function <name>
                                             Verify one entry and its local calls
@@ -71,7 +76,7 @@ PROJECT
 action=${1:---help}
 case "$action" in
     --help|-h|help) usage; exit 0 ;;
-    new|build|verify|client|interface|migrate|--version|-V) shift ;;
+    new|build|build-sdk|inspect-sdk|verify|client|interface|migrate|--version|-V) shift ;;
     *) usage >&2; exit 1 ;;
 esac
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi

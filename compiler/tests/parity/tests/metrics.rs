@@ -5,9 +5,13 @@ use super::{
     simulation::{self, Simulation},
     Pair,
 };
+use soroban_sdk::xdr::Hash;
 use std::{fs, io::Write, path::PathBuf, sync::Mutex};
 
-const HEADER: &str = "guest,method,success,rust_cpu,rattle_cpu,rust_memory,rattle_memory,rust_memory_reads,rattle_memory_reads,rust_disk_reads,rattle_disk_reads,rust_writes,rattle_writes,rust_write_bytes,rattle_write_bytes,rust_event_bytes,rattle_event_bytes,rust_disk_read_bytes,rattle_disk_read_bytes,rust_simulation_cpu,rattle_simulation_cpu";
+mod calls;
+mod profile;
+pub(super) use profile::Direct;
+pub(super) mod resources;
 
 pub(super) fn append(dir: &std::path::Path, file: &str, row: std::fmt::Arguments<'_>) {
     static WRITER: Mutex<()> = Mutex::new(());
@@ -27,9 +31,82 @@ pub(super) fn record(
     actual: Simulation,
     reference: Simulation,
 ) {
+    compare(p, method, success, &actual, &reference, None);
+    let Some(dir) = std::env::var_os("RATTLE_PARITY_OBSERVED").map(PathBuf::from) else {
+        return;
+    };
+    let name = p.name;
+    profile::record(&dir, p, method, success, &reference, &actual);
+    let fields = resources::row(p, &reference, &actual);
+    let nested = calls::record(p, method);
+    append(
+        &dir,
+        "calls.csv",
+        format_args!("{name},{method},{success}{fields}{nested}"),
+    );
+    if success {
+        fs::write(dir.join(format!("{name}.{method}")), []).unwrap();
+    }
+}
+
+// Shared upgrades are lifecycle controls. Keep all parity assertions and
+// call-tree checks but omit the benchmark, profile and export markers.
+pub(super) fn shared(
+    p: &Pair,
+    method: &str,
+    success: bool,
+    actual: Simulation,
+    reference: Simulation,
+    hash: &Hash,
+) {
+    compare(p, method, success, &actual, &reference, Some(hash));
+    // When both sides run the same replacement, even an apparent
+    // improvement would indicate a difference in the host setup.
+    assert_eq!(
+        p.rust.env.cost_estimate().resources(),
+        p.rattle.env.cost_estimate().resources(),
+        "{}.{method} replacement metering differed",
+        p.name
+    );
+    calls::record(p, method);
+}
+
+fn compare(
+    p: &Pair,
+    method: &str,
+    success: bool,
+    actual: &Simulation,
+    reference: &Simulation,
+    replacement: Option<&Hash>,
+) {
+    for tx in [reference, actual] {
+        assert_eq!(
+            tx.replacement.as_ref(),
+            replacement,
+            "{}.{method} unexpected replacement program",
+            p.name
+        );
+    }
     let r = p.rust.env.cost_estimate().resources();
     let a = p.rattle.env.cost_estimate().resources();
     let name = p.name;
+    if method == "__check_auth" && p.rust.reopened {
+        // The direct host and simulation enforce the same signed
+        // entries. A pre-existing code lookup must not count as a
+        // new lease. Ledger-byte intervals use different conventions.
+        for (guest, tx) in [(&a, actual), (&r, reference)] {
+            assert_eq!(success, tx.result.is_ok());
+            assert_eq!(tx.rent.code.entries, 0);
+            assert_eq!(
+                u64::from(guest.persistent_entry_rent_bumps),
+                tx.rent.persistent.entries
+            );
+            assert_eq!(
+                u64::from(guest.temporary_entry_rent_bumps),
+                tx.rent.temporary.entries
+            );
+        }
+    }
     // A dropped read is not visible in a snapshot of the final state.
     // The number of entries read or written and emitted event size should
     // agree. The backing Wasm size, rent and execution budget can differ.
@@ -38,21 +115,19 @@ pub(super) fn record(
             a.memory_read_entries,
             a.disk_read_entries,
             a.write_entries,
-            a.disk_read_bytes,
-            a.write_bytes,
+            actual.non_code_bytes(a.disk_read_bytes, a.write_bytes),
             a.contract_events_size_bytes
         ),
         (
             r.memory_read_entries,
             r.disk_read_entries,
             r.write_entries,
-            r.disk_read_bytes,
-            r.write_bytes,
+            reference.non_code_bytes(r.disk_read_bytes, r.write_bytes),
             r.contract_events_size_bytes
         ),
         "invocation footprint for {name}.{method} diverged"
     );
-    simulation::compare(method, success, &actual, &reference);
+    simulation::compare(method, success, actual, reference);
     // Budget guard for the pinned SDK and guest profiles. Check each
     // invocation so a fast common path cannot hide one expensive input.
     for (unit, measured, baseline) in [
@@ -61,54 +136,50 @@ pub(super) fn record(
     ] {
         assert!(
             measured <= baseline,
-            "{name}.{method} {unit} on Rattle exceeded the Rust guest ({measured} > {baseline})"
+            "{name}.{method} {unit} on Rattle exceeded the Rust guest ({measured} > {baseline}). {}",
+            profile::increases(p)
         );
     }
-    let Some(dir) = std::env::var_os("RATTLE_PARITY_OBSERVED").map(PathBuf::from) else {
-        return;
-    };
-    append(
-        &dir,
-        "calls.csv",
-        format_args!(
-            "{name},{method},{success},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            r.instructions,
-            a.instructions,
-            r.mem_bytes,
-            a.mem_bytes,
-            r.memory_read_entries,
-            a.memory_read_entries,
-            r.disk_read_entries,
-            a.disk_read_entries,
-            r.write_entries,
-            a.write_entries,
-            r.write_bytes,
-            a.write_bytes,
-            r.contract_events_size_bytes,
-            a.contract_events_size_bytes,
-            r.disk_read_bytes,
-            a.disk_read_bytes,
-            reference.instructions,
-            actual.instructions
-        ),
-    );
-    if success {
-        fs::write(dir.join(format!("{name}.{method}")), []).unwrap();
-    }
+}
+
+// Generated method suites stream their own rows with an input index.
+// Keep exactly one copy per call, even for the large integer matrix.
+#[cfg(any(feature = "conversion-methods", feature = "integer-methods"))]
+pub(super) fn case(
+    p: &Pair,
+    method: &str,
+    success: bool,
+    actual: Simulation,
+    reference: Simulation,
+) -> String {
+    compare(p, method, success, &actual, &reference, None);
+    profile::record(&artifacts(), p, method, success, &reference, &actual);
+    resources::row(p, &reference, &actual)
+}
+
+#[cfg(any(feature = "conversion-methods", feature = "integer-methods"))]
+pub(super) fn finish_cases(calls: usize) {
+    profile::report(&artifacts(), calls);
 }
 
 pub(super) fn report(dir: &std::path::Path) {
     let csv = fs::read_to_string(dir.join("calls.csv")).unwrap();
     let mut rows: Vec<_> = csv.lines().collect();
-    rows.sort_unstable();
+    let nested = calls::report(&mut rows);
     let failures = rows
         .iter()
         .filter(|r| r.split(',').nth(2) == Some("false"))
         .count();
     let count = rows.len();
+    profile::report(dir, count);
     assert!(failures > 0 && count > failures);
-    let out = format!("{HEADER}\n{}\n", rows.join("\n"));
+    let out = format!(
+        "guest,method,success{}\n{}\n",
+        resources::HEADER,
+        rows.join("\n")
+    );
     fs::write(artifacts().join("invocations.csv"), out).unwrap();
+    fs::write(artifacts().join("subcalls.csv"), nested).unwrap();
     println!("Matched {count} invocations including {failures} rejections");
 }
 
@@ -141,7 +212,7 @@ impl Inventory {
         assert!(self.methods.len() > before, "{name} exports no methods");
     }
 
-    pub(super) fn report(mut self, dir: &std::path::Path) {
+    pub(super) fn report(self, dir: &std::path::Path) {
         let absent: Vec<_> = self
             .methods
             .iter()
@@ -149,12 +220,16 @@ impl Inventory {
             .collect();
         assert!(absent.is_empty(), "no successful invocation for {absent:?}");
         super::arguments::report(dir, &self.methods);
-        self.sizes.sort();
         println!(
             "{} Rust/Rattle pairs, {} distinct exports exercised",
             self.sizes.len(),
             self.methods.len()
         );
+        self.save_sizes();
+    }
+
+    pub(super) fn save_sizes(mut self) {
+        self.sizes.sort();
         fs::write(
             artifacts().join("sizes.csv"),
             format!("guest,rust_bytes,rattle_bytes\n{}\n", self.sizes.join("\n")),

@@ -1,0 +1,61 @@
+fn __constructor
+reads {}
+traps_if { signers.is_empty() }
+modifies { instance[DataKey::SignerCnt] }
+ensures { instance[DataKey::SignerCnt].unwrap() <= signers.len() }
+reads { for i in 0..signers.len() { instance[DataKey::Signer(signers.get_unchecked(i))] } }
+modifies { for i in 0..signers.len() { instance[DataKey::Signer(signers.get_unchecked(i))] } }
+ensures { for i in 0..signers.len() { instance[DataKey::Signer(signers.get_unchecked(i))].is_some() } }
+
+fn add_limit
+reads {}
+requires_auth { env.current_contract_address() }
+modifies { instance[DataKey::SpendLimit(token)] }
+ensures { instance[DataKey::SpendLimit(token)].unwrap() == limit }
+
+fn __check_auth
+reads { instance[DataKey::SignerCnt] }
+traps_if { signatures.is_empty() || instance[DataKey::SignerCnt].is_none() }
+reads { for i in 0..signatures.len() { instance[DataKey::Signer(signatures.get_unchecked(i).public_key)] } }
+ensures { for i in 0..signatures.len() { instance[DataKey::Signer(signatures.get_unchecked(i).public_key)].is_some() } }
+ensures { for i in 0..signatures.len() {
+    if i == 0 { true } else { signatures.get_unchecked(i - 1).public_key < signatures.get_unchecked(i).public_key }
+} }
+validates { for i in 0..signatures.len() {
+    env.crypto().ed25519_verify(
+        &signatures.get_unchecked(i).public_key,
+        &signature_payload.clone().into(),
+        &signatures.get_unchecked(i).signature,
+    )
+} }
+reads { for (j, previous, updated, token) in 0..auth_context.len() {
+    instance[DataKey::SignerCnt];
+    instance[DataKey::SpendLimit(if let Context::Contract(c) = auth_context.get_unchecked(j) { c.contract } else { env.current_contract_address() })]
+} }
+ensures { for (j, previous, updated, token) in 0..auth_context.len() {
+    if signatures.len() == instance[DataKey::SignerCnt].unwrap() {
+        previous.get(token) == updated.get(token)
+    } else if let Context::Contract(c) = auth_context.get_unchecked(j) {
+        c.contract != env.current_contract_address() && if c.fn_name == TRANSFER_FN || c.fn_name == APPROVE_FN || c.fn_name == BURN_FN {
+            if let Some(left) = if let Some(left) = previous.get(c.contract) {
+                Some(left)
+            } else {
+                instance[DataKey::SpendLimit(c.contract)]
+            } {
+                if let Ok(amount) = i128::try_from_val(&env, &c.args.get_unchecked(if c.fn_name == BURN_FN { 1 } else { 2 })) {
+                    amount >= 0 && amount <= left && if c.contract == token {
+                        updated.get(token) == Some(left - amount)
+                    } else {
+                        updated.get(token) == previous.get(token)
+                    }
+                } else { false }
+            } else {
+                updated.get(token) == previous.get(token)
+            }
+        } else {
+            updated.get(token) == previous.get(token)
+        }
+    } else {
+        false
+    }
+} }

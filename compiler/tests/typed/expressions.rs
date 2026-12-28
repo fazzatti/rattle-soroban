@@ -223,8 +223,8 @@ fn a_cycle_between_constants_is_reported() {
 }
 
 #[test]
-fn constant_initializers_must_be_literals() {
-    let error = diagnostic(r#"const K:u32=1+1; #[contract] pub fn run() { let n=K; }"#);
+fn constant_initializers_cannot_refer_to_local_variables() {
+    let error = diagnostic(r#"const K:u32=x+1; #[contract] pub fn run(x:u32) { let n=K; }"#);
     assert!(error.contains("constants must be literals"), "{error}");
 }
 
@@ -312,9 +312,10 @@ fn matching_after_a_wildcard_is_unreachable() {
 }
 
 #[test]
-fn patterns_reject_unrecognized_bindings() {
-    let error = diagnostic(r#"#[contract] pub fn run() { let n=match 1{x=>0}; }"#);
-    assert!(error.contains("expected an enum case"), "{error}");
+fn pattern_bindings_are_scoped_and_cannot_repeat() {
+    model("#[contract] pub fn run(x:u32)->u32 ensures { result==x } {match x {v=>v}}");
+    let error = diagnostic(r#"#[contract] pub fn run() { let n=match (1,2){(x,x)=>0}; }"#);
+    assert!(error.contains("pattern binding"), "{error}");
 }
 
 #[test]
@@ -383,15 +384,15 @@ fn a_loop_rejects_unsupported_attributes() {
 }
 
 #[test]
-fn loops_use_half_open_ranges() {
-    let error = diagnostic(r#"#[contract] pub fn run() { for i in 1..=3{} }"#);
-    assert!(error.contains("expected for i in start..end"), "{error}");
+fn open_ended_ranges_cannot_be_unrolled_implicitly() {
+    let error = diagnostic("#[contract] pub fn run() { for i in 1.. {} }");
+    assert!(error.contains("range with a start and end"), "{error}");
 }
 
 #[test]
 fn arbitrary_iterators_are_rejected() {
-    let error = diagnostic(r#"#[contract] pub fn run() { for i in vec![1,2]{} }"#);
-    assert!(error.contains("expected for i in start..end"), "{error}");
+    let error = diagnostic("#[contract] pub fn run(n:u32) { for i in n {} }");
+    assert!(error.contains("iteration requires"), "{error}");
 }
 
 #[test]
@@ -420,8 +421,9 @@ fn references_cannot_be_dereferenced() {
 
 #[test]
 fn rust_closures_are_not_soroban_values() {
-    let error = diagnostic(r#"#[contract] pub fn run() { let x=|a|a; }"#);
-    assert!(error.contains("unsupported expression"), "{error}");
+    model(r#"#[contract] pub fn run(x:u32)->u32 ensures { result == x } { let id=|a|a; id(x) }"#);
+    let error = diagnostic(r#"#[contract] pub fn run() -> Val { let f=|a:u32|a; f.into_val() }"#);
+    assert!(error.contains("unsupported SDK method into_val"), "{error}");
 }
 
 #[test]
@@ -437,8 +439,8 @@ fn boolean_addition_is_not_integer_arithmetic() {
 }
 
 #[test]
-fn non_numeric_casts_need_val_or_bytes() {
-    let error = diagnostic(r#"#[contract] pub fn run() { let x=true as u32; }"#);
+fn a_scalar_cannot_be_cast_to_a_boolean() {
+    let error = diagnostic(r#"#[contract] pub fn run() { let x=1u32 as bool; }"#);
     assert!(error.contains("invalid conversion"), "{error}");
 }
 
@@ -641,8 +643,8 @@ fn numeric_constructors_have_typed_inputs() {
 }
 
 #[test]
-fn numeric_constructors_require_numeric_inputs() {
-    let error = diagnostic(r#"#[contract] pub fn run() { let n=u32::from(false); }"#);
+fn numeric_constructors_reject_symbols() {
+    let error = diagnostic(r#"#[contract] pub fn run(s:Symbol) { let n=u32::from(s); }"#);
     assert!(error.contains("unknown function u32::from"), "{error}");
 }
 
@@ -852,7 +854,7 @@ fn a_result_must_preserve_the_error_type_on_early_return() {
 
 #[test]
 fn ok_or_rejects_an_untyped_number_as_a_contract_error() {
-    let error = diagnostic("#[contract] pub fn p(x: Option<u32>) { x.ok_or(1); }");
+    let error = diagnostic("#[contract] pub fn p(x: Option<u32>)->Result<u32,i32> { x.ok_or(1); }");
     assert!(error.contains("contract error type"), "{error}");
 }
 

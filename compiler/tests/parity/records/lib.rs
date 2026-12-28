@@ -1,5 +1,7 @@
 #![no_std]
-use soroban_sdk::{contract, contractimpl, contracttype, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, contracttype, symbol_short, BytesN, Env, Map, String, Symbol, Val, Vec,
+};
 
 #[contracttype]
 #[derive(Clone)]
@@ -65,5 +67,43 @@ impl Records {
             1
         };
         next
+    }
+
+    pub fn reserve(e: Env, receipt: Receipt, n: u32) -> u32 {
+        let s = e.storage().persistent();
+        let key = Operation::Submitted(receipt.clone());
+        s.set(&key, &n);
+        s.get(&(symbol_short!("Submitted"), receipt)).unwrap()
+    }
+
+    pub fn by_parts(e: Env, key: Vec<Val>) -> Option<u32> {
+        e.storage().persistent().get(&key)
+    }
+
+    pub fn index(e: Env, receipt: Receipt, reviewed: bool) {
+        e.storage().persistent().set(&receipt, &reviewed);
+    }
+
+    pub fn by_fields(e: Env, fields: Map<Symbol, Val>) -> Option<bool> {
+        e.storage().persistent().get(&fields)
+    }
+
+    pub fn replace(e: Env, key: u32, other: Val, n: u32) -> u32 {
+        let s = e.storage().instance();
+        s.set(&key, &1u32);
+        s.set(&other, &n);
+        s.get(&key).unwrap()
+    }
+
+    pub fn label_keys(e: Env, code: BytesN<4>, n: u32) -> (u32, u32) {
+        let bucket = e.storage().temporary();
+        let name = "Code";
+        let raw = code.to_array();
+        bucket.set(&name, &n);
+        bucket.set(&raw, &7u32);
+        let stored: u32 = bucket.get(&String::from_str(&e, name)).unwrap();
+        let view = &raw[..];
+        let other: u32 = bucket.get(&view).unwrap();
+        (stored, other)
     }
 }

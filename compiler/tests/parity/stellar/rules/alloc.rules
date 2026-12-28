@@ -1,0 +1,5 @@
+fn sum
+reads {}
+requires { count <= 92682 }
+traps_if { count > 92682 }
+ensures { (result as u64) == ((count as u64) * (count as u64) - (count as u64)) / 2u64 }

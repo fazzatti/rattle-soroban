@@ -123,10 +123,11 @@ fn missing_reference_rejects_the_subscription() {
 
 #[test]
 fn replacing_the_contract_switches_its_interface_on_the_next_call() {
-    let p = Pair::new("factory");
+    let mut p = Pair::new("factory");
     let hash = publish(&p);
     p.returns("replace", (&hash,), ());
-    p.returns("remainder", (-7i64, 3i64), -1i64);
+    p.reload_ledger();
+    p.replacement_returns(&hash, "remainder", (-7i64, 3i64), -1i64);
 }
 
 #[test]
@@ -138,4 +139,96 @@ fn missing_code_hash_cannot_replace_a_running_contract() {
         (String::from_str(p.env(), "ok"),),
         (false, None::<BytesN<32>>, 100u32),
     );
+}
+
+#[test]
+fn constructor_builders_and_typed_vectors_initialize_the_same_admin() {
+    use soroban_sdk::{
+        symbol_short, testutils::Address as _, vec, Address, ContractExecutable,
+        ContractExecutableRef,
+    };
+    let p = Pair::new("factory");
+    let e = p.env();
+    let admin = Address::generate(e);
+    let wasm = std::fs::read(artifacts().join("rust/example_membership.wasm")).unwrap();
+    let bytes = Bytes::from_slice(e, &wasm);
+    let hash = e.crypto().sha256(&bytes).to_bytes();
+    p.returns("publish", (bytes,), hash.clone());
+    let tag = String::from_str(e, "stable");
+    p.returns("set", (&tag, &hash), ());
+    let mut deployed = std::vec::Vec::new();
+    for i in 1..=4u8 {
+        let salt = BytesN::from_array(e, &[i; 32]);
+        let target = e
+            .deployer()
+            .with_address(p.rust.address.clone(), salt.clone())
+            .deployed_address();
+        match i {
+            1 => p.returns("bootstrap", (&salt, &hash, &admin), target.clone()),
+            2 => {
+                p.rejects(
+                    "create_many",
+                    (&salt, &hash, vec![e, admin.clone(), admin.clone()]),
+                );
+                p.returns(
+                    "create_many",
+                    (&salt, &hash, vec![e, admin.clone()]),
+                    target.clone(),
+                )
+            }
+            _ => {
+                let code = if i == 3 {
+                    ContractExecutable::Wasm(hash.clone())
+                } else {
+                    ContractExecutable::ExternalRef(ContractExecutableRef {
+                        owner: p.rust.address.clone(),
+                        tag: tag.clone(),
+                    })
+                };
+                p.returns("install", (&salt, code, &admin), target.clone())
+            }
+        }
+        deployed.push(target);
+    }
+    // Pair checks both ledgers. Inspect after the last paired invocation,
+    // as entering a contract also appends an authorization snapshot.
+    for target in deployed {
+        let stored: Option<Address> = e.as_contract(&target, || {
+            e.storage().instance().get(&symbol_short!("Admin"))
+        });
+        assert_eq!(stored, Some(admin.clone()));
+    }
+}
+
+#[test]
+fn a_bound_executable_reference_resolves_after_the_owner_publishes() {
+    let p = Pair::new("factory");
+    let tag = String::from_str(p.env(), "stable");
+    let salt = BytesN::from_array(p.env(), &[6; 32]);
+    let hash = publish(&p);
+    p.rejects("bind", (&salt, &tag));
+    p.returns("set", (&tag, &hash), ());
+    p.compare("bind", (&salt, &tag)).unwrap();
+}
+
+#[test]
+fn dynamic_upgrades_follow_the_hash_or_tag() {
+    use soroban_sdk::{ContractExecutable, ContractExecutableRef};
+    for external in [false, true] {
+        let mut p = Pair::new("factory");
+        let tag = String::from_str(p.env(), "stable");
+        let hash = publish(&p);
+        let code = if external {
+            p.returns("set", (&tag, &hash), ());
+            ContractExecutable::ExternalRef(ContractExecutableRef {
+                owner: p.rust.address.clone(),
+                tag,
+            })
+        } else {
+            ContractExecutable::Wasm(hash.clone())
+        };
+        p.returns("upgrade", (code,), ());
+        p.reload_ledger();
+        p.replacement_returns(&hash, "remainder", (-7i64, 3i64), -1i64);
+    }
 }

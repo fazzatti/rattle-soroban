@@ -1,0 +1,16 @@
+[package]
+name = "reference-fields"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[lints.rust]
+# Exercise the deprecated spellings still supported by Rust 1.96.0.
+deprecated = "allow"

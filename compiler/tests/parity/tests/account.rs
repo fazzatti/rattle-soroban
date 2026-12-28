@@ -13,15 +13,21 @@ fn account_configuration_is_write_once() {
 // Both guests receive the same two-signature approval. The host selects
 // __check_auth from the account address in the signed credential.
 #[path = "../../host/delegation.rs"]
-mod delegation;
+pub(super) mod delegation;
 use super::{artifacts, compare_state, metrics};
 use soroban_sdk::{
     xdr::{
         InvokeContractArgs, ScAddress, ScVal, SorobanAuthorizationEntry, SorobanAuthorizedFunction,
         SorobanAuthorizedInvocation, SorobanCredentials,
     },
-    Error,
+    Error, TryFromVal,
 };
+
+// Keep this companion and the outer target entirely in Rust in both
+// hosts. The candidate must have no influence on the reference's code.
+pub(super) fn delegate_code() -> std::vec::Vec<u8> {
+    std::fs::read(artifacts().join("support/support_delegate.wasm")).unwrap()
+}
 
 struct Approval {
     pair: Pair,
@@ -33,13 +39,10 @@ struct Approval {
 
 impl Approval {
     fn new() -> Self {
-        let pair = Pair::new("account");
-        let guest =
-            rattle_soroban::compile(include_str!("../../fixtures/account.rt"), true).unwrap();
-        rattle_soroban::verifier::verify(&guest.wasm, &guest.checks.unwrap().contracts, None)
-            .unwrap();
-        let delegate = delegation::delegate(pair.env(), &guest.wasm);
-        let other = delegation::delegate(&pair.rattle.env, &guest.wasm);
+        let mut pair = Pair::new("account");
+        let guest = delegate_code();
+        let delegate = delegation::delegate(pair.env(), &guest);
+        let other = delegation::delegate(&pair.rattle.env, &guest);
         assert_eq!(ScAddress::from(&delegate), ScAddress::from(&other));
         let code = std::fs::read(artifacts().join("rust/reference_access.wasm")).unwrap();
         let target = pair.env().register(code.as_slice(), ());
@@ -59,6 +62,7 @@ impl Approval {
             sub_invocations: Default::default(),
         };
         let entry = delegation::signed(pair.env(), &pair.rust.address, &delegate, root, 150);
+        let (target, peer) = pair.begin_authorization(target, peer);
         Self {
             pair,
             target,
@@ -75,6 +79,22 @@ impl Approval {
 }
 
 impl Pair {
+    // Isolate the first signed invocation from setup. Replaying an entry
+    // still uses the same hosts, including the consumed nonce.
+    pub(super) fn begin_authorization(
+        &mut self,
+        target: Address,
+        peer: Address,
+    ) -> (Address, Address) {
+        let id = ScAddress::from(&target);
+        assert_eq!(id, ScAddress::from(&peer));
+        self.reload_ledger();
+        (
+            Address::try_from_val(self.env(), &id).unwrap(),
+            Address::try_from_val(&self.rattle.env, &id).unwrap(),
+        )
+    }
+
     pub(super) fn check_auth(
         &self,
         target: &Address,
@@ -91,6 +111,8 @@ impl Pair {
         let actual = self.rattle.call_at(peer, method, args);
         assert_eq!(actual, reference, "account authorization outcome diverged");
         compare_state(self.rattle.state(), self.rust.state());
+        // This is the whole transaction that exercises account auth, including
+        // the outer contract. A rejected credential can fail before dispatch.
         metrics::record(
             self,
             "__check_auth",
@@ -131,6 +153,26 @@ fn changing_a_signed_argument_prevents_the_call() {
     let mut a = Approval::new();
     a.args[1] = ScVal::U32(10);
     a.store().unwrap_err();
+    // Rejected in the common Rust caller before either account runs.
+    // Changing the unused account code must not affect even a single
+    // resource or make the rejected path look cheaper.
+    let detail = |g: &super::Guest| {
+        g.env
+            .host()
+            .get_detailed_last_invocation_resources()
+            .unwrap()
+    };
+    let reference = detail(&a.pair.rust);
+    assert!(reference.sub_call_resources.is_empty());
+    assert_eq!(detail(&a.pair.rattle), reference);
+    let billed = a.pair.env().cost_estimate().resources();
+    assert_eq!(
+        (
+            billed.persistent_rent_ledger_bytes,
+            billed.temporary_rent_ledger_bytes
+        ),
+        (0, 0)
+    );
 }
 
 #[test]

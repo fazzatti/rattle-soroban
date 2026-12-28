@@ -49,22 +49,57 @@ case "$(uname -sm)" in
 esac
 
 archive=rattle-x86_64-linux.tar.zst
-fetch "$archive" "https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/$archive" \
-    71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f
-tar -xf "$work/$archive" -C "$work"
-cd "$work/rattle-x86_64-linux"
-echo 'f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  bin/rattle' | shasum -a 256 -c -
-cp -R LICENSE NOTICE notices UPSTREAM_COMMIT bin/rattle "$out/"
+url="https://github.com/mikamika06/rattleup/releases/download/rattle-3237c1496/$archive"
+release=rattle-soroban-macos-arm64
+missing=false
+if [[ -n ${RATTLE_DOWNLOADS:-} ]]; then
+    if [[ ! -f $RATTLE_DOWNLOADS/$archive && -f $RATTLE_DOWNLOADS/$release ]]; then
+        missing=true
+    else
+        cp "$RATTLE_DOWNLOADS/$archive" "$work/$archive"
+    fi
+elif status=$(curl --fail --location --retry 3 --output "$work/$archive" \
+    --write-out '%{http_code}' "$url"); then
+    :
+elif [[ $status == 404 || $status == 410 ]]; then
+    missing=true
+else
+    echo "Unable to fetch the pinned Rattle archive (HTTP $status)." >&2
+    exit 1
+fi
 
-# A Rattle library needs the core contracts and checked logic. The Linux
-# executable backend and its verdict inputs are never used for Soroban.
-bin=bazel-out/k8-fastbuild/bin
-mkdir -p "$out/$bin/bazel" "$out/$bin/library/core"
-sed '/^--interface$/,$d' toolchain/steps/theorem.args > "$out/theorem.args"
-cd toolchain/root
-cp -R antt external logic "$out/"
-cp -R "$bin/bazel/checked_logic" "$bin/bazel/logic.hashes" "$out/$bin/bazel/"
-cp "$bin/library/core"/core.contracts* "$bin/library/core/core.rti" "$out/$bin/library/core/"
+if $missing; then
+    echo 'Pinned rattleup archive unavailable. Recovering the same prover from Rattle Soroban v0.2.0.' >&2
+    if [[ -n ${RATTLE_DOWNLOADS:-} ]]; then
+        cp "$RATTLE_DOWNLOADS/$release" "$work/$release"
+    else
+        curl --fail --location --retry 3 --output "$work/$release" \
+            "https://github.com/fazzatti/rattle-soroban/releases/download/v0.2.0/$release"
+    fi
+    python3 -B "$here/bootstrap.py" "$work/$release" "$out"
+else
+    (cd "$work" && echo "71fce15c5c67b74e81a5236d9e5d1a3018adb6ad7244cd82bafa6cd810b3d78f  $archive" | shasum -a 256 -c -)
+    tar -xf "$work/$archive" -C "$work"
+    cd "$work/rattle-x86_64-linux"
+    cp -R LICENSE NOTICE notices UPSTREAM_COMMIT bin/rattle "$out/"
+
+    # A Rattle library needs the core contracts and checked logic. The Linux
+    # executable backend and its verdict inputs are never used for Soroban.
+    bin=bazel-out/k8-fastbuild/bin
+    mkdir -p "$out/$bin/bazel" "$out/$bin/library/core"
+    sed '/^--interface$/,$d' toolchain/steps/theorem.args > "$out/theorem.args"
+    cd toolchain/root
+    cp -R antt external logic "$out/"
+    cp -R "$bin/bazel/checked_logic" "$bin/bazel/logic.hashes" "$out/$bin/bazel/"
+    cp "$bin/library/core"/core.contracts* "$bin/library/core/core.rti" "$out/$bin/library/core/"
+fi
+cd "$out"
+test "$(cat UPSTREAM_COMMIT)" = 3237c1496bb7566637d2bacf51c67d8c984d4e56
+echo 'f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle' | shasum -a 256 -c -
+test -x rattle
+test -s theorem.args
+test -s bazel-out/k8-fastbuild/bin/bazel/logic.hashes
+test -s bazel-out/k8-fastbuild/bin/library/core/core.rti
 touch "$out/ready"
 if [[ -d "$target/prover" ]]; then mv "$target/prover" "$work/previous"; fi
 mv "$out" "$target/prover"

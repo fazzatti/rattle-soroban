@@ -1,6 +1,7 @@
 //! Keep intermediate products in Wasm words. Round-trip through the host
 //! only for the operands and final result of each Rust primitive operation.
 use super::*;
+mod carry;
 use I::{I64Const as K, LocalGet as G, LocalSet as S};
 
 type Limbs = [u32; 2];
@@ -9,7 +10,7 @@ impl Body<'_> {
     // The four 32-bit partial products fit in i64. Carry the low product
     // into one cross-product, then just its low half into the other. Both
     // sums are at most (2^32 - 1)^2 + (2^32 - 1).
-    fn high_product(&mut self, a: u32, b: u32) -> u32 {
+    pub(super) fn split_product(&mut self, a: u32, b: u32) -> u32 {
         let [al, ah, bl, bh, t] = std::array::from_fn(|_| self.temp());
         for (word, low, high) in [(a, al, ah), (b, bl, bh)] {
             self.ops(&[
@@ -56,9 +57,72 @@ impl Body<'_> {
         t
     }
 
+    // Count distinct static sites, not calls made in a loop. A single
+    // multiplication, power, logarithm or root is smaller with an
+    // inline split. A wide carrying product
+    // already has the kernel or needs several cells on its own.
+    fn share_upper_limb(&self) -> bool {
+        let mut used = false;
+        // A nested kernel is appended to the layout when first used.
+        // Start there so subsequent cells find it before earlier callers.
+        for helper in self.layout.helpers.iter().rev() {
+            let c = match helper {
+                Helper::MulHigh => return true,
+                Helper::ArithmeticTuple(tuple) => {
+                    let count = tuple.high_products();
+                    if count > 1 || used && count == 1 {
+                        return true;
+                    }
+                    used |= count == 1;
+                    continue;
+                }
+                Helper::Typed(c) | Helper::Buffer(c) => c,
+                _ => continue,
+            };
+            match (&c.op, c.args.first()) {
+                (Op::CarryProduct(part), Some(Ty::U64 | Ty::U128))
+                    if *part != CarryPart::Low || c.args[0] == Ty::U128 =>
+                {
+                    return true;
+                }
+                (
+                    Op::Bits(BitOp::Log | BitOp::CheckedLog { decimal: true }),
+                    Some(Ty::U128 | Ty::I128),
+                ) => {}
+                (
+                    Op::Arithmetic(op) | Op::Optional(Optional::Arithmetic(op)),
+                    Some(Ty::U128 | Ty::I128),
+                ) if matches!(op.as_str(), "*" | "wrapping_mul" | "pow" | "wrapping_pow") => {}
+                _ => continue,
+            }
+            if used {
+                return true;
+            }
+            used = true;
+        }
+        false
+    }
+
+    pub(super) fn high_product(&mut self, a: u32, b: u32) -> u32 {
+        if !self.share_upper_limb() {
+            return self.split_product(a, b);
+        }
+        let high = self.temp();
+        self.ops(&[G(a), G(b)]);
+        self.invoke(Helper::MulHigh);
+        self.ops(&[S(high)]);
+        high
+    }
+
     // Use unsigned magnitudes for checked products. Wrapping products
     // need only the low 128 bits, regardless of signedness.
     fn product(&mut self, [a, ah]: Limbs, [b, bh]: Limbs, wrapping: bool) -> Limbs {
+        if !wrapping {
+            // Two nonzero high limbs force a magnitude >= 2^128.
+            // Fail before computing either half of the low product.
+            self.ops(&[G(ah), K(0), I::I64Ne, G(bh), K(0), I::I64Ne, I::I32And]);
+            self.trap_if();
+        }
         let low = self.temp();
         self.ops(&[G(a), G(b), I::I64Mul, S(low)]);
         let high = self.high_product(a, b);
@@ -76,11 +140,8 @@ impl Body<'_> {
                 S(high),
             ]);
         } else {
-            // If both high words are nonzero the result is >= 2^128.
-            // Otherwise at most one cross-product contributes. Detect
-            // overflow in that product and in its addition to the carry.
-            self.ops(&[G(ah), K(0), I::I64Ne, G(bh), K(0), I::I64Ne, I::I32And]);
-            self.trap_if();
+            // At most one cross-product contributes. Detect overflow
+            // in that product and in its addition to the carry.
             let [top, other, cross] = std::array::from_fn(|_| self.temp());
             self.ops(&[
                 G(ah),
@@ -118,7 +179,7 @@ impl Body<'_> {
         [low, high]
     }
 
-    fn negate_if(&mut self, [lo, hi]: Limbs) {
+    pub(super) fn negate_if(&mut self, [lo, hi]: Limbs) {
         self.ops(&[
             I::If(Block::Empty),
             K(0),
@@ -163,8 +224,17 @@ impl Body<'_> {
     }
 
     pub(super) fn multiply128(&mut self, ty: &Ty, signed: bool, wrapping: bool) {
-        let a = [self.limb(0, ty, 0), self.limb(0, ty, 1)];
-        let b = [self.limb(1, ty, 0), self.limb(1, ty, 1)];
+        let mut a = [self.limb(0, ty, 0), self.limb(0, ty, 1)];
+        let mut b = [self.limb(1, ty, 0), self.limb(1, ty, 1)];
+        // Magnitudes are formed in place. Keep a tuple's original
+        // operands intact for later operations, including on failure.
+        if self.shared_limbs.is_some() && signed && !wrapping {
+            for limb in a.iter_mut().chain(&mut b) {
+                let copy = self.temp();
+                self.ops(&[G(*limb), S(copy)]);
+                *limb = copy;
+            }
+        }
         let negative = self.temp();
         if signed && !wrapping {
             self.ops(&[G(a[1]), G(b[1]), I::I64Xor, K(63), I::I64ShrU, S(negative)]);
@@ -198,7 +268,7 @@ impl Body<'_> {
             self.encode_words(&result, ty);
             return;
         }
-        let base = if bits == 32 {
+        let base = if bits <= 32 {
             self.ops(&[
                 G(0),
                 K(32),
@@ -213,16 +283,16 @@ impl Body<'_> {
             let out = body.temp();
             body.ops(&[G(a), G(b), I::I64Mul, S(out)]);
             if !wrapping {
-                if bits == 32 {
-                    body.check32(out, signed);
+                if bits <= 32 {
+                    body.check_small(out, bits, signed);
                 } else {
                     body.check_product64(a, b, out, signed);
                 }
             }
             [out]
         });
-        if bits == 32 {
-            self.ops(&[G(result), K(32), I::I64Shl, K(ty.tag().unwrap()), I::I64Or]);
+        if bits <= 32 {
+            self.encode_small(result, ty);
         } else {
             self.encode_words(&[result], ty);
         }
@@ -286,3 +356,7 @@ impl Body<'_> {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/internal/products.rs"]
+mod tests;

@@ -160,6 +160,29 @@ fn a_different_user_description_fails_even_when_the_abi_matches() {
     changed("journal", JOURNAL, "Ledger credits", "Ledger balances");
 }
 
+fn change_build_label(from: &[u8], to: &[u8]) {
+    let rust = fs::read(artifacts().join("rust/reference_journal.wasm")).unwrap();
+    let mut rattle = fs::read(artifacts().join("rattle/journal.wasm")).unwrap();
+    let at = rattle.windows(from.len()).position(|x| x == from).unwrap();
+    rattle[at..at + from.len()].copy_from_slice(to);
+    Pair::compare_interfaces("journal", &rust, &rattle);
+}
+
+#[test]
+#[should_panic(expected = "journal invalid direct provenance rattlever")]
+fn a_duplicated_compiler_label_cannot_be_filtered_out() {
+    change_build_label(b"sdkcompat", b"rattlever");
+}
+
+#[test]
+#[should_panic(expected = "journal invalid direct provenance sdkcompat")]
+fn an_incorrect_sdk_target_fails_even_when_the_protocol_matches() {
+    let version = rattle_soroban::SDK_COMPATIBILITY_VERSION.as_bytes();
+    let mut other = version.to_vec();
+    other[0] ^= 1;
+    change_build_label(version, &other);
+}
+
 #[test]
 #[should_panic(expected = "journal environment diverged")]
 fn a_missing_protocol_requirement_fails_before_registration() {
@@ -227,8 +250,8 @@ fn simulation_checks_pending_events_even_without_a_signature() {
     let p = changed(
         "access",
         ACCESS,
-        "publish_event(&Accepted { owner, units });",
-        "publish_event(&Accepted { owner, units: 0 });",
+        "publish_event::<Accepted>(&Accepted { owner, units });",
+        "publish_event::<Accepted>(&Accepted { owner, units: 0 });",
     );
     p.rejects("store", (Address::generate(p.env()), 8u32));
 }
@@ -252,4 +275,66 @@ fn a_slow_failure_cannot_hide_behind_a_correct_error() {
     assert!(rust.result.is_err());
     rattle.instructions = rust.instructions + 1;
     super::simulation::compare("read", false, &rattle, &rust);
+}
+
+#[test]
+#[should_panic(expected = "simulation memory on Rattle exceeded the Rust guest")]
+fn a_recording_memory_regression_is_rejected_even_if_the_result_matches() {
+    let p = Pair::new("access");
+    let rust = p.rust.simulate(&p.rust.address, "read", &[], None);
+    let mut rattle = p.rattle.simulate(&p.rattle.address, "read", &[], None);
+    assert!(rust.result.is_ok());
+    rattle.memory = rust.memory + 1;
+    super::simulation::compare("read", true, &rattle, &rust);
+}
+
+#[test]
+#[should_panic(expected = "simulation request diverged")]
+fn equal_failures_do_not_make_two_different_requests_a_pair() {
+    let p = Pair::new("access");
+    let invalid = |g: &super::Guest, n| {
+        g.simulate(&g.address, "read", &[soroban_sdk::xdr::ScVal::U32(n)], None)
+    };
+    let rust = invalid(&p.rust, 7);
+    let rattle = invalid(&p.rattle, 8);
+    assert!(rust.result.is_err());
+    assert_eq!(rust.result, rattle.result);
+    super::simulation::compare("read", false, &rattle, &rust);
+}
+
+#[test]
+#[should_panic(expected = "simulation request diverged")]
+fn recording_and_enforcing_empty_auth_are_different_requests() {
+    let p = Pair::new("access");
+    let rust = p.rust.simulate(&p.rust.address, "read", &[], None);
+    let rattle = p
+        .rattle
+        .simulate_with_auths(&p.rattle.address, "read", &[], Some(&[]));
+    assert_eq!(rust.auth_mode, "recording");
+    assert_eq!(rattle.auth_mode, "enforcing");
+    assert!(rust.result.is_ok());
+    assert_eq!(rust.result, rattle.result);
+    super::simulation::compare("read", true, &rattle, &rust);
+}
+
+#[test]
+#[should_panic(expected = "unexpected replacement program")]
+fn original_guest_cannot_be_excluded_as_a_shared_control() {
+    let p = Pair::new("access");
+    let hash = soroban_sdk::BytesN::from_array(p.env(), &p.rust.registered_hash().0);
+    p.replacement_returns(&hash, "read", (), None::<u32>);
+}
+
+#[test]
+#[should_panic(expected = "unexpected replacement program")]
+fn a_shared_upgrade_cannot_earn_an_export_or_benchmark_row() {
+    use soroban_sdk::{xdr::ScVal, Bytes};
+    let p = Pair::new("compat");
+    let replacement = fs::read(artifacts().join("rust/reference_arithmetic.wasm")).unwrap();
+    for g in [&p.rust, &p.rattle] {
+        let bytes = Bytes::from_slice(&g.env, &replacement);
+        let hash = g.env.deployer().upload_contract_wasm(bytes);
+        assert_eq!(g.call("replace", &[hash.into()]), Ok(ScVal::Void));
+    }
+    p.returns("remainder", (-7i64, 3i64), -1i64);
 }

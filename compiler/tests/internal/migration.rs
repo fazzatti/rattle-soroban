@@ -39,7 +39,7 @@ fn an_invalid_proposal_returns_the_original_program_with_a_review_request() {
 fn suggested(body: &str) -> Option<Vec<String>> {
     let f: syn::ImplItemFn =
         syn::parse_str(&format!("pub fn f(env:Env) -> u32 {{ {body} }}")).unwrap();
-    super::rules::suggest(&f)
+    super::rules::suggest(&f.block)
 }
 
 #[test]
@@ -165,5 +165,23 @@ fn a_literal_boolean_can_be_an_exact_result() {
     assert_eq!(
         suggested("true").unwrap(),
         ["reads {}", "ensures { result == true }"]
+    );
+}
+
+#[test]
+fn only_default_method_bodies_can_receive_generated_clauses() {
+    let t: syn::ItemTrait = syn::parse_quote! {
+        trait Samples {
+            type Item;
+            const N:u32;
+            fn f();
+            fn g()->u32{7}
+        }
+    };
+    assert_eq!(
+        super::defaults(&t)
+            .map(|(id, _)| id.to_string())
+            .collect::<Vec<_>>(),
+        ["g"]
     );
 }

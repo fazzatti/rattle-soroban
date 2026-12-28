@@ -123,3 +123,17 @@ impl Declaration {
         })
     }
 }
+
+impl Declaration {
+    pub(super) fn resolve(&mut self, scope: &mut modules::Scope) {
+        use syn::visit_mut::VisitMut;
+        for (_, t) in &mut self.parameters {
+            scope.visit_type_mut(t);
+        }
+        for (_, args) in &mut self.rules {
+            for arg in args {
+                scope.visit_expr_mut(arg);
+            }
+        }
+    }
+}

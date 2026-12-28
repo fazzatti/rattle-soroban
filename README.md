@@ -10,10 +10,17 @@ to WebAssembly (Wasm) for Stellar smart contracts. Write a function and its
 rules in the same `.rt` file. A default build runs the upstream Rattle
 prover and checks the final Wasm before it writes a contract.
 
+For an existing Rust SDK project, this checkout also provides
+[`build-sdk` and `inspect-sdk`](compiler/README.md#build-an-existing-rust-sdk-project).
+They keep Cargo dependencies, procedural macros and Rust’s type checker.
+The Rust build requires explicit `--unverified`. The two proof stages apply
+to `.rt` contracts.
+
 > [!WARNING]
 > **Experimental.** Use this compiler for local development and Stellar Testnet.
 > Verification covers the rules you declare under [specific assumptions](compiler/soroban.md#proof-boundaries).
-> The compiler itself has not been formally verified. Keep real funds out of these examples.
+> [Compiler proofs](compiler/tests/compiler_proofs/) cover selected Wasm kernels.
+> The rest of the compiler and the host remain trusted. Keep real funds out of these examples.
 
 ## Requirements
 
@@ -24,7 +31,7 @@ Both installation options run on the same platforms.
   Rosetta for Linux.
 
 The [packaged compiler](compiler/README.md#single-file-compiler) includes the
-provers and optimizer. You can build offline without Rust, Docker or a
+provers and optimizer. You can build `.rt` offline without Rust, Docker or a
 Stellar account.
 
 ## Quick start
@@ -33,7 +40,7 @@ Choose **one** installation. The [Stellar CLI plugin](#stellar-cli-plugin)
 includes the compiler. Choose [standalone](#standalone-compiler) if you
 only want the `rattle-soroban` command.
 
-The commands below use the [v0.2.0 release](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.2.0).
+The commands below use the [v0.3.0 release](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.3.0).
 
 Both options install to `~/.local/bin`. If the installer prints an
 `export PATH` command, run it once in your current terminal.
@@ -45,7 +52,7 @@ first. It [discovers plugins on `PATH`](https://developers.stellar.org/docs/tool
 Run this command to install the plugin and its matching compiler.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.2.0/install.sh | bash
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash
 ```
 
 Check the installation, then create and verify a Hello World contract.
@@ -67,7 +74,7 @@ Use `--standalone` to install just the compiler. This option works without
 Stellar CLI.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.2.0/install.sh | bash -s -- --standalone
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash -s -- --standalone
 ```
 
 Save [hello.rt](examples/hello-world/hello.rt) in an empty directory.
@@ -157,8 +164,16 @@ Shared conditions require [compiler 0.2.0 or later](#quick-start).
 ## Examples
 
 The [examples directory](examples/) lists the contracts, Testnet requirements
-and walkthroughs. Start with a local build before deploying. Each example
-has its own Makefile and uses Bash and Stellar CLI for Testnet.
+and walkthroughs. Try the [shipping demo](examples/shipping/) locally
+to price a batch, authorize a save and check rollback with an SDK client.
+The [workshop credits demo](examples/credits/) exercises all ten SDK
+token methods, including a delegated spend, a rejected overspend on the
+last valid ledger and allowance expiry on the next ledger.
+The [five-lap demo](examples/pace/) builds two algorithms from a Rust SDK
+workspace and checks them against a verified personal record.
+In [timed pickup](examples/pickup/), a recipient claims tokens before
+a deadline. At the deadline only the sender can take them back.
+The Testnet examples use Bash and Stellar CLI for network operations.
 
 ## Writing a Soroban contract
 
@@ -167,6 +182,9 @@ Put `#[contract]` on a struct and `#[contractimpl]` on its implementation.
 Use `Env` for storage and ledger access. Specify each method’s behavior
 with inline rules, [reusable conditions](compiler/soroban.md#reuse-conditions) or both. The [Stellar compatibility guide](compiler/compatibility.md)
 shows which SDK features, syntax and proofs are available.
+See [modules, traits and generic helpers](compiler/soroban.md#modules-traits-and-generic-helpers)
+for a trait default with an explicit postcondition and a const-generic
+limit. These additions are available from this checkout.
 
 To call a deployed contract, generate a [typed client](compiler/soroban.md#contract-clients)
 from its Wasm. To port a Rust SDK workspace, start with
@@ -185,7 +203,7 @@ numeric equalities and effects. Read the exact input in `out/proof/model.rt`.
 **Linking and optimization.** The compiler emits Wasm directly. Linking
 connects calls such as `env.storage().instance().set(&COUNT, &next)`
 to functions provided by the Soroban
-host. Contract compilation needs no Rust code generation or Rust linker.
+host. Compiling `.rt` needs no Rust code generation or Rust linker.
 The typed backend emits a canonical module that the verifier can reconstruct.
 The numeric backend runs Stellar CLI optimization before verification.
 
@@ -199,13 +217,45 @@ and compiler helpers](compiler/soroban.md#proof-boundaries).
 
 ## How we check compatibility
 
+In this source tree, [SDK 30.1.0](compiler/tests/parity/#sdk-method-inventory)
+has 583 of 583 current public inherent Wasm method witnesses, including 11 behind
+optional SDK features. A [separate check](compiler/tests/parity/#named-sdk-items)
+covers 109 named SDK items. The module index supplies 97 traits, macros,
+attributes, constants and functions. The type pages supply 12 associated
+constants on `Val`, `I256` and `U256`.
+The [implementation tests](compiler/tests/parity/#sdk-conversion-inventory)
+exercise 485 guest signatures, including 231 `TryFromVal` implementations,
+86 other conversions and views, 133 operations and 35 `Debug` formatters.
+Each generic implementation has a concrete witness. The
+[stock room](examples/quantity/) shows how to add validation to a
+stored value and inspect a nested inventory without changing the public
+contract type. Try the [receipt](compiler/tests/parity/drafts/lib.rs) to see `alloc::format!`
+on a Soroban byte buffer.
+For existing contracts the [compatibility guest](compiler/tests/parity/#older-sdk-contracts)
+also exercises seven deprecated methods and a macro. Look at the
+[client relay](compiler/tests/parity/clients/contract.rt) for address and
+authorization handling or the [storage example](compiler/tests/parity/presence/contract.rt)
+to see the difference between a missing key and a stored `Void`.
+
+Each method needs a paired example on the pinned toolchain. The tests
+also exercise the [integer](compiler/tests/integer_methods/), [core](compiler/tests/parity/#rust-core-methods)
+and [collection](compiler/tests/parity/#rust-collections) operations used
+inside contracts. Check the [porting limits](compiler/compatibility.md) for
+a specific Rust contract. New features in the checkout require a
+[local build](#build-locally) until a release includes them.
+
 `make test-parity` builds the same contracts with the Rust SDK and Rattle,
-then runs both Wasm files in separate Stellar hosts. The tests compare
+then runs both Wasm files in separate Stellar hosts. For example,
+[timed pickup](examples/pickup/) checks a claim and refund one second apart. The tests compare
 results, errors, authorization trees, event history, ledger changes and
 expiry. Transaction simulation checks the ledger keys and access modes.
 The same scenarios run again on the migrated sources. A second suite,
 [`make test-stellar`](compiler/tests/parity/#compare-stellars-own-examples),
-compares ports of contracts from Stellar’s own examples.
+compares ports of contracts from Stellar’s own examples. The [SDK dependency example](compiler/tests/parity/#rust-dependency-example)
+also measures a project whose two sample calls exceed the default CPU budget.
+A [multi-package SDK example](compiler/tests/parity/#sdk-workspace-with-an-imported-contract)
+compares the caller and its imported Wasm, then checks the deposit's
+authorization, transfer and ledger state locally.
 
 Read the [comparison guide](compiler/tests/parity/) for prerequisites,
 measured SDK coverage and invocation costs. The [test guide](compiler/tests/)

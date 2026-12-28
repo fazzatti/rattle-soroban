@@ -1,5 +1,14 @@
 //! Use the Rust SDK's own macros and clients as an independent oracle.
 //! These modules only exist in this integration test crate.
+pub mod credits {
+    include!(concat!(env!("OUT_DIR"), "/credits.rs"));
+}
+pub mod pickup {
+    include!(concat!(env!("OUT_DIR"), "/pickup.rs"));
+}
+pub mod shipping {
+    include!(concat!(env!("OUT_DIR"), "/shipping.rs"));
+}
 pub mod hello {
     include!(concat!(env!("OUT_DIR"), "/hello.rs"));
 }
@@ -285,4 +294,105 @@ fn sdk_and_wasm_participation_tokens_apply_the_same_policy() {
         e.as_contract(&wasm, || e.storage().persistent().get::<_, i128>(&key)),
         Some(300)
     );
+}
+
+#[test]
+fn shipping_compares_a_successful_quote_an_error_and_a_readback() {
+    use shipping::{QuoteError, Shipping, ShippingClient};
+    let e = environment();
+    let owner = Address::generate(&e);
+    let native = e.register(Shipping, ());
+    let wasm = e.register(SHIPPING.as_slice(), ());
+    let sdk = ShippingClient::new(&e, &native);
+    let guest = ShippingClient::new(&e, &wasm);
+    e.mock_all_auths();
+    let weights = soroban_sdk::vec![&e, 750u32, 1001, 2000];
+    let expected = sdk.save(&owner, &weights, &125, &Some(625));
+    assert_eq!(expected, 625);
+    assert_eq!(guest.save(&owner, &weights, &125, &Some(625)), expected);
+    let error = guest.try_save(&owner, &weights, &125, &Some(624));
+    assert_eq!(error, sdk.try_save(&owner, &weights, &125, &Some(624)));
+    assert_eq!(error, Err(Ok(QuoteError::OverBudget)));
+    assert_eq!(guest.latest(&owner), sdk.latest(&owner));
+    assert_eq!(guest.latest(&owner), Some(625));
+    println!("750 g + 1,001 g + 2,000 g = 5 billable units at 125 cents");
+    println!("Saved 625 cents. A 624-cent cap returned OverBudget. Latest is still 625 cents.");
+}
+
+#[test]
+fn credits_compares_native_and_verified_balances_expiry_and_rollback() {
+    use soroban_sdk::{testutils::Ledger, token::TokenClient};
+    let e = environment();
+    let alice = Address::generate(&e);
+    let bob = Address::generate(&e);
+    let helper = Address::generate(&e);
+    let guest = e.register(CREDITS.as_slice(), (&alice, 100i128));
+    let native = e.register(credits::Credits, (&alice, 100i128));
+    e.mock_all_auths();
+    let contracts = [TokenClient::new(&e, &guest), TokenClient::new(&e, &native)];
+    for t in &contracts {
+        t.transfer(&alice, &bob, &15);
+        t.approve(&alice, &helper, &25, &101);
+        t.transfer_from(&helper, &alice, &bob, &10);
+        t.burn_from(&helper, &alice, &5);
+        t.burn(&bob, &2);
+        assert_eq!(
+            (
+                t.balance(&alice),
+                t.balance(&bob),
+                t.allowance(&alice, &helper)
+            ),
+            (70, 23, 10)
+        );
+    }
+    println!("Issued 100 WORK. Alice holds 70, Bob holds 23 and 7 were burned.");
+    e.ledger().set_sequence_number(101);
+    for t in &contracts {
+        assert_eq!(t.allowance(&alice, &helper), 10);
+        assert!(t.try_transfer_from(&helper, &alice, &bob, &11).is_err());
+        assert_eq!(t.allowance(&alice, &helper), 10);
+    }
+    e.ledger().set_sequence_number(102);
+    for t in &contracts {
+        assert_eq!(t.allowance(&alice, &helper), 0);
+        assert!(t.try_burn_from(&helper, &alice, &1).is_err());
+        assert_eq!(t.balance(&alice), 70);
+    }
+    println!("Ledger 101 allowed 10 more. An 11-credit payment failed. At ledger 102 the allowance is zero.");
+}
+
+#[test]
+fn pickup_separates_claim_and_refund_at_the_exact_deadline() {
+    use soroban_sdk::{testutils::Ledger, token::TokenClient};
+    for native in [false, true] {
+        let e = environment();
+        e.mock_all_auths();
+        let sender = Address::generate(&e);
+        let beneficiary = Address::generate(&e);
+        let id = asset(&e, &sender);
+        let token = TokenClient::new(&e, &id);
+        let book = if native {
+            e.register(pickup::Pickup, (&id,))
+        } else {
+            e.register(PICKUP.as_slice(), (&id,))
+        };
+        let c = pickup::PickupClient::new(&e, &book);
+        c.fund(&sender, &1, &beneficiary, &30, &1010);
+        c.fund(&sender, &2, &beneficiary, &20, &1010);
+        assert_eq!(token.balance(&book), 50);
+        e.ledger().set_timestamp(1009);
+        assert!(c.try_release(&sender, &1, &true).is_err());
+        c.release(&sender, &1, &false);
+        e.ledger().set_timestamp(1010);
+        assert!(c.try_release(&sender, &2, &false).is_err());
+        c.release(&sender, &2, &true);
+        assert!(c.receipt(&sender, &1).closed);
+        assert!(c.receipt(&sender, &2).closed);
+        assert!(c.try_release(&sender, &1, &true).is_err());
+        assert_eq!(token.balance(&sender), 99_970);
+        assert_eq!(token.balance(&beneficiary), 30);
+        assert_eq!(token.balance(&book), 0);
+        let label = if native { "Rust SDK" } else { "Verified Wasm" };
+        println!("{label}: held 50, claimed 30 at 1009, refunded 20 at 1010. Remaining balance 0.");
+    }
 }

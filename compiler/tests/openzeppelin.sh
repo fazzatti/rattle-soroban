@@ -18,7 +18,7 @@ if [[ $mode == ports && -n ${OZ_SOURCE:-} ]]; then
         fi
         export CARGO_TARGET_DIR="$work/cargo"
         for name in rwa-token-example fungible-vault-example nft-enumerable-example; do
-            stellar contract build --locked --manifest-path "$OZ_SOURCE/Cargo.toml" \
+            stellar contract build --locked --optimize=true --manifest-path "$OZ_SOURCE/Cargo.toml" \
                 --package "$name" --out-dir "$OZ_WASM"
         done
     )
@@ -60,7 +60,8 @@ if [[ $mode == ports ]]; then
     if [[ -n ${HOST_TOOLCHAIN:-} ]]; then
         export RUSTUP_TOOLCHAIN="$HOST_TOOLCHAIN"
     fi
-    CARGO_TARGET_DIR="$PWD/target/parity/cargo" stellar contract build --locked \
+    CARGO_TARGET_DIR="${RATTLE_OZ_CARGO_TARGET:-$PWD/target/parity/cargo}" \
+        stellar contract build --locked --optimize=true \
         --package example-policy --manifest-path compiler/tests/host/Cargo.toml --out-dir "$work"
     export RATTLE_RUST_POLICY="$work/example_policy.wasm"
     host openzeppelin::ports::

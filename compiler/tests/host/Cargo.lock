@@ -749,6 +749,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-credits"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "example-hello"
 version = "0.1.0"
 dependencies = [
@@ -770,6 +777,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-pickup"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
 name = "example-policy"
 version = "0.1.0"
 dependencies = [
@@ -778,6 +792,13 @@ dependencies = [
 
 [[package]]
 name = "example-rwa"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
+
+[[package]]
+name = "example-shipping"
 version = "0.1.0"
 dependencies = [
  "soroban-sdk",
@@ -1476,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "rattle-soroban"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ethnum",
  "glob",
@@ -1776,9 +1797,13 @@ dependencies = [
 name = "soroban-conformance"
 version = "0.1.0"
 dependencies = [
+ "ark-bn254",
+ "ark-ec",
+ "ark-serialize",
  "ed25519-dalek",
  "k256",
  "ml-dsa",
+ "num-bigint",
  "p256",
  "prettyplease",
  "proc-macro2",
@@ -2084,6 +2109,13 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "support-delegate"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+]
 
 [[package]]
 name = "syn"

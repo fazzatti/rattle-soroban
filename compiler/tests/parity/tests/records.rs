@@ -187,3 +187,66 @@ fn a_valid_tuple_prefix_does_not_allow_extra_fields() {
     let p = Pair::new("records");
     p.rejects("tuple", ((current(p.env(), 18), 6u32, 9u32),));
 }
+
+#[test]
+fn a_reservation_is_visible_through_the_enum_tuple_and_sdk_vector() {
+    let p = Pair::new("records");
+    let e = p.env();
+    let key = |tag: Symbol, row: Map<Symbol, Val>| -> Vec<Val> {
+        vec![e, tag.into_val(e), row.into_val(e)]
+    };
+    let tag = symbol_short!("Submitted");
+    let hit = key(tag.clone(), current(e, 71));
+    p.returns("by_parts", (&hit,), None::<u32>);
+    p.returns("reserve", (legacy(e, 71), 31u32), 31u32);
+    p.returns("by_parts", (&hit,), Some(31u32));
+    p.returns("reserve", (current(e, 71), 0u32), 0u32);
+    p.returns("by_parts", (&hit,), Some(0u32));
+    for miss in [
+        key(tag.clone(), legacy(e, 71)),
+        key(tag, current(e, 72)),
+        key(symbol_short!("submitted"), current(e, 71)),
+        Vec::new(e),
+    ] {
+        p.returns("by_parts", (miss,), None::<u32>);
+    }
+}
+
+#[test]
+fn a_record_key_includes_the_explicit_void_but_a_raw_map_keeps_its_shape() {
+    let p = Pair::new("records");
+    let e = p.env();
+    p.returns("index", (legacy(e, 9), false), ());
+    p.returns("by_fields", (current(e, 9),), Some(false));
+    p.returns("by_fields", (legacy(e, 9),), None::<bool>);
+    p.returns("index", (current(e, 9), true), ());
+    p.returns("by_fields", (current(e, 9),), Some(true));
+    p.returns("by_fields", (current(e, 10),), None::<bool>);
+}
+
+#[test]
+fn a_raw_u32_overwrites_a_typed_key_but_other_tags_do_not() {
+    let p = Pair::new("records");
+    let e = p.env();
+    let cases: [(Val, u32); 7] = [
+        (41u32.into_val(e), 93u32),
+        (42u32.into_val(e), 1),
+        (41i32.into_val(e), 1),
+        (41u64.into_val(e), 1),
+        (symbol_short!("N").into_val(e), 1),
+        ((41u32,).into_val(e), 1),
+        (current(e, 41).into_val(e), 1),
+    ];
+    for (raw, expected) in cases {
+        p.returns("replace", (41u32, raw, 93u32), expected);
+    }
+}
+
+#[test]
+fn a_string_and_the_same_bytes_are_independent_temporary_entries() {
+    let p = Pair::new("records");
+    for code in [*b"Code", *b"ABCD", [0u8; 4], [255u8; 4]] {
+        let arg = soroban_sdk::BytesN::from_array(p.env(), &code);
+        p.returns("label_keys", (arg, 89u32), (89u32, 7u32));
+    }
+}

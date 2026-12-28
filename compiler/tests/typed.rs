@@ -3,15 +3,54 @@
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
 
 mod typed {
+    mod arrays;
+    mod borrows;
+    mod callbacks;
     mod collections;
     mod conditions;
+    mod control;
+    mod conversions;
+    mod counts;
+    mod coverage_paths;
     mod declarations;
+    mod dispatch;
+    mod encoding;
     mod expressions;
+    mod generics;
+    mod heap;
+    mod heap_edits;
+    mod helpers;
     mod iteration;
+    mod iterators;
+    mod lazy;
     mod lifetimes;
+    mod macros;
+    mod narrow;
+    mod nonzero;
     mod numbers;
+    mod outcomes;
+    mod owned_text;
+    mod parse_text;
+    mod partitions;
+    mod patterns;
+    mod presence;
     mod primitive;
+    mod receivers;
+    mod schemas;
+    mod scratch;
+    mod sentinels;
+    mod short_symbols;
+    mod slice_parts;
+    mod slices;
+    mod solidity;
     mod specifications;
+    mod tails;
+    mod text_patterns;
+    mod unicode;
+    mod unicode_text;
+    mod val;
+    mod wrappers;
+    mod xdr;
 }
 
 fn contract(body: &str) -> String {

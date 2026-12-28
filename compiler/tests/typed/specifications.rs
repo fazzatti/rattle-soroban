@@ -349,6 +349,10 @@ fn a_forged_result_is_not_a_valid_event() {
 fn an_undefined_division_in_a_clause_is_a_problem() {
     let error = proof_error(r#"#[contract] pub fn a()->u32 ensures {result==0/0} {1}"#);
     assert!(
+        error.contains("ensures") && error.contains("Line "),
+        "{error}"
+    );
+    assert!(
         error.contains("undefined specification expression"),
         "{error}"
     );
@@ -612,6 +616,7 @@ fn a_quantified_postcondition_catches_a_missing_batch_write() {
         r#"
         #[persistent] static Enrolled: Table<Address,bool>;
         #[contract] pub fn admit(users:Vec<Address>)
+            requires { #[bounded(4)] for i in 0..users.len() { users.try_get(i).is_ok() } }
             modifies { Enrolled }
             ensures { #[bounded(4)] for i in 0..users.len() { Enrolled[users[i]] } }
         {
@@ -627,7 +632,9 @@ fn a_quantified_precondition_covers_only_the_live_indices() {
     model(
         r#"
         #[contract] pub fn positive(amounts:Vec<u32>)
-            requires { #[bounded(4)] for i in 0..amounts.len() { amounts[i]>0 } }
+            requires { #[bounded(4)] for i in 0..amounts.len() {
+                amounts.try_get(i).is_ok() && amounts[i]>0
+            } }
         {
             #[bounded(4)] for i in 0..amounts.len() {ensure!(amounts[i]>0,1);}
         }"#,
@@ -1147,4 +1154,184 @@ fn arithmetic_done_inside_the_present_arm_still_has_to_be_proved() {
         .unwrap()
         .rattle_source;
     assert!(claims.contains(" +ℤ pos 1"), "{claims}");
+}
+
+#[test]
+fn pure_combinators_use_fresh_private_slots_and_do_not_change_emitted_locals() {
+    let annotated = r#"#[contract] pub fn grow(x:Option<u32>)->Option<u32>
+        requires { x.is_none_or(|n| n < u32::MAX) }
+        ensures { result == x.map(|n|n.saturating_add(1)) }
+        ensures { if x.is_some() {result.is_some_and(|v| v>0)}else{result.is_none()} }
+        { if let Some(n)=x {Some(n+1)}else{None} }"#;
+    model(annotated);
+    let plain = r#"#[contract] pub fn grow(x:Option<u32>)->Option<u32>
+        reads {} { if let Some(n)=x {Some(n+1)}else{None} }"#;
+    assert_eq!(
+        compile_unverified(&contract(annotated)).unwrap().wasm,
+        compile_unverified(&contract(plain)).unwrap().wasm
+    );
+    model(
+        r#"#[contract] pub fn f(x:Option<u32>)->u32
+         ensures {result==old(x.map(|n|n.saturating_add(1)).unwrap_or(0))}
+         { x.map(|v|v.saturating_add(1)).unwrap_or(0) }"#,
+    );
+    let msg = proof_error(
+        r#"#[contract] pub fn f(x:Option<u32>)->bool
+        ensures {result==x.is_some_and(|n|n>0)} { x.is_some() }"#,
+    );
+    assert!(msg.contains("f"), "{msg}");
+    let msg = diagnostic(
+        r#"#[contract] pub fn f(mut a:u32,x:Option<u32>)->bool
+        ensures {result==x.is_some_and(|n|{a=n;true})} {true}"#,
+    );
+    assert!(msg.contains("pure specification"), "{msg}");
+}
+
+#[test]
+fn contracts_cannot_dereference_an_owned_argument() {
+    let msg = diagnostic("#[contract] pub fn f(n:u32)->u32 ensures {result==*n} {n}");
+    assert!(msg.contains("unsupported unary operator"), "{msg}");
+}
+
+#[test]
+fn widened_checked_arithmetic_keeps_its_original_limit_in_the_source_theorem() {
+    let compiled = compile(include_str!("../fixtures/fallible.rt"), true).unwrap();
+    let checks = compiled.checks.unwrap();
+    let theorem = checks
+        .rattle_source
+        .split("fn claim_reserve_1")
+        .nth(1)
+        .unwrap()
+        .split("fn claim_reserve_2")
+        .next()
+        .unwrap();
+    assert!(
+        theorem.contains("requires { (v0 * 3) ≤ 4294967295 }"),
+        "{theorem}"
+    );
+    assert!(theorem.contains("result ≡ (v0 * 3)"), "{theorem}");
+    assert!(!theorem.contains("v1"));
+}
+
+#[test]
+fn predicates_are_not_folded_away_when_they_observe_state() {
+    model(
+        r#"#[contract] pub fn run(n:u32)->u32
+        ensures{result==3}
+    {
+        let row=[n,2u32,3];
+        let mut visits=0u32;
+        let _hits=row.iter().filter(|&&v| {visits+=1; v<n}).count();
+        visits
+    }"#,
+    );
+    model(
+        r#"#[contract] pub fn run(n:u32)->u32
+        ensures{result==2}
+    {
+        let row=[n,2u32,n];
+        row.iter().filter(|&&v| v==n).count() as u32 - if n==2 {1} else {0}
+    }"#,
+    );
+    let src = r#"#[contract] pub fn run(n:u32)->u32 reads{} {
+        let row=[n,2u32,3];
+        #[bounded(2)] row.iter().filter(|&&v| v<n).count()
+    }"#;
+    assert!(proof_error(src).contains("run"));
+}
+
+#[test]
+fn required_scalars_share_a_source_input_across_unwrap_and_old_without_losing_the_guard() {
+    let contract = r#"
+    #[contract] pub struct Reserve;
+    #[contractimpl] impl Reserve {
+        pub fn debit(e: Env, quantity: i128)
+            reads { instance[7u32] }
+            modifies { instance[7u32] }
+            traps_if { old(instance[7u32]).is_none() }
+            ensures { instance[7u32] == Some(old(instance[7u32]).unwrap() - quantity) }
+        {
+            let s = e.storage().instance();
+            let opening: i128 = s.get(&7u32).unwrap();
+            s.set(&7u32, &(opening - quantity));
+        }
+    }"#;
+    let theorem = model(contract);
+    assert!(
+        theorem.contains("claim_debit_0(v0: i128, v1: i128)"),
+        "{theorem}"
+    );
+    assert!(
+        theorem.contains("ensures { result ≡ (v0 -ℤ v1) }"),
+        "{theorem}"
+    );
+    let wrong = proof_error(&contract.replace("opening - quantity", "opening + quantity"));
+    assert!(wrong.contains("ensures"), "{wrong}");
+    let missing =
+        proof_error(&contract.replace("s.get(&7u32).unwrap()", "s.get(&7u32).unwrap_or(0)"));
+    assert!(
+        missing.contains("traps_if") || missing.contains("undefined specification"),
+        "{missing}"
+    );
+}
+
+#[test]
+fn an_explicit_default_and_a_required_scalar_read_agree_only_when_present() {
+    let contract = r#"
+    #[contract] pub struct Reserve;
+    #[contractimpl] impl Reserve {
+        pub fn balance(e: Env)->i128
+            reads { instance[7u32] }
+            ensures { result == instance[7u32].unwrap_or(5) }
+        {
+            e.storage().instance().get(&7u32).unwrap_or(5)
+        }
+    }"#;
+    model(contract);
+    let changed = proof_error(&contract.replace("].unwrap_or(5)", "].unwrap_or(0)"));
+    assert!(changed.contains("ensures"), "{changed}");
+    let missing = proof_error(&contract.replace("].unwrap_or(5)", "].unwrap()"));
+    assert!(missing.contains("undefined specification"), "{missing}");
+}
+
+#[test]
+fn public_error_arguments_constrain_the_tag_but_preserve_the_code() {
+    let source = r#"#[contract] pub fn checked(err:Error)->bool
+        reads {} ensures {result}
+        { !err.to_val().is_object() && err.to_val().get_tag()==3 }"#;
+    model(source);
+    let impossible = source.replace(
+        "!err.to_val().is_object() && err.to_val().get_tag()==3",
+        "assert!(err.to_val().is_object()); true",
+    );
+    let reason = proof_error(&impossible);
+    assert!(reason.contains("No successful execution"), "{reason}");
+    let wrong = source.replace("get_tag()==3", "get_tag()==3 && err.get_code()==0");
+    let reason = proof_error(&wrong);
+    assert!(reason.contains("ensures"), "{reason}");
+}
+
+#[test]
+fn a_returned_val_has_the_same_error_tag_as_its_local_observer() {
+    let echo = r#"#[contract] pub fn forward(raw: Val) -> Val
+        traps_if { raw.get_tag() == 3 }
+        { raw }"#;
+    model(echo);
+    let reason = proof_error(&echo.replace("== 3", "!= 3"));
+    assert!(reason.contains("traps_if"), "{reason}");
+    let reason = proof_error(
+        r#"#[contract] pub fn reject(raw:Val)->Val
+        reads {} { assert!(raw.get_tag()==3); raw }"#,
+    );
+    assert!(reason.contains("No successful execution"), "{reason}");
+    model(
+        r#"#[contract] pub fn choose(raw:Val,other:Val,use_raw:bool)->Val
+        traps_if { (use_raw && raw.get_tag()==3) || (!use_raw && other.get_tag()==3) }
+        { if use_raw { raw } else { other } }"#,
+    );
+    model(
+        r#"#[contract] pub fn select(raw:Val,use_raw:bool)->Val
+        traps_if { use_raw && raw.get_tag()==3 }
+        { if use_raw { raw } else { Val::from(7u32) } }"#,
+    );
 }

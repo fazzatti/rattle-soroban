@@ -30,6 +30,11 @@ fn journal() {
 }
 
 #[test]
+fn specs() {
+    check(include_str!("parity/specs/contract.rt"));
+}
+
+#[test]
 fn state() {
     check(include_str!("parity/state/contract.rt"));
 }
@@ -221,4 +226,357 @@ fn replay_rejects_a_valid_module_that_saves_to_another_local() {
     assert!(error
         .to_string()
         .contains("differs from the canonical module"));
+}
+
+#[test]
+fn choices() {
+    check(include_str!("parity/choices/contract.rt"));
+}
+
+#[test]
+fn streams() {
+    check(include_str!("parity/streams/contract.rt"));
+}
+
+#[test]
+fn pickup() {
+    check(include_str!("../../examples/pickup/pickup.rt"));
+}
+
+#[test]
+fn shipping() {
+    check(include_str!("../../examples/shipping/shipping.rt"));
+}
+
+#[test]
+fn traits() {
+    check(include_str!("parity/traits/contract.rt"));
+}
+
+#[test]
+fn modules() {
+    check(include_str!("parity/modules/contract.rt"));
+}
+
+#[test]
+fn generics() {
+    check(include_str!("parity/generics/contract.rt"));
+}
+
+#[test]
+fn extensions() {
+    check(include_str!("parity/extensions/contract.rt"));
+}
+
+#[test]
+fn builders() {
+    check(include_str!("parity/builders/contract.rt"));
+}
+
+#[test]
+fn asset() {
+    check(include_str!("parity/asset/contract.rt"));
+}
+
+#[test]
+fn credits() {
+    check(include_str!("../../examples/credits/credits.rt"));
+}
+
+#[test]
+fn eventmaps() {
+    check(include_str!("parity/eventmaps/contract.rt"));
+}
+
+#[test]
+fn files() {
+    let dir = std::path::Path::new("tests/parity/files");
+    let (source, inputs) = rattle_soroban::embed_contract_files(
+        include_str!("parity/files/contract.rt").into(),
+        dir,
+        dir,
+    )
+    .unwrap();
+    assert_eq!(inputs.len(), 1);
+    check(&source);
+}
+
+#[test]
+fn xdrparts() {
+    check(include_str!("parity/xdrparts/contract.rt"));
+}
+
+#[test]
+fn arrays() {
+    check(include_str!("parity/arrays/contract.rt"));
+}
+
+#[test]
+fn patterns() {
+    check(include_str!("parity/patterns/contract.rt"));
+}
+
+#[test]
+fn pace() {
+    check(include_str!("../../examples/pace/pace.rt"));
+}
+
+#[test]
+fn outcomes() {
+    check(include_str!("parity/outcomes/contract.rt"));
+}
+
+#[test]
+fn slices() {
+    check(include_str!("parity/slices/contract.rt"));
+}
+
+#[test]
+fn ranking() {
+    check(include_str!("parity/ranking/contract.rt"));
+}
+
+#[test]
+fn removal() {
+    check(include_str!("parity/removal/contract.rt"));
+}
+
+#[test]
+fn directory() {
+    check(include_str!("parity/directory/contract.rt"));
+}
+
+#[test]
+fn token_tools() {
+    check(include_str!("parity/token_tools/contract.rt"));
+}
+
+#[test]
+fn duets() {
+    check(include_str!("parity/duets/contract.rt"));
+}
+
+#[test]
+fn backlog() {
+    check(include_str!("parity/backlog/contract.rt"));
+}
+
+#[test]
+fn coordinates() {
+    check(include_str!("parity/coordinates/contract.rt"));
+}
+
+#[test]
+fn trails() {
+    check(include_str!("parity/trails/contract.rt"));
+}
+
+#[test]
+fn mosaic() {
+    check(include_str!("parity/mosaic/contract.rt"));
+}
+
+#[test]
+fn bands() {
+    check(include_str!("parity/bands/contract.rt"));
+}
+
+#[test]
+fn pivots() {
+    check(include_str!("parity/pivots/contract.rt"));
+}
+
+#[test]
+fn offcuts() {
+    check(include_str!("parity/offcuts/contract.rt"));
+}
+
+#[test]
+fn sdkextras() {
+    check(include_str!("parity/sdkextras/contract.rt"));
+}
+
+#[test]
+fn cells() {
+    check(include_str!("parity/cells/contract.rt"));
+}
+
+#[test]
+fn codec() {
+    check(include_str!("parity/codec/contract.rt"));
+}
+
+#[test]
+fn receivers() {
+    check(include_str!("parity/receivers/contract.rt"));
+}
+
+#[test]
+fn macros() {
+    check(include_str!("parity/macros/contract.rt"));
+}
+
+#[test]
+fn wallet() {
+    check(include_str!("parity/wallet/contract.rt"));
+}
+
+#[test]
+fn revisions() {
+    check(include_str!("parity/revisions/contract.rt"));
+}
+
+#[test]
+fn batching() {
+    check(include_str!("parity/batching/contract.rt"));
+}
+
+#[test]
+fn alphabet() {
+    check(include_str!("parity/alphabet/contract.rt"));
+}
+
+#[test]
+fn divisors() {
+    check(include_str!("parity/divisors/contract.rt"));
+}
+
+#[test]
+fn dispatch() {
+    check(include_str!("parity/dispatch/contract.rt"));
+}
+
+#[test]
+fn indexing() {
+    check(include_str!("parity/indexing/contract.rt"));
+}
+
+#[test]
+fn tickets() {
+    check(include_str!("parity/tickets/contract.rt"));
+}
+
+#[test]
+fn counters() {
+    check(include_str!("parity/counters/contract.rt"));
+}
+
+#[test]
+fn parcels() {
+    check(include_str!("parity/parcels/contract.rt"));
+}
+
+#[test]
+fn inscriptions() {
+    check(include_str!("parity/inscriptions/contract.rt"));
+}
+
+#[test]
+fn parsing() {
+    check(include_str!("parity/parsing/contract.rt"));
+}
+
+#[test]
+fn chains() {
+    check(include_str!("parity/chains/contract.rt"));
+}
+
+#[test]
+fn reservations() {
+    check(include_str!("parity/reservations/contract.rt"));
+}
+
+#[test]
+fn spans() {
+    check(include_str!("parity/spans/contract.rt"));
+}
+
+#[test]
+fn ring() {
+    check(include_str!("parity/ring/contract.rt"));
+}
+
+#[test]
+fn slots() {
+    check(include_str!("parity/slots/contract.rt"));
+}
+
+#[test]
+fn drafts() {
+    check(include_str!("parity/drafts/contract.rt"));
+}
+
+#[test]
+fn routes() {
+    check(include_str!("parity/routes/contract.rt"));
+}
+
+#[test]
+fn fields() {
+    check(include_str!("parity/fields/contract.rt"));
+}
+
+#[test]
+fn margins() {
+    check(include_str!("parity/margins/contract.rt"));
+}
+
+#[test]
+fn editions() {
+    check(include_str!("parity/editions/contract.rt"));
+}
+
+#[test]
+fn handoff() {
+    check(include_str!("parity/handoff/contract.rt"));
+}
+
+#[test]
+fn transforms() {
+    check(include_str!("parity/transforms/contract.rt"));
+}
+
+#[test]
+fn priority() {
+    check(include_str!("parity/priority/contract.rt"));
+}
+
+#[test]
+fn windows() {
+    check(include_str!("parity/windows/contract.rt"));
+}
+
+#[test]
+fn assembly() {
+    check(include_str!("parity/assembly/contract.rt"));
+}
+
+#[test]
+fn buffers() {
+    check(include_str!("parity/buffers/contract.rt"));
+}
+
+#[test]
+fn awards() {
+    check(include_str!("parity/awards/contract.rt"));
+}
+
+#[test]
+fn schemas() {
+    check(include_str!("parity/schemas/contract.rt"));
+}
+
+#[test]
+fn compat() {
+    check(include_str!("parity/compat/contract.rt"));
+}
+
+#[test]
+fn presence() {
+    check(include_str!("parity/presence/contract.rt"));
+}
+
+#[test]
+fn keywords() {
+    check(include_str!("parity/keywords/contract.rt"));
 }

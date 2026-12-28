@@ -1,0 +1,3 @@
+fn __check_auth
+reads { instance[DataKey::Owner] }
+validates { env.crypto().ml_dsa_65_verify(&instance[DataKey::Owner].unwrap(), &signature_payload.into(), &signature, &Bytes::from_slice(&env, CONTEXT)) }

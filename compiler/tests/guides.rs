@@ -23,11 +23,42 @@ fn example(method: &str) -> &'static str {
 }
 
 #[test]
+fn the_approval_reader_proves_the_borrowed_deadline_and_exact_error_projection() {
+    let c = Case::new();
+    c.build(
+        example("pub fn deadline(owner:"),
+        &["--smt-dir", "proof"],
+        None,
+    );
+    for name in ["deadline", "tagged"] {
+        let text = fs::read_to_string(c.0.join(format!("proof/{name}.smt2"))).unwrap();
+        assert!(text.starts_with(&format!("; {name} counterexample, wasm sha256 ")));
+        assert!(text.ends_with("(check-sat)\n"));
+    }
+}
+
+#[test]
+fn the_alias_example_resolves_the_sdk_path_and_checks_the_price() {
+    let c = Case::new();
+    c.build(example("pub fn cents()"), &["--smt-dir", "proof"], None);
+    assert!(c.out().is_file());
+    assert!(c.0.join("proof/cents.smt2").is_file());
+}
+
+#[test]
 fn the_membership_excerpt_builds_as_a_complete_file() {
     let c = Case::new();
     c.build(example("fn active("), &["--smt-dir", "proof"], None);
     assert!(c.out().is_file());
     assert!(c.0.join("proof/active.smt2").is_file());
+}
+
+#[test]
+fn a_borrowed_prefix_retains_its_length_across_a_private_call() {
+    let c = Case::new();
+    c.build(example("fn byte_prefix("), &["--smt-dir", "proof"], None);
+    assert!(c.out().is_file());
+    assert!(c.0.join("proof/byte_prefix.smt2").is_file());
 }
 
 #[test]

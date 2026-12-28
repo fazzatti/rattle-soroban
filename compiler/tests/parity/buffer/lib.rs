@@ -1,4 +1,5 @@
 #![no_std]
+use core::ops::Bound::{Excluded, Included};
 use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, String, Val};
 
 #[contract]
@@ -6,14 +7,25 @@ pub struct Buffer;
 
 #[contractimpl]
 impl Buffer {
+    pub fn trim(data: Bytes, start: u32, end: u32) -> Bytes {
+        let edge = (Excluded(start), Included(end));
+        data.slice(edge)
+    }
+
+    pub fn prefix(e: Env, len: u32) -> Bytes {
+        let mut output = Bytes::new(&e);
+        output.copy_from_slice(0, &b"SORO"[..len as usize]);
+        output
+    }
+
     pub fn compose(e: Env, n: u32) -> Bytes {
         let mut b = Bytes::new(&e);
         b.push_back(n as u8);
-        let other = Bytes::from_array(b.env(), &[20, 30]);
+        let other = Bytes::from_array::<2>(b.env(), &[20, 30]);
         b.append(&other);
         b.insert(1, 10);
         b.set(2, 21);
-        b.extend_from_array(&[2u8; 2]);
+        b.extend_from_array::<2>(&[2u8; 2]);
         b.extend_from_slice(b"ab");
         b
     }
@@ -22,7 +34,7 @@ impl Buffer {
         let mut b = input;
         b.insert_from_bytes(i, Bytes::from_slice(&e, b"x"));
         b.insert_from_slice(i, b"yz");
-        b.insert_from_array(i, &[1, 2]);
+        b.insert_from_array::<2>(i, &[1, 2]);
         b
     }
 
@@ -30,6 +42,13 @@ impl Buffer {
         let mut b = input;
         b.copy_from_slice(i, &[255, 3]);
         b
+    }
+
+    pub fn apply_patch(input: Bytes, i: u32, patch: Bytes) -> Bytes {
+        let temp = patch.to_buffer::<8>();
+        let mut output = input;
+        output.copy_from_slice(i, temp.as_slice());
+        output
     }
 
     pub fn copy(e: Env, b: Bytes) -> BytesN<4> {

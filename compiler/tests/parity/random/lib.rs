@@ -1,4 +1,8 @@
 #![no_std]
+use core::ops::Bound::Excluded;
+use soroban_sdk::ledger::Ledger;
+use soroban_sdk::prng::{Fill, Gen, GenRange, Prng};
+use soroban_sdk::storage::{Persistent, Storage};
 use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Vec};
 
 #[contract]
@@ -43,5 +47,36 @@ impl Samples {
         e.prng().shuffle(&mut a);
         b.shuffle();
         (a, b, v.to_shuffled(), v)
+    }
+
+    pub fn batches(e: Env, seed: BytesN<32>) -> (BytesN<6>, BytesN<4>, u64) {
+        let rng = e.prng();
+        rng.seed(seed.into_bytes());
+        let first: [u8; 6] = Gen::gen(&rng);
+        let mut ticket = [0u8; 4];
+        Fill::fill(&mut ticket, &rng);
+        (
+            BytesN::from_array(&e, &first),
+            BytesN::from_array(&e, &ticket),
+            rng.gen(),
+        )
+    }
+
+    pub fn window(e: Env, seed: BytesN<32>, start: u32, end: u32) -> (BytesN<8>, u64) {
+        let rng = e.prng();
+        rng.seed(seed.into_bytes());
+        let mut frame = [165u8; 8];
+        rng.fill(&mut frame[start as usize..end as usize]);
+        (BytesN::from_array(&e, &frame), rng.gen())
+    }
+
+    pub fn ticket(e: Env, key: u32, lo: u64, hi: u64) -> (u64, u32) {
+        let rng: Prng = Env::prng(&e);
+        let clock: Ledger = e.ledger();
+        let store: Storage = Env::storage(&e);
+        let tickets: &Persistent = &Storage::persistent(&store);
+        let draw = <u64 as GenRange>::gen_range(&rng, (Excluded(lo), Excluded(hi)));
+        Persistent::set(tickets, &key, &draw);
+        (draw, Ledger::sequence(&clock))
     }
 }

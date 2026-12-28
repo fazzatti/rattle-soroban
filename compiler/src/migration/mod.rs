@@ -1,5 +1,8 @@
 //! One-way migration of supported Rust SDK sources. Plan every translation
-//! before creating files. No cargo metadata, macros, or build scripts run.
+//! before creating files. Local declarative macros expand as syntax.
+//! No cargo metadata, procedural macros or build scripts run.
+mod cfg;
+mod features;
 mod manifest;
 mod rules;
 mod source;
@@ -17,8 +20,12 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
     let mut input = None;
     let mut out = None;
     let mut preview = false;
+    let mut selection = features::Selection::default();
     while let Some(value) = args.next() {
         match value.as_str() {
+            "--package" | "--features" | "--all-features" | "--no-default-features" => {
+                selection.parse(&value, &mut args)?;
+            }
             "--dry-run" if !preview => preview = true,
             "--out" if out.is_none() => {
                 out = Some(PathBuf::from(
@@ -48,11 +55,12 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
         )
         .into());
     }
-    let projects = manifest::discover(&input, root)?;
+    let projects = manifest::discover(&input, root, &selection)?;
     let mut plans = Vec::new();
     let mut errors = Vec::new();
     let mut names = BTreeSet::new();
-    for (name, path) in projects {
+    for project in projects {
+        let manifest::PackageSource { name, path, .. } = &project;
         // Treat case-only collisions consistently on Linux and macOS.
         if !names.insert(name.to_ascii_lowercase()) {
             return Err(format!(
@@ -60,7 +68,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
             )
             .into());
         }
-        match source::translate(&path) {
+        match source::translate(&project, root) {
             Ok(plan) => {
                 let target = output.join(format!("{name}.rt"));
                 println!("  {}  →  {}", path.display(), target.display());

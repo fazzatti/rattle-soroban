@@ -1,0 +1,31 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, contracttype};
+
+#[contracttype]
+#[derive(Clone)]
+pub struct Quote {
+    pub r#type: u32,
+    pub size: u32,
+}
+
+#[contract]
+pub struct Keywords;
+
+#[contractimpl]
+impl Keywords {
+    pub fn r#match(r#type: u32, size: u32) -> Quote
+        reads {}
+        ensures { result.r#type == r#type }
+        ensures { result.size == size }
+    {
+        Quote { r#type, size }
+    }
+
+    pub fn r#move(quote: Quote) -> u32
+        reads {}
+        ensures { result == quote.r#type }
+    {
+        quote.r#type
+    }
+}

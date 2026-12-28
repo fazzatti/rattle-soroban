@@ -4,13 +4,45 @@ use rattle_soroban::{compile, compile_unverified, verifier::verify};
 
 mod sdk_syntax {
     mod abi;
+    mod batch_calls;
+    mod borrowed_events;
+    mod borrowed_lookups;
+    mod byte_conversions;
     mod calls;
+    mod client_bindings;
+    mod client_extensions;
+    mod client_results;
+    mod collection_words;
     mod collections;
+    mod conversion_boundaries;
     mod declarations;
+    mod delegation;
+    mod environment;
+    mod event_boundaries;
     mod examples;
     mod extensions;
+    mod folds;
+    mod format;
+    mod former_names;
+    mod handle_conversions;
+    mod inference;
+    mod match_inference;
+    mod membership;
+    mod modules;
+    mod prng_local;
+    mod range_boundaries;
+    mod range_bounds;
+    mod scalar_xdr;
     mod services;
+    mod signed;
     mod storage;
+    mod storage_inference;
+    mod string_from_bytes;
+    mod symbol_conversions;
+    mod traits;
+    mod typed_reply;
+    mod typed_tuple;
+    mod unwrap;
     mod updates;
 }
 

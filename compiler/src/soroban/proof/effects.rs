@@ -248,7 +248,7 @@ impl Execution<'_> {
                     })
                     .collect::<Vec<_>>();
                 let mut reason = labels.get(group).cloned().unwrap_or_else(|| {
-                    if self.program.defs.contract.is_some() {
+                    if !self.program.defs.contracts.is_empty() {
                         format!("Missing {group} rule")
                     } else {
                         format!("undeclared {group} effect")

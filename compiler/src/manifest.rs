@@ -3,6 +3,24 @@ use crate::spec::{Clause, Effects, Kind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// The direct Soroban backend's resource objective. Replay uses the same
+/// deterministic plan as the build and checks the complete emitted module.
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum OptimizationGoal {
+    /// Minimize recurring host dispatch and instantiation costs.
+    #[default]
+    Cpu,
+    /// Prefer avoiding a guest page for eligible storage getters.
+    Memory,
+}
+
+impl OptimizationGoal {
+    fn is_default(&self) -> bool {
+        *self == Self::Cpu
+    }
+}
+
 /// The serializable specification of one exported function.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +35,8 @@ pub struct Contract {
     /// translation validation. The v1 format remains replayable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) typed: Option<String>,
+    #[serde(default, skip_serializing_if = "OptimizationGoal::is_default")]
+    pub(crate) optimization: OptimizationGoal,
 }
 
 fn identifier(name: &str, limit: usize) -> bool {
@@ -60,6 +80,9 @@ pub(crate) fn validate_contracts(
 impl Contract {
     /// Apply the same rules to compiler declarations and to saved manifests.
     fn validate(&self, require_claim: bool) -> std::result::Result<(), String> {
+        if !self.optimization.is_default() {
+            return Err("resource optimization requires a typed Soroban specification".into());
+        }
         if self.name == "__constructor" {
             if self.args.len() != 1
                 || !identifier(&self.args[0], 9)

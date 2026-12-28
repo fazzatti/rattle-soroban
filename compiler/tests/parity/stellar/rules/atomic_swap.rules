@@ -1,0 +1,13 @@
+fn swap
+reads {}
+traps_if { amount_b < min_b_for_a || amount_a < min_a_for_b }
+requires_auth { a.require_auth_for_args((token_a.clone(), token_b.clone(), amount_a, min_b_for_a).into_val(&env)) }
+requires_auth { b.require_auth_for_args((token_b.clone(), token_a.clone(), amount_b, min_a_for_b).into_val(&env)) }
+calls {
+    token::transfer(token_a, a, env.current_contract_address(), amount_a),
+    token::transfer(token_a, env.current_contract_address(), b, min_a_for_b),
+    token::transfer(token_a, env.current_contract_address(), a, amount_a - min_a_for_b),
+    token::transfer(token_b, b, env.current_contract_address(), amount_b),
+    token::transfer(token_b, env.current_contract_address(), a, min_b_for_a),
+    token::transfer(token_b, env.current_contract_address(), b, amount_b - min_b_for_a)
+}

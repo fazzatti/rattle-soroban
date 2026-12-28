@@ -1,26 +1,180 @@
 use crate::{contract, error, model};
-use rattle_soroban::{client, compile_unverified, interface};
-use stellar_xdr::{Limits, ReadXdr, ScMetaEntry};
+use rattle_soroban::{client, compile_unverified, interface, SDK_COMPATIBILITY_VERSION};
+use stellar_xdr::{Limited, Limits, ReadXdr, ScMetaEntry};
 use wasmparser::{Parser, Payload};
+
+fn section<'a>(wasm: &'a [u8], name: &str) -> &'a [u8] {
+    let mut sections = Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(|v| match v.unwrap() {
+            Payload::CustomSection(s) if s.name() == name => Some(s.data()),
+            _ => None,
+        });
+    let data = sections.next().unwrap();
+    assert!(sections.next().is_none(), "duplicate {name} section");
+    data
+}
+
+fn assert_metadata(wasm: &[u8], user: &[(&str, &str)]) {
+    let mut bytes = Limited::new(section(wasm, "contractmetav0"), Limits::none());
+    let versions = [
+        ("rattlever", env!("CARGO_PKG_VERSION")),
+        ("sdkcompat", SDK_COMPATIBILITY_VERSION),
+    ];
+    for (key, value) in versions.iter().chain(user) {
+        let ScMetaEntry::ScMetaV0(m) = ScMetaEntry::read_xdr(&mut bytes).unwrap();
+        assert_eq!(m.key.as_slice(), key.as_bytes());
+        assert_eq!(m.val.as_slice(), value.as_bytes());
+    }
+    assert!(bytes.inner.is_empty(), "unexpected extra metadata");
+    assert_eq!(
+        section(wasm, "contractenvmetav0"),
+        soroban_env_common::meta::XDR.as_slice()
+    );
+}
+
+#[test]
+fn sep41_keeps_the_pinned_sdk_version_and_all_public_docs_in_verified_wasm() {
+    use rattle_soroban::{compile, inspect_sdk_wasm, verifier::verify};
+    use stellar_xdr::ScSpecEntry;
+
+    let host: toml::Table = toml::from_str(include_str!("../host/Cargo.toml")).unwrap();
+    let token: toml::Table =
+        toml::from_str(include_str!("../../../examples/sep41/rust/Cargo.toml")).unwrap();
+    let pin = format!("={SDK_COMPATIBILITY_VERSION}");
+    for deps in [&host["workspace"]["dependencies"], &token["dependencies"]] {
+        assert_eq!(deps["soroban-sdk"].as_str(), Some(pin.as_str()));
+    }
+    let source = include_str!("../../../examples/sep41/token.rt");
+    let compiled = compile(source, true).unwrap();
+    assert_metadata(
+        &compiled.wasm,
+        &[(
+            "description",
+            "Fixed issuance for SEP-41 Testnet comparisons.",
+        )],
+    );
+    let mut counts = (0, 0, 0);
+    for entry in inspect_sdk_wasm(&compiled.wasm).unwrap().specification {
+        match entry {
+            ScSpecEntry::FunctionV0(f) if !f.doc.is_empty() => counts.0 += 1,
+            ScSpecEntry::EventV0(e) if !e.doc.is_empty() => counts.1 += 1,
+            ScSpecEntry::UdtErrorEnumV0(e) if e.cases.iter().all(|c| !c.doc.is_empty()) => {
+                counts.2 += e.cases.len();
+            }
+            _ => panic!("undocumented or unexpected SEP-41 export"),
+        }
+    }
+    assert_eq!(counts, (11, 5, 15));
+    verify(&compiled.wasm, &compiled.checks.unwrap().contracts, None).unwrap();
+}
 
 #[test]
 fn literal_metadata_has_the_sdk_wire_shape() {
-    let wasm = compile_unverified(&contract(
-        r#"contractmeta!(val="Test 🪐",key="description");
-        #[contractimpl] impl Test {pub fn get()->u32 {42}}"#,
-    ))
-    .unwrap()
-    .wasm;
-    let bytes = Parser::new(0)
-        .parse_all(&wasm)
-        .find_map(|v| match v.unwrap() {
-            Payload::CustomSection(s) if s.name() == "contractmetav0" => Some(s.data()),
-            _ => None,
-        })
+    let description = r#"contractmeta!(val="Test 🪐",key="description");"#;
+    let author = r#"contractmeta!(key="author",val="team");"#;
+    let compile = |meta: &str| {
+        compile_unverified(&contract(&format!(
+            "{meta}\n#[contractimpl] impl Test {{pub fn get()->u32 {{42}}}}"
+        )))
+        .unwrap()
+        .wasm
+    };
+    let wasm = compile(&format!("{description}{author}"));
+    assert_eq!(wasm, compile(&format!("{author}{description}")));
+    assert_metadata(&wasm, &[("author", "team"), ("description", "Test 🪐")]);
+    assert_eq!(
+        section(&wasm, "contractspecv0"),
+        section(&compile(""), "contractspecv0")
+    );
+}
+
+#[test]
+fn direct_builds_record_versions_without_an_explicit_macro_and_bind_them_to_replay() {
+    use rattle_soroban::{compile, inspect_sdk_wasm, verifier::verify};
+    use stellar_xdr::ScSpecEntry;
+    let source = contract(
+        "#[contractimpl] impl Test {
+             /// Return the original amount.
+             pub fn amount(n:u32)->u32 ensures {result == n} {n}
+         }",
+    );
+    let compiled = compile(&source, true).unwrap();
+    let mut wasm = compiled.wasm;
+    assert_eq!(wasm, compile_unverified(&source).unwrap().wasm);
+    assert_metadata(&wasm, &[]);
+    let spec = inspect_sdk_wasm(&wasm).unwrap().specification;
+    let ScSpecEntry::FunctionV0(f) = spec.first().unwrap() else {
+        panic!("expected a function specification");
+    };
+    assert_eq!(f.doc.as_slice(), b"Return the original amount.");
+    let contracts = compiled.checks.unwrap().contracts;
+    verify(&wasm, &contracts, None).unwrap();
+    let version = SDK_COMPATIBILITY_VERSION.as_bytes();
+    let at = wasm
+        .windows(version.len())
+        .position(|v| v == version)
         .unwrap();
-    let ScMetaEntry::ScMetaV0(m) = ScMetaEntry::from_xdr(bytes, Limits::none()).unwrap();
-    assert_eq!(m.key.as_slice(), b"description");
-    assert_eq!(m.val.as_slice(), "Test 🪐".as_bytes());
+    wasm[at] ^= 1;
+    let reason = verify(&wasm, &contracts, None).unwrap_err().to_string();
+    assert!(
+        reason.contains("differs from the canonical module"),
+        "{reason}"
+    );
+
+    let direct = "#![dialect(Rust)]\n#![soroban]\n#[contract] pub fn get()->u32 {42}";
+    assert_metadata(&compile_unverified(direct).unwrap().wasm, &[]);
+}
+
+#[test]
+fn explicit_metadata_cannot_claim_the_direct_compilers_version_keys() {
+    for (key, value) in [
+        ("rattlever", env!("CARGO_PKG_VERSION")),
+        ("sdkcompat", "0.0.0"),
+    ] {
+        let body = format!(
+            r#"contractmeta!(key="{key}", val="{value}");
+               #[contractimpl] impl Test {{pub fn get()->u32 {{42}}}}"#
+        );
+        let diagnostic = format!("contract metadata key {key:?} is reserved");
+        assert!(error(&body).contains(&diagnostic));
+        assert!(rattle_soroban::check_source(&contract(&body))
+            .unwrap_err()
+            .contains(&diagnostic));
+    }
+}
+
+#[test]
+fn metadata_expands_sdk_values_without_reading_files_or_environment() {
+    let src = contract(
+        r#"contractmeta!(key="wire", val=concat!(
+        stringify!(Receipt), '-', concat!("v", 0x10u32), "/", 3.25f32, true, "🪐",
+    ));
+    #[contractimpl] impl Test {pub fn get()->u32 {42}}"#,
+    );
+    let simple = contract(
+        r#"contractmeta!(key="wire", val="Receipt-v16/3.25true🪐");
+    #[contractimpl] impl Test {pub fn get()->u32 {42}}"#,
+    );
+    assert_eq!(
+        compile_unverified(&src).unwrap().wasm,
+        compile_unverified(&simple).unwrap().wasm
+    );
+    for bad in [
+        r#"key=concat!("k"),val="x""#,
+        r#"key="x",val=true"#,
+        r#"key="x",val=concat!(include_str!("never"))"#,
+        r#"key="x",val=concat!(env!("never"))"#,
+        r#"key="x",val=concat!(b'x')"#,
+        r#"key="x",val=concat!("oops" "missing comma")"#,
+        r#"key="x",val=concat!(1usize)"#,
+        r#"key="x",val=concat!(some_value)"#,
+    ] {
+        assert!(
+            error(&format!("contractmeta!({bad});")).contains("literal strings"),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
@@ -60,7 +214,7 @@ fn recursive_aliases_are_rejected_before_expansion_exhausts_the_stack() {
 
 #[test]
 fn generic_aliases_require_a_concrete_specialization() {
-    assert!(error("type Entry<T>=Vec<T>;").contains("concrete"));
+    assert!(error("type Entry<T>=Vec<T>; type Bad=Entry;").contains("concrete"));
 }
 
 #[test]
@@ -83,6 +237,212 @@ fn contract_error_and_host_error_have_distinct_wire_types() {
     let remote = client(&wasm, "Remote").unwrap();
     assert!(remote.contains("enum RemoteError"));
     assert!(remote.contains("fn read(e: Error) -> Result<u32, RemoteError>"));
+}
+
+#[test]
+fn empty_sdk_records_are_rejected_but_empty_events_and_contracts_are_valid() {
+    for fields in ["{}", "();", ";"] {
+        let reason = error(&format!(
+            "#[contracttype] struct Marker{fields}
+             #[contractimpl] impl Test {{ pub fn notify() {{}} }}"
+        ));
+        assert!(reason.contains("must have at least one field"), "{reason}");
+    }
+    model(
+        "#[contractevent] struct Ping; #[contractevent] struct Tick {}
+           #[contractimpl] impl Test { pub fn check() reads {} {} }",
+    );
+}
+
+#[test]
+fn raw_keyword_methods_and_fields_match_their_sdk_wire_spelling() {
+    use rattle_soroban::{compile, inspect_sdk_wasm, verifier::verify};
+    use stellar_xdr::ScSpecEntry;
+    let module = compile(include_str!("../parity/keywords/contract.rt"), true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+    let info = inspect_sdk_wasm(&module.wasm).unwrap();
+    assert_eq!(info.functions["match"], 2);
+    assert_eq!(info.functions["move"], 1);
+    assert_eq!(info.specification.len(), 3);
+    for entry in &info.specification {
+        match entry {
+            ScSpecEntry::FunctionV0(f) if f.name.0.as_slice() == b"match" => {
+                assert_eq!(f.inputs[0].name.as_slice(), b"type");
+            }
+            ScSpecEntry::FunctionV0(f) => assert_eq!(f.name.0.as_slice(), b"move"),
+            ScSpecEntry::UdtStructV0(s) => {
+                assert_eq!(s.fields[0].name.as_slice(), b"size");
+                assert_eq!(s.fields[1].name.as_slice(), b"type");
+            }
+            _ => panic!("unexpected entry {entry:?}"),
+        }
+    }
+    let remote = client(&module.wasm, "Remote").unwrap();
+    let schema = interface(&module.wasm, "Exchange").unwrap();
+    for text in [&remote, &schema.source] {
+        assert!(
+            text.contains("fn r#match(r#type: u32, size: u32) -> Quote;"),
+            "{text}"
+        );
+        assert!(text.contains("fn r#move(quote: Quote) -> u32;"), "{text}");
+        assert!(text.contains("r#type: u32,"), "{text}");
+        syn::parse_file(text).unwrap();
+    }
+    let (_, required) = schema.source.split_once("#[contractinterface]").unwrap();
+    let paired = include_str!("../parity/keywords/contract.rt");
+    let checked = compile_unverified(&format!("{paired}\n#[contractinterface]{required}")).unwrap();
+    assert_eq!(module.wasm, checked.wasm);
+    let proxy = format!(
+        "{remote}\n#[contract] pub fn r#match(a:Address, r#type:u32, size:u32)->Quote {{
+            Remote::r#match(a,r#type,size)
+        }}"
+    );
+    let proxy = compile_unverified(&proxy).unwrap();
+    assert_eq!(inspect_sdk_wasm(&proxy.wasm).unwrap().functions["match"], 3);
+}
+
+#[test]
+fn raw_keyword_user_types_variants_and_event_fields_are_escaped_on_import() {
+    let body = r#"#[contracttype] pub struct r#type { pub r#mod: u32 }
+        #[contracttype] pub enum r#enum { r#match(r#type), r#loop }
+        #[contractevent] pub struct r#struct { #[topic] pub r#ref: u32, pub r#move: u32 }
+        #[contractimpl] impl Test {
+            pub fn r#for(x:r#type) -> r#enum { r#enum::r#match(x) }
+            pub fn send(e:Env, x:r#type) {
+                r#struct { r#ref: x.r#mod, r#move: 1 }.publish(&e);
+            }
+        }"#;
+    let wasm = compile_unverified(&contract(body)).unwrap().wasm;
+    let api = interface(&wasm, "Board").unwrap().source;
+    for name in [
+        "type", "mod", "enum", "match", "loop", "struct", "ref", "move", "for",
+    ] {
+        assert!(api.contains(&format!("r#{name}")), "{api}");
+    }
+    assert!(api.contains("topics = [\"struct\"]"), "{api}");
+}
+
+#[test]
+fn sdk_spec_rejects_ambiguous_void_and_error_tags_through_nested_types() {
+    let void = "indistinguishable from None";
+    let err = "indistinguishable from Err";
+    for (ty, reason) in [
+        ("Option<()>", void),
+        ("Option<Option<u32>>", void),
+        ("Option<Result<(),Error>>", void),
+        ("Option<Result<Option<u32>,Error>>", void),
+        ("Result<Error,Error>", err),
+        ("Result<Result<u32,Error>,Error>", err),
+        ("Result<Option<Error>,Error>", err),
+        ("Result<Option<Result<u32,Error>>,Error>", err),
+        ("(u32,Vec<Map<Symbol,Option<Result<(),Error>>>>)", void),
+        ("Map<Result<Option<Error>,Error>,u32>", err),
+    ] {
+        let msg = error(&format!(
+            "type Item={ty}; #[contractimpl] impl Test {{ pub fn read(x:Item) {{}} }}"
+        ));
+        assert!(msg.contains(reason), "{ty}: {msg}");
+    }
+    for declaration in [
+        "#[contracttype] struct Item { data: Bad }",
+        "#[contracttype] struct Item(Bad);",
+        "#[contracttype] enum Item { Set(Bad), Clear }",
+        "#[contractevent] struct Item { data: Bad }",
+        "#[contractclient] trait Item { fn get()->Bad; }",
+    ] {
+        let msg = error(&format!(
+            "type Bad=Result<Option<soroban_sdk::Error>,Error>; {declaration}
+             #[contractimpl] impl Test {{ pub fn get() {{}} }}"
+        ));
+        assert!(msg.contains(err), "{declaration}: {msg}");
+    }
+    let msg = error("#[contractimpl] impl Test { pub fn read()->Option<Result<(),Error>> {None} }");
+    assert!(msg.contains(void), "{msg}");
+}
+
+#[test]
+fn sdk_spec_keeps_valid_tag_pairs_and_local_discriminants() {
+    let body = r#"#[contractimpl] impl Test {
+        pub fn parse(v:Option<Result<u32,Error>>, a:Result<Option<u32>,Error>,
+            b:Option<Val>, c:Result<Val,Error>, d:Option<((),)>) -> bool reads {} {
+            let nested:Option<Result<(),Error>> = Some(Ok(()));
+            let fallback:Result<Result<u32,Error>,Error> = Ok(Ok(1));
+            nested.is_some() && fallback.is_ok()
+        }
+    }"#;
+    model(body);
+    let wasm = compile_unverified(&contract(body)).unwrap().wasm;
+    let api = interface(&wasm, "Nested").unwrap().source;
+    assert!(
+        api.contains("v: Option<Result<u32, soroban_sdk::Error>>"),
+        "{api}"
+    );
+    assert!(api.contains("d: Option<((),)>"), "{api}");
+}
+
+#[test]
+fn explicit_unit_outputs_survive_xdr_interface_and_client_round_trips() {
+    use rattle_soroban::inspect_sdk_wasm;
+    use stellar_xdr::{ScSpecEntry, ScSpecTypeDef::Void};
+    let body = r#"type Unit = ();
+        #[contractimpl] impl Test {
+            pub fn __constructor() -> () reads {} {}
+            pub fn implicit() reads {} {}
+            pub fn explicit() -> () reads {} {}
+            pub fn alias() -> Unit reads {} { () }
+        }"#;
+    let wasm = compile_unverified(&contract(body)).unwrap().wasm;
+    let info = inspect_sdk_wasm(&wasm).unwrap();
+    let mut names = vec![];
+    for entry in &info.specification {
+        let ScSpecEntry::FunctionV0(f) = entry else {
+            panic!("unexpected spec item {entry:?}");
+        };
+        let name = f.name.0.to_utf8_string().unwrap();
+        if name == "implicit" {
+            assert!(f.outputs.is_empty());
+        } else {
+            assert_eq!(f.outputs.as_slice(), &[Void], "{name}");
+        }
+        names.push(name);
+    }
+    names.sort();
+    assert_eq!(names, ["__constructor", "alias", "explicit", "implicit"]);
+    let schema = interface(&wasm, "Hooks").unwrap();
+    let remote = client(&wasm, "Remote").unwrap();
+    for methods in [&schema.source, &remote] {
+        assert!(methods.contains("fn implicit();"));
+        assert!(methods.contains("fn explicit() -> ();"));
+        assert!(methods.contains("fn alias() -> ();"));
+    }
+    assert!(schema.source.contains("fn __constructor() -> ();"));
+    assert!(!remote.contains("__constructor"));
+    // Interfaces canonicalize method order. Compare exact XDR entries.
+    let mut xdr = Limited::new(schema.spec.as_slice(), Limits::none());
+    let mut remaining = info.specification;
+    while !xdr.inner.is_empty() {
+        assert!(remaining.remove(&ScSpecEntry::read_xdr(&mut xdr).unwrap()));
+    }
+    assert!(remaining.is_empty());
+    let (_, required) = schema.source.split_once("#[contractinterface]").unwrap();
+    model(&format!("{body}\n#[contractinterface]{required}"));
+}
+
+#[test]
+fn a_unit_return_with_a_different_output_count_fails_abi_validation() {
+    for (declaration, implementation, required) in [
+        ("-> ()", "", "an explicit `-> ()` (one Void output)"),
+        ("", "-> ()", "an implicit unit return (no outputs)"),
+    ] {
+        let problem = error(&format!(
+            "#[contractinterface] trait Hooks {{ fn execute() {declaration}; }}
+             #[contractimpl] impl Test {{ pub fn execute() {implementation} {{}} }}"
+        ));
+        assert!(
+            problem.contains(&format!("Hooks::execute requires {required}")),
+            "{problem}"
+        );
+    }
 }
 
 #[test]
@@ -380,8 +740,73 @@ fn unsupported_fields_cannot_acquire_defaults_from_an_enclosing_record() {
 }
 
 #[test]
-fn default_derivation_requires_a_struct() {
+fn default_derivation_on_an_sdk_enum_requires_a_marked_unit_case() {
     assert!(error("#[contracttype] #[derive(Default)] enum Choice {A,B}").contains("Default"));
+    for declaration in [
+        "#[contracttype] enum Choice {#[default] A,B}",
+        "#[contracttype] #[derive(Default)] enum Choice {#[default] A, #[default] B}",
+        "#[contracttype] #[derive(Default)] enum Choice {#[default] #[default] A,B}",
+        "#[contracttype] #[derive(Default)] enum Choice {A, #[default] B(u32)}",
+        "#[contracttype] #[derive(Default)] enum Choice {A, #[default()] B}",
+        "#[contracttype] #[derive(Default)] enum Choice {A, #[default] #[non_exhaustive] B}",
+        "#[contracterror] #[derive(Default)] enum Choice {A=1,B=2}",
+    ] {
+        let why = error(declaration);
+        assert!(why.contains("Default"), "{declaration}: {why}");
+    }
+    assert!(error(
+        "#[contracttype] enum Stage { Open, Closed }
+        #[contractimpl] impl Test { pub fn get()->Stage {Stage::default()} }"
+    )
+    .contains("no derived default"));
+}
+
+#[test]
+fn sdk_enum_defaults_match_explicit_variants_including_nested_and_numbered_values() {
+    let source = r#"
+        #[contracttype] #[derive(Default)] pub enum Stage { Closed(u32), #[default] Open }
+        #[contracttype] #[repr(u32)] #[derive(Default)] pub enum Rate { Free=0, #[default] Normal=37 }
+        #[contracterror] #[repr(u32)] #[derive(Default)] pub enum Error { Unknown=1, #[default] Missing=5 }
+        #[contracttype] #[derive(Default)] pub struct Config {stage:Stage, rate:Rate}
+        #[contractimpl] impl Test {
+            pub fn fresh()->Config reads {} { Config::default() }
+            pub fn stage()->Stage reads {} { Default::default() }
+            pub fn rate()->Rate ensures {result == Rate::Normal} { Rate::default() }
+            pub fn missing()->bool ensures { result } { matches!(Error::default(), Error::Missing) }
+        }"#;
+    model(source);
+    let explicit = source
+        .replace(
+            "Config::default()",
+            "Config{rate:Rate::Normal,stage:Stage::Open}",
+        )
+        .replace("Default::default()", "Stage::Open")
+        .replace("Rate::default()", "Rate::Normal")
+        .replace("Error::default()", "Error::Missing");
+    let guest = |body: &str| compile_unverified(&contract(body)).unwrap().wasm;
+    assert_eq!(guest(source), guest(&explicit));
+    assert!(
+        crate::rejected(&source.replace("result == Rate::Normal", "result == Rate::Free"))
+            .contains("ensures")
+    );
+}
+
+#[test]
+fn a_numbered_storage_default_respects_existing_values() {
+    model(
+        r#"
+        const LEVEL:Symbol=symbol_short!("level");
+        #[contracttype] #[derive(Default)] #[repr(u32)]
+        pub enum Level { Manual=1, #[default] Automatic=23 }
+        #[contractimpl] impl Test {
+            pub fn level(e:Env) -> Level
+                reads { instance[LEVEL] }
+                ensures { result == old(instance[LEVEL]).unwrap_or(Level::Automatic) }
+            {
+                e.storage().instance().get::<_,Level>(&LEVEL).unwrap_or_default()
+            }
+        }"#,
+    );
 }
 
 #[test]
@@ -526,4 +951,27 @@ fn a_token_argument_tuple_is_packed_once_without_reading_back_each_field() {
     // and no vec_get imports to reconstruct a vector already in hand.
     assert!(imports.contains(&("v", "g")));
     assert!(!imports.contains(&("v", "1")));
+}
+
+#[test]
+fn a_handled_local_failure_does_not_publish_an_error_enum() {
+    let source = include_str!("../parity/presence/contract.rt");
+    let api = |src: &str| {
+        let wasm = compile_unverified(src).unwrap().wasm;
+        interface(&wasm, "Presence").unwrap().source
+    };
+    let local = api(source);
+    assert!(
+        local.contains("fn quote(") && !local.contains("QuoteError"),
+        "{local}"
+    );
+    let exported = format!(
+        r#"{source}
+        #[contractimpl] impl Presence {{
+            pub fn require_open(allowed:bool)->Result<(),QuoteError> {{
+                if allowed {{Ok(())}} else {{Err(QuoteError::Expired)}}
+            }}
+        }}"#
+    );
+    assert!(api(&exported).contains("enum QuoteError"));
 }

@@ -1,0 +1,164 @@
+#![dialect(Rust)]
+#![soroban]
+use core::num::{Saturating, Wrapping};
+use soroban_sdk::{contract, contractimpl};
+
+#[contract]
+pub struct Counters;
+
+#[contractimpl]
+impl Counters {
+    /// Advance a ring sequence and a capped total by the same amount.
+    pub fn advance(cursor: u32, step: u32) -> (u32, u32)
+        reads {}
+        requires { true }
+        ensures { result.0 == cursor.wrapping_add(step) }
+        ensures { result.1 == cursor.saturating_add(step) }
+    {
+        let mut ring = Wrapping(cursor);
+        let mut total = Saturating(cursor);
+        ring += Wrapping(step);
+        total += step;
+        (ring.0, total.0)
+    }
+
+    /// Charge a bounded allowance, leaving zero on exhaustion.
+    pub fn charge(remaining: u64, rate: u64, units: u64) -> u64
+        reads {}
+        requires { true }
+        ensures { result == remaining.saturating_sub(rate.saturating_mul(units)) }
+    {
+        let cost = Saturating(rate) * Saturating(units);
+        (Saturating(remaining) - cost).0
+    }
+
+    /// Classify a signed change and cap its magnitude and reversal.
+    pub fn signal(delta: i32) -> (i32, i32, bool, bool, i32)
+        reads {}
+        requires { true }
+        ensures { result.0 == delta.saturating_abs() }
+        ensures { result.1 == delta.signum() }
+        ensures { result.2 == (delta > 0) }
+        ensures { result.3 == (delta < 0) }
+        ensures { result.4 == delta.saturating_neg() }
+    {
+        let d = Saturating(delta);
+        (
+            d.abs().0,
+            d.signum().0,
+            d.is_positive(),
+            d.is_negative(),
+            (-d).0,
+        )
+    }
+
+    /// Summarize occupied and free slots in a fixed-width mask.
+    pub fn slots(flags: u32) -> (u32, u32, u32, u32, bool)
+        reads {}
+        requires { true }
+        ensures { result.0 == flags.count_ones() }
+        ensures { result.1 == flags.count_zeros() }
+        ensures { result.2 == flags.leading_zeros() }
+        ensures { result.3 == flags.trailing_zeros() }
+        ensures { result.4 == flags.is_power_of_two() }
+    {
+        let slots = Saturating(flags);
+        (
+            slots.count_ones(),
+            slots.count_zeros(),
+            slots.leading_zeros(),
+            slots.trailing_zeros(),
+            slots.is_power_of_two(),
+        )
+    }
+
+    /// Read network and local counters, then write each in the opposite order.
+    pub fn endian(network: u32, local: u32) -> (u32, u32)
+        reads {}
+        requires { true }
+        ensures { result.0 == network.swap_bytes() }
+        ensures { result.1 == local.swap_bytes() }
+    {
+        let n = Saturating::<u32>::from_be(Saturating(network));
+        let l = Saturating::<u32>::from_le(Saturating(local));
+        (n.to_le().0, l.to_be().0)
+    }
+
+    /// Align a window in either direction and convert its byte order.
+    pub fn align(mask: u32, by: u32) -> (u32, u32, u32)
+        reads {}
+        requires { true }
+        ensures { result.0 == mask.rotate_left(by) }
+        ensures { result.1 == mask.rotate_right(by) }
+        ensures { result.2 == mask.swap_bytes() }
+    {
+        let bits = Saturating(mask);
+        (
+            bits.rotate_left(by).0,
+            bits.rotate_right(by).0,
+            bits.swap_bytes().0,
+        )
+    }
+
+    /// Compare slot allocations in two opposite numbering schemes.
+    pub fn mirror(active: u32, allowed: u32) -> (u32, u32)
+        reads {}
+        requires { true }
+        ensures { result.0 == (active.reverse_bits() & allowed) }
+        ensures { result.1 == (allowed.reverse_bits() & active) }
+    {
+        (
+            (Saturating(active).reverse_bits() & Saturating(allowed)).0,
+            (Wrapping(allowed).reverse_bits() & Wrapping(active)).0,
+        )
+    }
+
+    /// Reserve space for a square grid, capping counts beyond the counter.
+    pub fn square(side: u32) -> u32
+        reads {}
+        requires { true }
+        ensures { result == side.saturating_mul(side) }
+    {
+        Saturating(side).pow(2).0
+    }
+
+    /// Show both signed division policies and the wrapping remainder.
+    pub fn ratio(delta: i32, window: i32) -> (i32, i32, i32)
+        reads {}
+        requires { window != 0 }
+        traps_if { window == 0 }
+        ensures { result.0 == delta.wrapping_div(window) }
+        ensures { result.1 == delta.wrapping_rem(window) }
+        ensures { result.2 == delta.saturating_div(window) }
+    {
+        let d = Wrapping(delta);
+        let w = Wrapping(window);
+        (
+            (d / w).0,
+            (d % w).0,
+            (Saturating(delta) / Saturating(window)).0,
+        )
+    }
+
+    /// Saturating has ordinary signed remainder, including its overflow trap.
+    pub fn remainder(delta: i32, window: i32) -> i32
+        reads {}
+        requires { window != 0 && (delta != i32::MIN || window != -1) }
+        traps_if { window == 0 || (delta == i32::MIN && window == -1) }
+        ensures { result == delta % window }
+    {
+        (Saturating(delta) % Saturating(window)).0
+    }
+
+    /// Shift a window with a count reduced modulo its bit width.
+    pub fn shift(mask: u32, by: u32) -> (u32, u32)
+        reads {}
+        requires { true }
+        ensures { result.0 == mask.wrapping_shl(by) }
+        ensures { result.1 == mask.wrapping_shr(by) }
+    {
+        let bits = Wrapping(mask);
+        let amount = by as usize;
+        ((bits << amount).0, (bits >> amount).0)
+    }
+}

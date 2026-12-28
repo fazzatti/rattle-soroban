@@ -1,0 +1,66 @@
+address_payload/enum.AddressPayload.html	utility	AccountIdPublicKeyEd25519,ContractIdHash	pub enum AddressPayload { AccountIdPublicKeyEd25519(BytesN<32>), ContractIdHash(BytesN<32>), }	../struct.BytesN.html,../struct.BytesN.html
+auth/enum.Context.html	data	Contract,CreateContractHostFn,CreateContractWithCtorHostFn	pub enum Context { Contract(ContractContext), CreateContractHostFn(CreateContractHostFnContext), CreateContractWithCtorHostFn(CreateContractWithConstructorHostFnContext), }	struct.ContractContext.html,struct.CreateContractHostFnContext.html,struct.CreateContractWithConstructorHostFnContext.html
+auth/enum.InvokerContractAuthEntry.html	data	Contract,CreateContractHostFn,CreateContractWithCtorHostFn	pub enum InvokerContractAuthEntry { Contract(SubContractInvocation), CreateContractHostFn(CreateContractHostFnContext), CreateContractWithCtorHostFn(CreateContractWithConstructorHostFnContext), }	struct.SubContractInvocation.html,struct.CreateContractHostFnContext.html,struct.CreateContractWithConstructorHostFnContext.html
+auth/struct.ContractContext.html	data		pub struct ContractContext { pub contract: Address, pub fn_name: Symbol, pub args: Vec<Val>, }	../struct.Address.html,../struct.Symbol.html,../struct.Vec.html,../struct.Val.html
+auth/struct.CreateContractHostFnContext.html	data		pub struct CreateContractHostFnContext { pub executable: ContractExecutable, pub salt: BytesN<32>, }	../enum.ContractExecutable.html,../struct.BytesN.html
+auth/struct.CreateContractWithConstructorHostFnContext.html	data		pub struct CreateContractWithConstructorHostFnContext { pub executable: ContractExecutable, pub salt: BytesN<32>, pub constructor_args: Vec<Val>, }	../enum.ContractExecutable.html,../struct.BytesN.html,../struct.Vec.html,../struct.Val.html
+auth/struct.SubContractInvocation.html	data		pub struct SubContractInvocation { pub context: ContractContext, pub sub_invocations: Vec<InvokerContractAuthEntry>, }	struct.ContractContext.html,../struct.Vec.html,enum.InvokerContractAuthEntry.html
+crypto/bls12_381/struct.Bls12381Fp.html	data		pub struct Bls12381Fp(/* private fields */);	-
+crypto/bls12_381/struct.Bls12381Fp2.html	data		pub struct Bls12381Fp2(/* private fields */);	-
+crypto/bls12_381/struct.Bls12381Fr.html	data		pub struct Bls12381Fr(/* private fields */);	-
+crypto/bls12_381/struct.Bls12381G1Affine.html	data		pub struct Bls12381G1Affine(/* private fields */);	-
+crypto/bls12_381/struct.Bls12381G2Affine.html	data		pub struct Bls12381G2Affine(/* private fields */);	-
+crypto/bls12_381/struct.Bls12_381.html	service		pub struct Bls12_381 { /* private fields */ }	-
+crypto/bls12_381/type.Fp.html	alias		pub type Fp = Bls12381Fp;	struct.Bls12381Fp.html
+crypto/bls12_381/type.Fp2.html	alias		pub type Fp2 = Bls12381Fp2;	struct.Bls12381Fp2.html
+crypto/bls12_381/type.Fr.html	alias		pub type Fr = Bls12381Fr;	struct.Bls12381Fr.html
+crypto/bls12_381/type.G1Affine.html	alias		pub type G1Affine = Bls12381G1Affine;	struct.Bls12381G1Affine.html
+crypto/bls12_381/type.G2Affine.html	alias		pub type G2Affine = Bls12381G2Affine;	struct.Bls12381G2Affine.html
+crypto/bn254/struct.Bn254.html	service		pub struct Bn254 { /* private fields */ }	-
+crypto/bn254/struct.Bn254Fp.html	data		pub struct Bn254Fp(/* private fields */);	-
+crypto/bn254/struct.Bn254Fr.html	data		pub struct Bn254Fr(/* private fields */);	-
+crypto/bn254/struct.Bn254G1Affine.html	data		pub struct Bn254G1Affine(/* private fields */);	-
+crypto/bn254/struct.Bn254G2Affine.html	data		pub struct Bn254G2Affine(/* private fields */);	-
+crypto/bn254/type.Fr.html	alias		pub type Fr = Bn254Fr;	struct.Bn254Fr.html
+crypto/struct.Crypto.html	service		pub struct Crypto { /* private fields */ }	-
+crypto/struct.CryptoHazmat.html	service		pub struct CryptoHazmat { /* private fields */ }	-
+crypto/struct.Hash.html	utility		pub struct Hash<const N: usize>(/* private fields */);	core/primitive.usize.html
+custom_account/struct.CustomAccount.html	service		pub struct CustomAccount { /* private fields */ }	-
+deploy/struct.Deployer.html	service		pub struct Deployer { /* private fields */ }	-
+deploy/struct.DeployerWithAddress.html	service		pub struct DeployerWithAddress { /* private fields */ }	-
+deploy/struct.DeployerWithAsset.html	service		pub struct DeployerWithAsset { /* private fields */ }	-
+enum.ContractExecutable.html	data	ExternalRef,Wasm	pub enum ContractExecutable { Wasm(BytesN<32>), ExternalRef(ContractExecutableRef), }	struct.BytesN.html,struct.ContractExecutableRef.html
+enum.Executable.html	data	Account,StellarAsset,Wasm	pub enum Executable { Wasm(BytesN<32>), StellarAsset, Account, }	struct.BytesN.html
+enum.InvokeError.html	utility	Abort,Contract	pub enum InvokeError { Abort, Contract(u32), }	core/primitive.u32.html
+events/struct.Events.html	service		pub struct Events(/* private fields */);	-
+executable_refs/struct.ExecutableRefs.html	service		pub struct ExecutableRefs { /* private fields */ }	-
+iter/struct.UnwrappedIter.html	utility		pub struct UnwrappedIter<I, T, E> { /* private fields */ }	-
+ledger/struct.Ledger.html	service		pub struct Ledger(/* private fields */);	-
+logs/struct.Logs.html	service		pub struct Logs(/* private fields */);	-
+prng/struct.Prng.html	service		pub struct Prng { /* private fields */ }	-
+storage/struct.Instance.html	service		pub struct Instance { /* private fields */ }	-
+storage/struct.Persistent.html	service		pub struct Persistent { /* private fields */ }	-
+storage/struct.Storage.html	service		pub struct Storage { /* private fields */ }	-
+storage/struct.Temporary.html	service		pub struct Temporary { /* private fields */ }	-
+struct.Address.html	data		pub struct Address { /* private fields */ }	-
+struct.Bytes.html	data		pub struct Bytes { /* private fields */ }	-
+struct.BytesN.html	data		pub struct BytesN<const N: usize>(/* private fields */);	core/primitive.usize.html
+struct.ContractExecutableRef.html	data		pub struct ContractExecutableRef { pub owner: Address, pub tag: String, }	struct.Address.html,struct.String.html
+struct.ConversionError.html	utility		pub struct ConversionError;	-
+struct.Duration.html	data		pub struct Duration { /* private fields */ }	-
+struct.Env.html	service		pub struct Env { /* private fields */ }	-
+struct.I256.html	data		pub struct I256 { /* private fields */ }	-
+struct.Map.html	data		pub struct Map<K, V> { /* private fields */ }	-
+struct.MuxedAddress.html	data		pub struct MuxedAddress { /* private fields */ }	-
+struct.String.html	data		pub struct String { /* private fields */ }	-
+struct.Symbol.html	data		pub struct Symbol { /* private fields */ }	-
+struct.Timepoint.html	data		pub struct Timepoint { /* private fields */ }	-
+struct.U256.html	data		pub struct U256 { /* private fields */ }	-
+struct.Val.html	data		pub struct Val(/* private fields */);	-
+struct.Vec.html	data		pub struct Vec<T> { /* private fields */ }	-
+token/struct.StellarAssetArgs.html	generated		pub struct StellarAssetArgs;	-
+token/struct.StellarAssetClient.html	generated		pub struct StellarAssetClient<'a> { pub env: Env, pub address: Address, /* private fields */ }	../struct.Env.html,../struct.Address.html
+token/struct.StellarAssetFnSpec.html	generated		pub struct StellarAssetFnSpec;	-
+token/struct.TokenArgs.html	generated		pub struct TokenArgs;	-
+token/struct.TokenClient.html	generated		pub struct TokenClient<'a> { pub env: Env, pub address: Address, /* private fields */ }	../struct.Env.html,../struct.Address.html
+token/struct.TokenFnSpec.html	generated		pub struct TokenFnSpec;	-

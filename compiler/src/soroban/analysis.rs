@@ -21,17 +21,52 @@ pub struct StorageInfo {
     pub value: String,
 }
 
-fn spelling(t: &Ty) -> String {
+pub(super) fn spelling(t: &Ty) -> String {
     match t {
         Ty::Void => "()".into(),
-        Ty::Bool | Ty::U32 | Ty::I32 | Ty::U64 | Ty::I64 | Ty::U128 | Ty::I128 => {
-            format!("{t:?}").to_lowercase()
+        Ty::Bool
+        | Ty::Char
+        | Ty::U8
+        | Ty::I8
+        | Ty::U16
+        | Ty::I16
+        | Ty::U32
+        | Ty::I32
+        | Ty::U64
+        | Ty::I64
+        | Ty::U128
+        | Ty::I128 => format!("{t:?}").to_lowercase(),
+        Ty::Named(name) | Ty::LocalRecord(name) | Ty::LocalEnum(name) => name.clone(),
+        Ty::GenericEnum(sum) => {
+            let ty = sum.source();
+            quote::quote!(#ty).to_string()
         }
-        Ty::Named(name) => name.clone(),
+        Ty::GenericRecord(record) => {
+            let ty = record.source();
+            quote::quote!(#ty).to_string()
+        }
         Ty::Curve(wrapper) => format!("{wrapper:?}"),
+        Ty::NonZero(t) => format!("NonZero<{}>", spelling(t)),
+        Ty::Wrapping(t) => format!("Wrapping<{}>", spelling(t)),
+        Ty::Saturating(t) => format!("Saturating<{}>", spelling(t)),
+        Ty::Array(t, n) => format!("[{}; {n}]", spelling(t)),
         Ty::BytesN(n) => format!("BytesN<{n}>"),
+        Ty::Boxed(v) => format!("alloc::boxed::Box<{}>", spelling(v)),
+        Ty::Pinned(v) => format!("Pin<alloc::boxed::Box<{}>>", spelling(v)),
+        Ty::AnyBox(..) => "alloc::boxed::Box<dyn core::any::Any>".into(),
+        Ty::HeapVec(v) => format!("alloc::vec::Vec<{}>", spelling(v)),
+        Ty::HeapDeque(v) => format!("alloc::collections::VecDeque<{}>", spelling(v)),
+        Ty::HeapList(v) => format!("alloc::collections::LinkedList<{}>", spelling(v)),
+        Ty::BinaryHeap(v) => format!("alloc::collections::BinaryHeap<{}>", spelling(v)),
+        Ty::OwnedText => "alloc::string::String".into(),
+        Ty::HeapMap(k, v) => format!(
+            "alloc::collections::BTreeMap<{}, {}>",
+            spelling(k),
+            spelling(v)
+        ),
+        Ty::HeapSet(k) => format!("alloc::collections::BTreeSet<{}>", spelling(k)),
         Ty::Vec(v) => format!("Vec<{}>", spelling(v)),
-        Ty::Option(v) => format!("Option<{}>", spelling(v)),
+        Ty::Option(v) | Ty::LocalOption(v) => format!("Option<{}>", spelling(v)),
         Ty::Map(k, v) => format!("Map<{}, {}>", spelling(k), spelling(v)),
         Ty::Result(ok, err) | Ty::LocalResult(ok, err) => {
             format!("Result<{}, {}>", spelling(ok), spelling(err))
@@ -53,7 +88,7 @@ pub fn analyze(source: &str) -> Res<SourceAnalysis> {
         let name = match &slot.layout {
             KeyLayout::Declared | KeyLayout::Executable => id,
             KeyLayout::Tagged(name) | KeyLayout::Symbol(name) => name,
-            KeyLayout::Direct => continue,
+            KeyLayout::Direct | KeyLayout::Vector | KeyLayout::Map => continue,
         };
         // Two distinct keys can have the same text. Match slot_info's
         // uniqueness rule. Never advertise one of them arbitrarily.

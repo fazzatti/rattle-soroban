@@ -104,3 +104,44 @@ pub static COLLECTIBLE: LazyLock<Vec<u8>> = LazyLock::new(|| {
         "../../../../../examples/collectible/collectible.rt"
     ))
 });
+pub static SHIPPING: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let bytes = checked(include_str!("../../../../../examples/shipping/shipping.rt"));
+    if let Some(path) = std::env::var_os("RATTLE_SHIPPING_WASM") {
+        let requested = std::fs::read(path).unwrap();
+        assert_eq!(
+            bytes, requested,
+            "demo must use the verified shipping artifact"
+        );
+        requested
+    } else {
+        bytes
+    }
+});
+
+pub static CREDITS: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let bytes = checked(include_str!("../../../../../examples/credits/credits.rt"));
+    if let Some(path) = std::env::var_os("RATTLE_CREDITS_WASM") {
+        let requested = std::fs::read(path).unwrap();
+        assert_eq!(
+            bytes, requested,
+            "demo must use the verified credits artifact"
+        );
+        requested
+    } else {
+        bytes
+    }
+});
+
+pub static PICKUP: LazyLock<Vec<u8>> = LazyLock::new(|| {
+    let bytes = checked(include_str!("../../../../../examples/pickup/pickup.rt"));
+    if let Some(path) = std::env::var_os("RATTLE_PICKUP_WASM") {
+        let requested = std::fs::read(path).unwrap();
+        assert_eq!(
+            bytes, requested,
+            "demo must use the verified pickup artifact"
+        );
+        requested
+    } else {
+        bytes
+    }
+});

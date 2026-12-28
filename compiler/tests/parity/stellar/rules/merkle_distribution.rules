@@ -1,0 +1,14 @@
+fn __constructor
+reads {}
+modifies { instance[DataKey::RootHash], instance[DataKey::TokenAddress] }
+calls { token::transfer(token, funding_source, env.current_contract_address(), funding_amount) }
+ensures { instance[DataKey::RootHash] == Some(root_hash) }
+ensures { instance[DataKey::TokenAddress] == Some(token) }
+
+fn claim
+reads { instance[DataKey::Claimed(index)], instance[DataKey::RootHash], instance[DataKey::TokenAddress] }
+modifies { instance[DataKey::Claimed(index)] }
+traps_if { old(instance[DataKey::Claimed(index)]).is_some() }
+traps_if { old(instance[DataKey::RootHash]).is_none() || old(instance[DataKey::TokenAddress]).is_none() }
+calls { token::transfer(old(instance[DataKey::TokenAddress]).unwrap(), env.current_contract_address(), receiver, amount) }
+ensures { instance[DataKey::Claimed(index)].is_some() }

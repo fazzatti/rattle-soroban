@@ -1,0 +1,30 @@
+[package]
+name = "laps"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["rank"]
+resolver = "3"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lap-rank = { path = "rank" }
+soroban-sdk = "=30.1.0"
+
+[features]
+default = ["sort"]
+sort = ["lap-rank/sort"]
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+panic = "abort"
+codegen-units = 1
+lto = true
+debug-assertions = false

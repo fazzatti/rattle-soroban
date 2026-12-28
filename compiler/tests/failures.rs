@@ -216,7 +216,8 @@ fn a_malformed_prover_argument_cannot_start_verification() {
 fn a_missing_guest_launcher_is_a_build_failure() {
     let c = Case::new();
     c.run(
-        &mut isolated(&c, SOURCE),
+        // Exercise the configured default independently of the caller's timeout.
+        isolated(&c, SOURCE).env_remove("RATTLE_PROVER_TIMEOUT_SECONDS"),
         Some("Cannot start the bundled verifier"),
     );
     assert!(!c.out().exists());

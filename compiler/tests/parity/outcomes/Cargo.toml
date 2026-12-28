@@ -1,0 +1,16 @@
+[package]
+name = "reference-outcomes"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+# Deliberately call both Option deref methods on an already borrowed item.
+[lints.clippy]
+needless_option_as_deref = "allow"

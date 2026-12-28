@@ -354,3 +354,79 @@ fn regulated_issuance_through_recovery_and_a_full_administrative_handoff() {
     assert_eq!(trace.invoke(|| t.get_admin()), None);
     trace.finish(60);
 }
+
+#[test]
+fn shipping_returns_all_four_entries_and_requires_the_owner() {
+    use super::native::shipping::ShippingClient;
+    let e = environment();
+    let owner = Address::generate(&e);
+    let mut trace = Coverage::new(&e);
+    let contract = e.register(SHIPPING.as_slice(), ());
+    trace.watch("shipping", &contract, &SHIPPING);
+    let client = ShippingClient::new(&e, &contract);
+    let batch = vec![&e, 750u32, 1001, 2000];
+    assert_eq!(trace.invoke(|| client.units(&1001)), 2);
+    assert_eq!(trace.invoke(|| client.quote(&batch, &125, &None)), 625);
+    e.set_auths(&[]);
+    assert!(client.try_save(&owner, &batch, &125, &None).is_err());
+    assert_eq!(trace.invoke(|| client.latest(&owner)), None);
+    e.mock_all_auths();
+    assert_eq!(
+        trace.invoke(|| client.save(&owner, &batch, &125, &None)),
+        625
+    );
+    assert_eq!(e.auths()[0].0, owner);
+    assert_eq!(trace.invoke(|| client.latest(&owner)), Some(625));
+    trace.finish(4);
+}
+
+#[test]
+fn credits_exposes_the_whole_token_interface_to_the_sdk_client() {
+    use soroban_sdk::token::TokenClient;
+    let e = environment();
+    let owner = Address::generate(&e);
+    let vendor = Address::generate(&e);
+    let helper = Address::generate(&e);
+    let mut trace = Coverage::new(&e);
+    let id = e.register(CREDITS.as_slice(), (&owner, 100i128));
+    trace.watch("credits", &id, &CREDITS);
+    let token = TokenClient::new(&e, &id);
+    assert_eq!(
+        trace.invoke(|| token.name()),
+        Text::from_str(&e, "Workshop Credits")
+    );
+    assert_eq!(trace.invoke(|| token.symbol()), Text::from_str(&e, "WORK"));
+    assert_eq!(trace.invoke(|| token.decimals()), 0);
+    e.set_auths(&[]);
+    assert!(token.try_approve(&owner, &helper, &25, &101).is_err());
+    assert_eq!(trace.invoke(|| token.allowance(&owner, &helper)), 0);
+    e.mock_all_auths();
+    trace.invoke(|| token.transfer(&owner, &vendor, &15));
+    trace.invoke(|| token.approve(&owner, &helper, &25, &101));
+    trace.invoke(|| token.transfer_from(&helper, &owner, &vendor, &10));
+    trace.invoke(|| token.burn_from(&helper, &owner, &5));
+    trace.invoke(|| token.burn(&vendor, &2));
+    assert_eq!(trace.invoke(|| token.balance(&owner)), 70);
+    assert_eq!(trace.invoke(|| token.balance(&vendor)), 23);
+    assert_eq!(trace.invoke(|| token.allowance(&owner, &helper)), 10);
+    trace.finish(11);
+}
+
+#[test]
+fn pickup_keeps_a_closed_receipt_and_reports_every_entrypoint() {
+    use super::native::pickup::PickupClient;
+    let e = environment();
+    e.mock_all_auths();
+    let sender = Address::generate(&e);
+    let beneficiary = Address::generate(&e);
+    let coin = asset(&e, &sender);
+    let mut trace = Coverage::new(&e);
+    let id = e.register(PICKUP.as_slice(), (&coin,));
+    trace.watch("pickup", &id, &PICKUP);
+    let c = PickupClient::new(&e, &id);
+    trace.invoke(|| c.fund(&sender, &7, &beneficiary, &3, &1010));
+    assert!(!trace.invoke(|| c.receipt(&sender, &7)).closed);
+    trace.invoke(|| c.release(&sender, &7, &false));
+    assert!(trace.invoke(|| c.receipt(&sender, &7)).closed);
+    trace.finish(4);
+}

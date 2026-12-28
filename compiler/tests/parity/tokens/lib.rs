@@ -5,6 +5,10 @@ use soroban_sdk::{
     Address, Env, MuxedAddress, String,
 };
 
+fn amount(c: &TokenClient<'_>, who: &Address) -> i128 {
+    c.balance(who)
+}
+
 #[contract]
 pub struct Treasury;
 
@@ -18,6 +22,11 @@ impl Treasury {
     pub fn lookup(e: Env, asset: Address, owner: Address, spender: Address) -> (i128, i128) {
         let t = TokenClient::new(&e, &asset);
         (t.balance(&owner), t.allowance(&owner, &spender))
+    }
+
+    pub fn balances(e: Env, asset: Address, owner: Address, other: Address) -> (i128, i128) {
+        let t = TokenClient::new(&e, &asset);
+        (amount(&t, &owner), amount(&t, &other))
     }
 
     pub fn send(e: Env, asset: Address, from: Address, to: MuxedAddress, amount: i128) {

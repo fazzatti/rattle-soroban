@@ -126,6 +126,12 @@ impl Execution<'_> {
                 }
             }
         }
+        // A concrete violation may already have every preferred property.
+        // Rechecking it with assumptions can force an expensive switch to
+        // incremental solving on a problem we have just finished.
+        if Counterexample::new(&original).holds(&all(&empty)) {
+            return self.describe(&original, focused);
+        }
         if solver.check_assumptions(&empty) == SatResult::Sat
             || empty.len() > 1 && solver.check_assumptions(&[reachable]) == SatResult::Sat
         {
@@ -147,6 +153,14 @@ impl Execution<'_> {
         if focused {
             failed_conditions(&mut out, self.method, &failures);
         } else {
+            // A failed projection or bounds check can precede the final
+            // formula. The ordinary report has no clause table, so show
+            // the rule whose expression failed as well as the reason.
+            if let (Origin::Rule(i), "undefined specification expression") =
+                (failed.origin, failed.label.as_str())
+            {
+                out.reason(effects::label(&self.method.rules[i]));
+            }
             out.reason(&failed.label);
         }
         let active = self
@@ -169,11 +183,21 @@ impl Execution<'_> {
         }
 
         if let Some(index) = self.item {
-            let v = self.args.last().unwrap();
+            let base = defs.functions[name].args.len();
+            let v = &self.args[base];
             out.value(
                 format!("Iteration {index}"),
                 display(model, &v.ty, &v.raw).unwrap(),
             );
+            if let Some(Traversal::Pairs { inner, .. }) =
+                self.method.iteration.as_ref().map(|i| &i.kind)
+            {
+                let v = &self.args[base + 1];
+                out.value(
+                    format!("Candidate {inner}"),
+                    display(model, &v.ty, &v.raw).unwrap(),
+                );
+            }
         }
         let mut seen = BTreeSet::new();
         let mut writes = 0;

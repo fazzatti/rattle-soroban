@@ -1,0 +1,7 @@
+Deployer.update_current_contract_wasm	compat.replace
+DeployerWithAddress.deploy	compat.install
+DeployerWithAddress.deploy_v2	compat.install_v2
+Events.publish	compat.audit
+Ledger.protocol_version	compat.audit
+Logs.log	compat.audit
+Prng.u64_in_range	compat.draw

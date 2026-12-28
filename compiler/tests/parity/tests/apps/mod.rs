@@ -10,7 +10,10 @@ use std::fs;
 mod assets;
 #[path = "../../../host/tests/support/creation.rs"]
 mod creation;
+mod credits;
+mod pickup;
 mod rwa;
+mod shipping;
 mod vault;
 
 fn bytes(name: &str) -> [std::vec::Vec<u8>; 2] {
@@ -126,5 +129,5 @@ pub(super) fn check_exports(inventory: &mut super::metrics::Inventory) {
         inventory.include(name, &sdk, &rt);
         guests += 1;
     }
-    assert_eq!(guests, 8, "review the public examples");
+    assert_eq!(guests, 11, "review the public examples");
 }

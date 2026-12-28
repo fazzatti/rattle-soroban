@@ -26,11 +26,11 @@ fn links<'a>(code: &'a [Step], out: &mut BTreeSet<Link<'a>>) {
             }) => {
                 out.insert(Link::External(call.method.as_deref()));
             }
-            Step::If(a, b) | Step::While(a, b) => {
+            Step::If(a, b) | Step::While(a, b) | Step::Bounded(a, b, _) => {
                 links(a, out);
                 links(b, out);
             }
-            Step::Old(code) => links(code, out),
+            Step::Block(code) | Step::Old(code) => links(code, out),
             _ => {}
         }
     }
@@ -43,6 +43,12 @@ fn dependencies(m: &Method) -> BTreeSet<Link<'_>> {
         .rules
         .iter()
         .chain(m.iteration.iter().flat_map(|i| &i.rules))
+        .chain(
+            m.iteration
+                .iter()
+                .filter_map(|i| i.next.as_deref())
+                .flat_map(|i| &i.rules),
+        )
     {
         links(&rule.condition, &mut out);
         for effect in &rule.effects {
@@ -54,6 +60,22 @@ fn dependencies(m: &Method) -> BTreeSet<Link<'_>> {
         }
     }
     out
+}
+
+// An inlined private method can still be named by a view in a rule
+// or by an induction source that does not execute in the guest.
+pub(in crate::soroban) fn keep_referenced(p: &Program, retired: &mut BTreeSet<String>) {
+    for method in &p.methods {
+        let mut used = dependencies(method);
+        if let Some(original) = &method.sum_source {
+            links(original, &mut used);
+        }
+        for link in used {
+            if let Link::Local(id) = link {
+                retired.remove(id);
+            }
+        }
+    }
 }
 
 pub(super) fn plan<'a>(p: &'a Program, target: Option<&str>) -> Res<Plan<'a>> {

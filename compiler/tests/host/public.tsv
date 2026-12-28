@@ -6,3 +6,6 @@ policy	examples/rwa/policy.rt
 rwa	examples/rwa/rwa.rt
 vault	examples/vault/vault.rt
 collectible	examples/collectible/collectible.rt
+shipping	examples/shipping/shipping.rt
+credits	examples/credits/credits.rt
+pickup	examples/pickup/pickup.rt

@@ -2,6 +2,29 @@ use super::Pair;
 use soroban_sdk::{Bytes, BytesN, String};
 
 #[test]
+fn saved_bound_pairs_select_only_the_inner_bytes() {
+    let p = Pair::new("buffer");
+    let e = p.env();
+    let data = Bytes::from_slice(e, b"abcd");
+    p.returns("trim", (&data, 0u32, 2u32), Bytes::from_slice(e, b"bc"));
+    p.returns("trim", (&data, 3u32, 3u32), Bytes::new(e));
+    for (start, end) in [(2u32, 1u32), (0, 4), (0, u32::MAX), (u32::MAX, 0)] {
+        p.rejects("trim", (&data, start, end));
+    }
+}
+
+#[test]
+fn a_literal_slice_checks_its_endpoint_before_copying() {
+    let p = Pair::new("buffer");
+    let bytes = |s| Bytes::from_slice(p.env(), s);
+    p.returns("prefix", (0u32,), bytes(b""));
+    p.returns("prefix", (2u32,), bytes(b"SO"));
+    p.returns("prefix", (4u32,), bytes(b"SORO"));
+    p.rejects("prefix", (5u32,));
+    p.rejects("prefix", (u32::MAX,));
+}
+
+#[test]
 fn edits_preserve_byte_order_and_truncate_to_the_low_byte() {
     let p = Pair::new("buffer");
     p.returns(
@@ -50,6 +73,24 @@ fn copy_zero_fills_the_gap_after_the_end() {
 fn copy_checks_the_end_offset_for_overflow() {
     let p = Pair::new("buffer");
     p.rejects("overwrite", (Bytes::new(p.env()), u32::MAX));
+}
+
+#[test]
+fn an_initialized_patch_preserves_the_suffix_and_zero_fills_a_gap() {
+    let p = Pair::new("buffer");
+    let bytes = |s: &[u8]| Bytes::from_slice(p.env(), s);
+    for (dest, i, patch, result) in [
+        (&b"abcde"[..], 1u32, &b"\0\xff"[..], &b"a\0\xffde"[..]),
+        (b"", 0, b"12345678", b"12345678"),
+        (b"abc", 2, b"xyz", b"abxyz"),
+        (b"abc", 2, b"", b"abc"),
+        (b"A", 3, b"", b"A\0\0"),
+        (b"A", 3, b"Z", b"A\0\0Z"),
+    ] {
+        p.returns("apply_patch", (bytes(dest), i, bytes(patch)), bytes(result));
+    }
+    p.rejects("apply_patch", (bytes(b"A"), 1u32, bytes(b"123456789")));
+    p.rejects("apply_patch", (bytes(b""), u32::MAX, bytes(b"x")));
 }
 
 #[test]

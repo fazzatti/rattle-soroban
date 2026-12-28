@@ -27,7 +27,7 @@ diff -u "$work/expected" "$work/received" || {
     echo 'The list of paired contracts differs from the checkout.' >&2
     exit 1
 }
-awk '$2 ~ /\/src\/lib\.rs$/ { split($2,p,"/"); print p[1] }' \
+awk '$2 != "workspace/contract_a_interface/src/lib.rs" && $2 ~ /\/src\/lib\.rs$/ { sub(/\/src\/lib\.rs$/, "", $2); gsub("/", "_", $2); print $2 }' \
     compiler/tests/parity/stellar/SHA256SUMS | sort > "$work/samples"
 sort "$samples/contracts" > "$work/received"
 diff -u "$work/samples" "$work/received" || {
@@ -40,6 +40,11 @@ for bundle in "$inputs" "$inputs/migrated" "$samples"; do
         test -s "$bundle/$report.csv"
     done
 done
+# Recreate the expected entry and digest list from the checkout, including
+# every rule added to a migration. This also checks the saved source inside
+# each spec and any separate per-item or induction queries.
+python3 -B compiler/tests/parity/stellar/check_proofs.py "$samples" > "$work/verified.tsv"
+diff -u "$samples/verified.tsv" "$work/verified.tsv"
 cp target/dist/rattle-soroban "$work/"
 cd "$work"
 unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH Z3_LIBRARY_PATH_OVERRIDE XDG_CACHE_HOME
@@ -50,6 +55,20 @@ tag=$(bash "$root/release/version.sh")
 # Exercise every guest on each platform without invoking the upstream VM.
 # The Linux proof job supplied the specifications and both sets of bytes.
 mkdir checked
+reject_modified() {
+    # Append a valid empty custom section named "test". A parser must
+    # still accept it. Only the original module matches this specification.
+    cp "$module" other.wasm
+    printf '\000\005\004test' >> other.wasm
+    ./rattle-soroban inspect-sdk other.wasm --expect-spec "$module" > /dev/null
+    if [[ $1 == paired ]]; then ./rattle-soroban client other.wasm > /dev/null; fi
+    if ./rattle-soroban verify "$spec" other.wasm > mismatch 2>&1; then
+        echo "The compiler accepted a modified $name module." >&2
+        exit 1
+    fi
+    grep -q 'Wasm differs from the canonical module' mismatch
+    grep -q 'Verification stopped' mismatch
+}
 count=0
 while IFS=$'\t' read -r name source migration; do
     [[ $source == compiler/tests/parity/*/contract.rt || $source == examples/*/*.rt ]]
@@ -67,26 +86,25 @@ while IFS=$'\t' read -r name source migration; do
         ./rattle-soroban client "$module" > "$name.client"
         test -s "$name.client"
     fi
-    # Append a valid empty custom section named "test". A parser must
-    # still accept it. Only the original module matches this specification.
-    cp "$module" other.wasm
-    printf '\000\005\004test' >> other.wasm
-    ./rattle-soroban client other.wasm > /dev/null
-    if ./rattle-soroban verify "$spec" other.wasm > mismatch 2>&1; then
-        echo "The compiler accepted a modified $name module." >&2
-        exit 1
-    fi
-    grep -q 'Wasm differs from the canonical module' mismatch
-    grep -q 'Verification stopped' mismatch
+    reject_modified paired
     count=$((count+1))
 done < "$inputs/pairs.tsv"
 sample_count=0
+verified_count=0
 while read -r member; do
     name=${member//-/_}
     ./rattle-soroban build "$samples/source/reference-$member.rt" --unverified -o sample.wasm
     cmp "$samples/rattle/$name.wasm" sample.wasm
+    if [[ -d "$samples/proofs/$name" ]]; then
+        module=sample.wasm
+        spec="$samples/proofs/$name/spec.json"
+        ./rattle-soroban verify "$spec" "$module"
+        reject_modified stellar
+        verified_count=$((verified_count+1))
+    fi
     sample_count=$((sample_count+1))
 done < "$samples/contracts"
+test "$verified_count" -eq "$(wc -l < "$root/compiler/tests/parity/stellar/verified.txt")"
 test -s example_counter.client
 test -s example_vault.client
 check_count() {
@@ -104,4 +122,4 @@ test -s "$cache"/*/prover/UPSTREAM_COMMIT
 test -s "$cache"/*/notices/compiler-dependencies.txt
 test -s "$cache"/*/soroban-stdlib/LICENSE
 test -s "$cache"/*/z3-LICENSE
-echo "Matched $count annotated builds, $count ports and $sample_count Stellar examples. Replayed and rejected tampering for every annotated module."
+echo "Matched $count annotated builds, $count ports and $sample_count Stellar examples. Replayed and rejected modified Wasm for every annotated module and $verified_count verified Stellar ports."

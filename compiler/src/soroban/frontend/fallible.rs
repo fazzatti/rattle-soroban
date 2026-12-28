@@ -3,9 +3,10 @@
 //! guest trap. Missing elements and bad values have different SDK outcomes.
 use super::*;
 use calls::host_expr;
+use conversions::CONVERSION_ERROR;
 use expr::branch;
 
-fn pair(flag: Expr, value: Expr, ok: Ty, err: Ty) -> Expr {
+pub(super) fn pair(flag: Expr, value: Expr, ok: Ty, err: Ty) -> Expr {
     Expr::call(
         Op::Pack(vec![]),
         vec![flag, value],
@@ -18,68 +19,98 @@ pub(super) fn status(v: &Expr) -> Expr {
 }
 
 pub(super) fn payload(v: &Expr, ty: &Ty) -> Expr {
+    if *ty == CONVERSION_ERROR {
+        // The private pair may carry the rejected host word (or a Map
+        // entry) in its payload slot. A ConversionError is a unit struct.
+        // Evaluate the producer but never decode the rejected payload.
+        let mut code = v.code.clone();
+        code.push(Step::Drop);
+        return pattern::append(code, Expr::void().array_view(CONVERSION_ERROR));
+    }
     Expr::call(Op::Field("1".into()), vec![v.clone()], ty.clone())
 }
 
 impl Scope<'_> {
-    pub(super) fn local_method(
-        &mut self,
-        v: Expr,
-        id: &str,
-        args: Args,
-        ok: &Ty,
-        err: &Ty,
-    ) -> Res<Expr> {
-        let mut code = vec![];
-        let value = self.save(v, &mut code);
-        let flag = status(&value);
-        let output = match (id, args.as_slice()) {
-            ("is_ok", []) => flag,
-            ("is_err", []) => self.arithmetic("==", flag, Expr::literal(Ty::Bool, 0))?,
-            ("unwrap", []) | ("unwrap_err", []) => {
-                let success = id == "unwrap";
-                let test =
-                    self.arithmetic("==", flag, Expr::literal(Ty::Bool, u8::from(success)))?;
-                code.extend(Expr::call(Op::Assert, vec![test], Ty::Void).code);
-                code.push(Step::Drop);
-                if !success && *err == Ty::Void {
-                    return Err("match Err(_) to handle a conversion error".into());
-                }
-                payload(&value, if success { ok } else { err })
-            }
-            ("unwrap_or", [other]) => {
-                let fallback = self.expr(other, Some(ok))?;
-                let fallback = self.save(fallback, &mut code);
-                branch(flag, payload(&value, ok), fallback)?
-            }
-            _ => return Err(format!("unsupported operation {id} on a local SDK result")),
-        };
-        code.extend(output.code);
-        Ok(Expr {
-            ty: output.ty,
-            code,
-        })
-    }
-
     // A successful invocation may still return the wrong type. Keep the
     // conversion result inside the invocation result, just like Env does.
-    pub(super) fn typed_invocation(&mut self, m: &syn::ExprMethodCall) -> Res<Expr> {
+    pub(super) fn typed_invocation(
+        &mut self,
+        m: &syn::ExprMethodCall,
+        hint: Option<&Ty>,
+    ) -> Res<Option<Expr>> {
         let fallible = m.method == "try_invoke_contract";
-        let mut types = vec![];
-        for arg in &m.turbofish.as_ref().unwrap().args {
-            let syn::GenericArgument::Type(t) = arg else {
-                return Err("provide result types for the contract invocation".into());
-            };
-            let ty = self.defs.names.parse(t)?;
+        // An annotation on the SDK's nested Result identifies T and E.
+        // T::Error is determined by the decoder, never by the annotation.
+        // Retain the raw call for untyped probes and for calls clauses.
+        let inferred = if fallible {
+            match hint {
+                Some(Ty::LocalResult(ok, err)) => match (outcomes::parts(ok), outcomes::parts(err))
+                {
+                    (Some((item, Some(_))), Some((error, Some(Ty::InvokeError)))) => {
+                        [Some(item), Some(error)]
+                    }
+                    _ => [None, None],
+                },
+                _ => [None, None],
+            }
+        } else {
+            [hint, None]
+        };
+        let mut types = Vec::new();
+        if let Some(g) = &m.turbofish {
+            for arg in &g.args {
+                let syn::GenericArgument::Type(t) = arg else {
+                    return Err("provide result types for the contract invocation".into());
+                };
+                types.push(if matches!(t, syn::Type::Infer(_)) {
+                    inferred
+                        .get(types.len())
+                        .copied()
+                        .flatten()
+                        .ok_or("provide result types for the contract invocation")?
+                        .clone()
+                } else {
+                    self.defs.names.parse(t)?
+                });
+            }
+        } else if let [Some(t), Some(e)] = inferred {
+            types.extend([t.clone(), e.clone()]);
+        } else {
+            return Ok(None);
+        }
+        for (i, ty) in types.iter_mut().enumerate() {
+            // E needs TryFrom<Error> and a failure convertible into
+            // InvokeError. These SDK locals are never ABI parameters.
+            if fallible && i == 1 {
+                if matches!(&*ty, Ty::Named(name) if name=="InvokeError" && !self.defs.types.contains_key(name))
+                {
+                    *ty = Ty::InvokeError;
+                }
+                if matches!(*ty, Ty::InvokeError | CONVERSION_ERROR | Ty::CodecError) {
+                    continue;
+                }
+            } else if i == 0 {
+                // Inferred T can be a locally tagged Option or Result.
+                // Start from its SDK type just like an explicit spelling.
+                *ty = self.collection_type(ty);
+            }
             ty.valid(self.defs)?;
-            types.push(ty);
+            // T is decoded from an SDK Val. Its fixed byte arrays
+            // are local even inside a page, tuple or sparse reply.
+            if i != 0 {
+                ty.require_abi_width()?;
+            } else if !self.defs.guest_read(ty) {
+                ty.sdk_member()?;
+                ty.general_value()?;
+            }
         }
         let ty = match (fallible, types.as_slice()) {
+            (true, [t, Ty::InvokeError | Ty::Val | Ty::CodecError | Ty::ConversionError(types::ConversionKind::Sdk)]) => t.clone(),
             (true, [t, err]) if Ty::Result(Box::new(t.clone()), Box::new(err.clone())).valid(self.defs).is_ok() => t.clone(),
             (false, [t]) => t.clone(),
             _ => {
                 return Err(
-                    "use invoke_contract::<T> or try_invoke_contract::<T, E> with a contract error or soroban_sdk::Error"
+                    "use invoke_contract::<T> or try_invoke_contract::<T, E> with a contract error, soroban_sdk::Error, InvokeError, Val, ConversionError or xdr::Error"
                         .into(),
                 )
             }
@@ -90,9 +121,9 @@ impl Scope<'_> {
             Some(&ty),
         )?;
         if !fallible || self.spec {
-            return Ok(call);
+            return Ok(Some(call));
         }
-        self.attempted(call, ty, types.pop().unwrap())
+        self.attempted(call, ty, types.pop().unwrap()).map(Some)
     }
 
     pub(super) fn attempted(&mut self, call: Expr, ty: Ty, error_ty: Ty) -> Res<Expr> {
@@ -100,20 +131,34 @@ impl Scope<'_> {
         let result = self.save(call, &mut code);
         let did_call = Expr::call(Op::IsSome, vec![result.clone()], Ty::Bool);
         let value = Expr::call(Op::Unwrap, vec![result.clone()], Ty::Val);
-        let converted = self.try_value(value, ty, false)?;
+        let converted = self.convert_sdk(value, ty, true)?;
         let error = Expr::call(Op::UnwrapError, vec![result], Ty::Error);
         // The error conversion must only execute on the failure branch.
         // A known contract code converts to E. Any other code remains
         // available as InvokeError::Contract, even if E has no such variant.
         let mut failure_code = vec![];
         let error = self.save(error, &mut failure_code);
-        let accepted = if error_ty == Ty::Error {
+        let accepted = if matches!(
+            error_ty,
+            Ty::Error | Ty::InvokeError | Ty::Val | CONVERSION_ERROR | Ty::CodecError
+        ) {
             Expr::literal(Ty::Bool, 1)
         } else {
             let raw = Expr::call(Op::Convert, vec![error.clone()], Ty::Val);
             Expr::call(Op::Accepts(error_ty.clone()), vec![raw], Ty::Bool)
         };
-        let failure = pair(accepted, error, error_ty, Ty::InvokeError);
+        // From<Error> for Val preserves the exact word, including host
+        // failures. The two marker conversions forget its category and code.
+        // Only InvokeError and the fallback for a derived error classify
+        // non-contract failures as Abort.
+        let word = match error_ty {
+            Ty::Error => error,
+            Ty::Val => error.expect(&Ty::Val)?,
+            CONVERSION_ERROR => Expr::void().array_view(CONVERSION_ERROR),
+            Ty::CodecError => Expr::literal(Ty::U32, 1).array_view(Ty::CodecError),
+            _ => Self::invoke_error(error),
+        };
+        let failure = pair(accepted, word, error_ty, Ty::InvokeError);
         failure_code.extend(failure.code);
         let failure = Expr {
             ty: failure.ty,
@@ -137,20 +182,36 @@ impl Scope<'_> {
     }
 
     pub(super) fn try_value(&mut self, raw: Expr, ty: Ty, checked: bool) -> Res<Expr> {
-        if checked && matches!(ty, Ty::Val | Ty::Void | Ty::Option(_)) {
-            return Err(
-                "checked extraction needs a type distinguishable from a missing value".into(),
-            );
+        if self.defs.guest_item(&ty) {
+            return self.try_guest_value(raw, ty, checked);
+        }
+        if conversions::sdk_error(&ty) {
+            return self.try_with_error(raw, ty, checked);
         }
         let mut code = vec![];
         let value = self.save(raw, &mut code);
         let test = Expr::call(Op::Accepts(ty.clone()), vec![value.clone()], Ty::Bool);
-        let ok = if checked {
-            Ty::Option(Box::new(ty))
-        } else {
-            ty
-        };
-        let result = pair(test, value, ok, Ty::Void);
+        let ok = if checked { ty.optional() } else { ty };
+        // Decode an ambiguous typed payload only on the successful arm.
+        // In particular the proof model must not reinterpret an arbitrary
+        // raw Val as the decoded integer behind a nested Option.
+        if checked {
+            if let Ty::LocalOption(item) = &ok {
+                if **item == Ty::Val {
+                    let present = outcomes::wrap(value, &ok);
+                    return Ok(pattern::append(
+                        code,
+                        pair(test, present, ok, CONVERSION_ERROR),
+                    ));
+                }
+                let decoded = Expr::call(Op::Convert, vec![value], *item.clone());
+                let result = Ty::LocalResult(Box::new(ok.clone()), Box::new(CONVERSION_ERROR));
+                let present = outcomes::wrap(outcomes::wrap(decoded, &ok), &result);
+                let failed = outcomes::absent(None, &result);
+                return Ok(pattern::append(code, expr::select(test, present, failed)));
+            }
+        }
+        let result = pair(test, value, ok, CONVERSION_ERROR);
         code.extend(result.code);
         Ok(Expr {
             ty: result.ty,
@@ -168,6 +229,55 @@ impl Scope<'_> {
         index: Expr,
         code: &mut Code,
     ) -> Res<()> {
+        if self.defs.guest_collection(&v.ty).is_some()
+            || matches!(&v.ty, Ty::Vec(t) if conversions::sdk_error(t))
+        {
+            let item = self.try_item(v, index, code)?;
+            return self.bind_value(pat, item, code);
+        }
+        let (test, payload, ty) = self.try_parts(v, index, code)?;
+        if let syn::Pat::Ident(i) = pat {
+            if i.mutability.is_none() {
+                let id = self.bind(&i.ident.to_string(), Ty::Bool, false)?;
+                code.extend(test.code);
+                code.push(Step::Set(id));
+                let flag = Expr::one(Ty::Bool, Step::Get(id));
+                self.iterator_results
+                    .insert(id, pair(flag, payload, ty, CONVERSION_ERROR));
+                return Ok(());
+            }
+        }
+        self.bind_value(pat, pair(test, payload, ty, CONVERSION_ERROR), code)
+    }
+
+    pub(super) fn try_item(&mut self, v: Expr, index: Expr, code: &mut Code) -> Res<Expr> {
+        // Save private decoder effects even if the pattern ignores the
+        // item. VecTryIter forwards T::Error. MapTryIter normalizes errors
+        // in either coordinate to ConversionError after decoding in order.
+        match &v.ty {
+            Ty::Vec(t) if self.defs.guest_item(t) => {
+                let ty = *t.clone();
+                let raw = host_expr("vec_get", vec![v, index], Ty::Val);
+                let item = self.try_guest_value(raw, ty, false)?;
+                Ok(self.save(item, code))
+            }
+            Ty::Map(k, t) if self.defs.guest_item(k) || self.defs.guest_item(t) => {
+                let entry = self.try_guest_entry(v.clone(), index, code, k, t)?;
+                Ok(self.save(entry, code))
+            }
+            Ty::Vec(t) if conversions::sdk_error(t) => {
+                let ty = *t.clone();
+                let value = self.save(host_expr("vec_get", vec![v, index], Ty::Val), code);
+                self.try_with_error(value, ty, false)
+            }
+            _ => {
+                let (test, payload, ty) = self.try_parts(v, index, code)?;
+                Ok(pair(test, payload, ty, CONVERSION_ERROR))
+            }
+        }
+    }
+
+    fn try_parts(&mut self, v: Expr, index: Expr, code: &mut Code) -> Res<(Expr, Expr, Ty)> {
         let accepts =
             |v: &Expr, ty: &Ty| Expr::call(Op::Accepts(ty.clone()), vec![v.clone()], Ty::Bool);
         let (test, payload, ty) = match &v.ty {
@@ -196,18 +306,7 @@ impl Scope<'_> {
             }
             _ => return Err("fallible iteration requires a vector or map".into()),
         };
-        if let syn::Pat::Ident(i) = pat {
-            if i.mutability.is_none() {
-                let id = self.bind(&i.ident.to_string(), Ty::Bool, false)?;
-                code.extend(test.code);
-                code.push(Step::Set(id));
-                let flag = Expr::one(Ty::Bool, Step::Get(id));
-                self.iterator_results
-                    .insert(id, pair(flag, payload, ty, Ty::Void));
-                return Ok(());
-            }
-        }
-        self.bind_value(pat, pair(test, payload, ty, Ty::Void), code)
+        Ok((test, payload, ty))
     }
 
     pub(super) fn try_lookup(&mut self, input: Expr, id: &str, args: Args) -> Res<Expr> {
@@ -243,7 +342,7 @@ impl Scope<'_> {
             }
             (Ty::Map(k, t), "try_get") => {
                 count(id, args.len(), 1)?;
-                let key = self.expr(args[0], Some(k))?;
+                let key = self.collection_arg(args[0], k)?;
                 let key = self.save(key, &mut code);
                 let params = vec![v.clone(), key];
                 (
@@ -254,14 +353,10 @@ impl Scope<'_> {
             }
             _ => return Err(format!("unsupported lookup {id}")),
         };
-        let mut result = self.try_value(value, element.clone(), checked)?;
+        let mut result = self.try_value(value, element, checked)?;
         if checked {
-            let missing = pair(
-                Expr::literal(Ty::Bool, 1),
-                Expr::void(),
-                Ty::Option(Box::new(element)),
-                Ty::Void,
-            );
+            let (optional, _) = outcomes::parts(&result.ty).unwrap();
+            let missing = outcomes::wrap(outcomes::absent(None, optional), &result.ty);
             result = branch(present, result, missing)?;
         }
         code.extend(result.code);
@@ -278,7 +373,7 @@ impl Scope<'_> {
         let item = self.try_lookup(v.clone(), &lookup, vec![])?;
         let mut code = vec![];
         let saved = self.save(item, &mut code);
-        let mut valid = status(&saved);
+        let mut valid = outcomes::present(&saved);
         if !id.ends_with("_unchecked") {
             let len = host_expr("vec_len", vec![v.clone()], Ty::U32);
             let present = self.arithmetic(">", len, Expr::literal(Ty::U32, 0))?;

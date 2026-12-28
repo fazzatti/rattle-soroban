@@ -1,0 +1,11 @@
+[package]
+name = "bls12_381_verifier"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+soroban-sdk.workspace = true

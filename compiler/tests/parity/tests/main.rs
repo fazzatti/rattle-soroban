@@ -11,45 +11,118 @@ use std::{fs, path::PathBuf};
 
 mod access;
 mod account;
+mod alphabet;
 mod amounts;
 mod apps;
 mod arguments;
 mod arithmetic;
+mod arrays;
+mod assembly;
+mod asset;
+mod awards;
+mod backlog;
+mod bands;
+mod batching;
 mod buffer;
+mod buffers;
+mod builders;
 mod catalog;
+mod cells;
+mod chains;
+mod choices;
 mod clients;
+mod codec;
+mod compat;
 mod controls;
+#[cfg(feature = "conversion-methods")]
+mod conversion_methods;
+mod coordinates;
+mod counters;
 mod cross;
 mod diagnostics;
+mod directory;
+mod dispatch;
+mod divisors;
+mod drafts;
+mod duets;
+mod editions;
+mod eventmaps;
+mod extensions;
 mod factory;
 mod fallible;
+mod fields;
+mod files;
 mod fixed;
+mod generics;
 mod groups;
+mod handoff;
+mod indexing;
+mod inscriptions;
+#[cfg(feature = "integer-methods")]
+mod integer_methods;
 mod interface;
 mod journal;
+mod keywords;
 mod leases;
 mod limits;
 mod literals;
+mod macros;
 mod maps;
+mod margins;
 mod metrics;
+mod modules;
+mod mosaic;
 mod nested;
+mod offcuts;
+mod outcomes;
+mod parcels;
+mod parsing;
+mod patterns;
 mod payloads;
+mod pivots;
+mod presence;
+mod priority;
 mod random;
+mod ranking;
+mod receivers;
 mod records;
+mod removal;
 mod representations;
+mod reservations;
+mod revisions;
+mod ring;
+mod routes;
 mod routing;
 mod scalars;
+mod schemas;
+#[cfg(feature = "sdk-projects")]
+mod sdk_projects;
+mod sdkextras;
 mod sequences;
 mod signatures;
 mod simulation;
+mod slices;
+mod slots;
+mod spans;
+mod specs;
 mod state;
 #[cfg(feature = "stellar-examples")]
 mod stellar;
+mod streams;
+mod tickets;
+mod token_tools;
 mod tokens;
+mod trails;
+mod traits;
+mod transforms;
 mod values;
+mod variants;
 mod vectors;
+mod wallet;
 mod wide;
+mod windows;
 mod words;
+mod xdrparts;
 
 fn artifacts() -> PathBuf {
     std::env::var_os("RATTLE_PARITY_ARTIFACTS")
@@ -60,8 +133,10 @@ fn artifacts() -> PathBuf {
 #[derive(Clone)]
 struct Guest {
     env: Env,
+    charges: metrics::Direct,
     address: Address,
     programs: std::vec::Vec<(ScAddress, Hash)>,
+    reopened: bool,
 }
 
 impl Guest {
@@ -74,8 +149,10 @@ impl Guest {
         let address = Address::generate(&env);
         Self {
             env,
+            charges: metrics::Direct::default(),
             address,
             programs: vec![],
+            reopened: false,
         }
     }
 
@@ -101,6 +178,34 @@ impl Guest {
         self.programs.push((address.into(), hash));
     }
 
+    // A new transaction can start from the same ledger without inheriting
+    // the recording host's sorted map of keys touched in earlier calls. In
+    // particular an unused code hash can change how many key comparisons
+    // a lookup of a different, identical contract costs on the two hosts.
+    fn reload(&mut self) {
+        let id = ScAddress::from(&self.address);
+        let snapshot = self.env.to_snapshot();
+        let mut env = Env::from_snapshot(snapshot.clone());
+        env.set_config(EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        });
+        self.address = Address::try_from_val(&env, &id).unwrap();
+        assert_eq!(env.to_ledger_snapshot(), snapshot.ledger);
+        self.env = env;
+        self.charges = metrics::Direct::default();
+        self.reopened = true;
+    }
+
+    fn registered_hash(&self) -> &Hash {
+        let address = ScAddress::from(&self.address);
+        let (_, hash) = self
+            .programs
+            .iter()
+            .find(|(id, _)| *id == address)
+            .expect("missing original guest registration");
+        hash
+    }
+
     fn call(&self, method: &str, args: &[ScVal]) -> Result<ScVal, Error> {
         self.call_at(&self.address, method, args)
     }
@@ -111,7 +216,11 @@ impl Guest {
         for x in args {
             local.push_back(Val::try_from_val(e, x).unwrap());
         }
-        match e.try_invoke_contract::<Val, Error>(target, &Symbol::new(e, method), local) {
+        let outcome = e.try_invoke_contract::<Val, Error>(target, &Symbol::new(e, method), local);
+        // Returning a host object to Rust or taking a snapshot can itself
+        // use the host. Preserve the VM charges before doing either.
+        self.charges.capture(e);
+        match outcome {
             Ok(value) => Ok(ScVal::try_from_val(e, &value.unwrap()).unwrap()),
             Err(error) => Err(error.unwrap()),
         }
@@ -224,6 +333,11 @@ impl Pair {
 
     fn registered(name: &'static str, module: &[u8], rust: Guest, rattle: Guest) -> Self {
         assert_eq!(rust.address, rattle.address);
+        assert_ne!(
+            rust.registered_hash(),
+            rattle.registered_hash(),
+            "registered the same program on both sides"
+        );
         compare_state(rattle.state(), rust.state());
         let arguments = arguments::Arguments::from_rust(module);
         Self {
@@ -234,12 +348,31 @@ impl Pair {
         }
     }
 
+    // Only call between transactions, after checking the complete state,
+    // events and auth of the previous one. The caller sets the new auth.
+    fn reload_ledger(&mut self) {
+        compare_state(self.rattle.state(), self.rust.state());
+        self.rust.reload();
+        self.rattle.reload();
+        compare_state(self.rattle.state(), self.rust.state());
+    }
+
     fn env(&self) -> &Env {
         &self.rust.env
     }
 
     #[track_caller]
     fn compare(&self, method: &str, args: impl IntoVal<Env, Vec<Val>>) -> Result<ScVal, Error> {
+        self.compare_program(method, args, None)
+    }
+
+    #[track_caller]
+    fn compare_program(
+        &self,
+        method: &str,
+        args: impl IntoVal<Env, Vec<Val>>,
+        replacement: Option<Hash>,
+    ) -> Result<ScVal, Error> {
         let e = self.env();
         let inputs: std::vec::Vec<_> = args
             .into_val(e)
@@ -252,7 +385,10 @@ impl Pair {
         let actual_tx = self
             .rattle
             .simulate(&self.rattle.address, method, &inputs, None);
-        if reference_tx.result.is_ok() && actual_tx.result == reference_tx.result {
+        if replacement.is_none()
+            && reference_tx.result.is_ok()
+            && actual_tx.result == reference_tx.result
+        {
             self.check_arguments(method, &inputs);
         }
         let reference = self.rust.call(method, &inputs);
@@ -263,8 +399,51 @@ impl Pair {
             self.name
         );
         compare_state(self.rattle.state(), self.rust.state());
-        metrics::record(self, method, actual.is_ok(), actual_tx, reference_tx);
+        if let Some(hash) = replacement {
+            metrics::shared(self, method, actual.is_ok(), actual_tx, reference_tx, &hash);
+        } else {
+            // Preserve existing fixture inputs for independent RPC replay.
+            // Only the input XDR and request identity are exported.
+            if let Some(dir) = std::env::var_os("RATTLE_PARITY_INPUTS")
+                .filter(|_| actual.is_ok() && reference_tx.result.is_ok())
+            {
+                use soroban_sdk::xdr::{Limits, WriteXdr};
+                use std::fmt::Write;
+                let mut row = format!("{}\t{method}\t{}", self.name, reference_tx.request_sha256);
+                for arg in &inputs {
+                    row.push('\t');
+                    for b in arg.to_xdr(Limits::none()).unwrap() {
+                        write!(row, "{b:02x}").unwrap();
+                    }
+                }
+                metrics::append(
+                    std::path::Path::new(&dir),
+                    "candidates.tsv",
+                    format_args!("{row}"),
+                );
+            }
+            metrics::record(self, method, actual.is_ok(), actual_tx, reference_tx);
+        }
         actual
+    }
+
+    // Both ledgers now execute the very same uploaded program. Check the
+    // transition without crediting the original guest for this invocation.
+    #[track_caller]
+    fn replacement_returns(
+        &self,
+        hash: &soroban_sdk::BytesN<32>,
+        method: &str,
+        args: impl IntoVal<Env, Vec<Val>>,
+        expected: impl IntoVal<Env, Val>,
+    ) {
+        let e = self.env();
+        let expected = ScVal::try_from_val(e, &expected.into_val(e)).unwrap();
+        assert_eq!(
+            self.compare_program(method, args, Some(Hash(hash.to_array()))),
+            Ok(expected),
+            "unexpected replacement {method} result"
+        );
     }
 
     #[track_caller]

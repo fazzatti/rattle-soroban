@@ -120,3 +120,13 @@ make total_supply ASSET=rwa
 ```
 
 The two balance queries should both return `20000000`. After redemption the supply returns to zero. A share transfer by itself does not run the underlying RWA policy. A recipient must still be eligible to receive units at redemption.
+
+The [paired local test](../../compiler/tests/parity/tests/apps/vault/rwa.rs)
+runs the vault, token and policy together in separate Rust SDK and Rattle
+hosts. After Alice deposits two TPU, she transfers her shares to Bob.
+Bob can hold the shares before enrollment. Redeeming them fails with
+policy error `3` without a grant and error `4` with a grant for a country
+the policy excludes. Each rejection preserves the ledger and publishes
+no events. After enrollment in country `1`, the same redemption pays
+Bob two TPU and brings the share supply back to zero. Run `make test-parity`
+at the repository root to compare the authorization trees, events and balances.

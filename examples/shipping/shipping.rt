@@ -1,0 +1,76 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contracterror, contractimpl, Address, Env, Vec};
+
+#[contracterror]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum QuoteError {
+    BatchSize = 1,
+    ZeroWeight = 2,
+    ZeroRate = 3,
+    OverBudget = 4,
+}
+
+#[contract]
+pub struct Shipping;
+
+#[contractimpl]
+impl Shipping {
+    /// Charge each started kilogram, including a partial final kilogram.
+    pub fn units(grams: u32) -> u32
+        reads { }
+        ensures { (result as u64) * 1000 >= grams as u64 }
+        ensures { (result as u64) * 1000 < (grams as u64) + 1000 }
+    {
+        grams.div_ceil(1000)
+    }
+
+    /// Price one to four parcels. The caller supplies a rate in cents per unit.
+    pub fn quote(weights: Vec<u32>, rate: u32, budget: Option<u64>) -> Result<u64, QuoteError>
+        reads { }
+        traps_if { weights.len() == 0 || weights.len() > 4 || rate == 0 }
+        ensures { result.is_ok() && result.unwrap() > 0 }
+        ensures { budget.is_none() || result.unwrap() <= budget.unwrap() }
+    {
+        if weights.is_empty() || weights.len() > 4 {
+            return Err(QuoteError::BatchSize);
+        }
+        if rate == 0 {
+            return Err(QuoteError::ZeroRate);
+        }
+        // Four maximum weights need at most 17,179,872 billable units.
+        let units =
+        #[bounded(4)]
+        weights.iter().try_fold(0u64, |total, grams| -> Result<u64, QuoteError> {
+            if grams == 0 { return Err(QuoteError::ZeroWeight); }
+            Ok(total + u64::from(Self::units(grams)))
+        });
+        let cents = units? * u64::from(rate);
+        if budget.is_some_and(|cap| cents > cap) {
+            return Err(QuoteError::OverBudget);
+        }
+        Ok(cents)
+    }
+
+    /// Record a personal estimate. A failed quote leaves the old value intact.
+    pub fn save(e: Env, owner: Address, weights: Vec<u32>, rate: u32, budget: Option<u64>) -> Result<u64, QuoteError>
+        requires_auth { owner }
+        modifies { persistent[owner] }
+        ensures { persistent[owner] == Some(result.unwrap()) }
+    {
+        owner.require_auth();
+        let cents = Self::quote(weights, rate, budget)?;
+        e.storage().persistent().set(&owner, &cents);
+        Ok(cents)
+    }
+
+    /// Anyone can read the most recent successful estimate.
+    pub fn latest(e: Env, owner: Address) -> Option<u64>
+        reads { persistent[owner] }
+        ensures { result == persistent[owner] }
+    {
+        e.storage().persistent().get(&owner)
+    }
+}

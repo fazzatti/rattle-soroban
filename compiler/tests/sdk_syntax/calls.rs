@@ -75,7 +75,7 @@ fn unsupported_sdk_methods_are_not_arbitrary_host_calls() {
 fn a_generic_ledger_method_cannot_drop_its_type_arguments() {
     assert!(
         error("#[contractimpl] impl Test {pub fn f(e:Env){ e.ledger().sequence::<u32>(); }}")
-            .contains("type arguments are only supported on storage")
+            .contains("sequence takes no SDK type arguments")
     );
 }
 
@@ -248,9 +248,19 @@ fn immutable_locals_cannot_be_mutated() {
 }
 
 #[test]
-fn remove_must_be_used_as_a_statement() {
-    let msg=error("#[contractimpl] impl Test { pub fn edit(e:Env) { let mut v=vec![&e,1]; let x=v.remove(0); }}");
-    assert!(msg.contains("use remove as a statement"));
+fn remove_preserves_the_unit_option_until_the_boundary() {
+    model(
+        r#"#[contractimpl] impl Test {
+      pub fn edit(e:Env,i:u32)->bool
+        ensures {result == (i==0)}
+      {
+        let mut v=vec![&e,1u32];let x=v.remove(i);
+        x.is_some() && v.is_empty()
+      }
+    }"#,
+    );
+    let msg=error("#[contractimpl] impl Test { pub fn edit(e:Env) { let mut v=vec![&e,1]; let x=v.remove(0); e.storage().instance().set(&1u32,&x); }}");
+    assert!(msg.contains("local SDK result"), "{msg}");
 }
 
 #[test]
@@ -365,11 +375,14 @@ fn an_unknown_executable_variant_is_rejected() {
 #[test]
 fn the_upgrade_cannot_take_a_truncated_wasm_hash() {
     let msg=error("#[contractimpl] impl Test {pub fn f(e:Env,h:BytesN<16>){ e.deployer().update_current_contract(ContractExecutable::Wasm(h)); }}");
-    assert!(msg.contains("expected BytesN(32)"), "{msg}");
+    assert!(
+        msg.contains("expected BytesN(32)") && msg.contains("got BytesN(16)"),
+        "{msg}"
+    );
 }
 
 #[test]
-fn an_external_reference_needs_a_literal_descriptor() {
+fn an_external_reference_needs_a_typed_descriptor() {
     let msg=error("#[contractimpl] impl Test {pub fn f(e:Env,a:Address){ e.deployer().update_current_contract(ContractExecutable::ExternalRef(a)); }}");
     assert!(msg.contains("provide ContractExecutableRef"), "{msg}");
 }
@@ -476,6 +489,69 @@ fn typed_contract_errors_have_a_recoverable_conversion() {
 }
 
 #[test]
+fn invoke_error_accepts_both_remote_contract_errors_and_aborts() {
+    let body = r#"
+        #[contractimpl] impl Test {
+            pub fn probe(e:Env,a:Address,n:Symbol,v:Vec<Val>)->bool
+                calls { e.try_invoke_contract::<u32,soroban_sdk::InvokeError>(&a,&n,v) }
+                ensures { result }
+            {
+                match e.try_invoke_contract::<u32,InvokeError>(&a,&n,v) {
+                    Err(reason) => reason.is_ok(),
+                    Ok(_) => true,
+                }
+            }
+        }"#;
+    model(body);
+    let msg = rejected(&body.replace("reason.is_ok()", "reason.is_err()"));
+    assert!(msg.contains("ensures"), "{msg}");
+}
+
+#[test]
+fn a_local_byte_reply_has_a_typed_conversion_error_after_the_call() {
+    let source = contract(
+        r#"
+        #[contractimpl] impl Test {
+            pub fn query(e:Env,a:Address,n:Symbol,v:Vec<Val>)->u32 {
+                match e.try_invoke_contract::<[u8; 2], Error>(&a,&n,v) {
+                    Ok(Ok(bytes)) => u16::from_be_bytes(bytes) as u32,
+                    Ok(Err(err)) => err.get_code(),
+                    Err(_) => u32::MAX,
+                }
+            }
+        }"#,
+    );
+    compile_unverified(&source).unwrap();
+}
+
+#[test]
+fn an_array_reply_does_not_enable_array_error_types_or_non_byte_elements() {
+    for types in ["[u32;4], InvokeError", "u32, [u8;4]"] {
+        let msg = error(&format!(
+            "#[contractimpl] impl Test {{pub fn f(e:Env,a:Address,n:Symbol,v:Vec<Val>) {{
+                e.try_invoke_contract::<{types}>(&a,&n,v);
+            }} }}"
+        ));
+        assert!(msg.contains("fixed arrays are local"), "{msg}");
+    }
+}
+
+#[test]
+fn a_contract_error_named_invoke_error_keeps_its_declared_code() {
+    let source = contract(
+        r#"
+        #[contracterror] #[repr(u32)] enum InvokeError { Busy = 13 }
+        #[contractimpl] impl Test {
+            pub fn query(e:Env,a:Address,n:Symbol,v:Vec<Val>)->bool {
+                matches!(e.try_invoke_contract::<u32,InvokeError>(&a,&n,v),
+                    Err(Ok(InvokeError::Busy)))
+            }
+        }"#,
+    );
+    compile_unverified(&source).unwrap();
+}
+
+#[test]
 fn debug_assert_cannot_supply_evidence_to_the_verifier() {
     let msg = rejected("#[contractimpl] impl Test {pub fn f(n:u32)->u32 ensures {result > 0} {debug_assert!(n>0);n}}");
     assert!(msg.contains("ensures"), "{msg}");
@@ -512,11 +588,36 @@ fn an_empty_panic_is_an_unconditional_trap() {
 }
 
 #[test]
-fn an_assertion_cannot_evaluate_unimplemented_format_arguments() {
-    let msg = error(
-        r#"#[contractimpl] impl Test {pub fn f(n:u32) { assert_eq!(n,4,"expected {}",4); }}"#,
+fn an_assertion_evaluates_its_arguments_only_on_failure() {
+    model(
+        r#"#[contractimpl] impl Test {pub fn f(n:u32)->u32
+        ensures {result == 0} {
+        let mut seen=0u32;
+        assert_eq!(n,4,"expected {}",{seen+=1;4});
+        assert_ne!(n,5,"got {n}, wanted {v:04x}",v=4);
+        assert!(n>0, "{{{0}}} {0}",{seen+=1;n+1});
+        debug_assert!(false, "unreachable {}", {seen+=1;0});
+        seen
+    }}"#,
     );
-    assert!(msg.contains("assert_eq!"), "{msg}");
+    for (text, reason) in [
+        ("panic!(n)", "literal message"),
+        (r#"panic!("{}",absent)"#, "absent"),
+        (r#"panic!("{}",1,2)"#, "unused format argument"),
+        (r#"panic!("{} {} ",1)"#, "missing argument"),
+        (r#"panic!("{cost}")"#, "unknown format argument"),
+        (r#"panic!("{")"#, "unbalanced format"),
+        (r#"panic!("{:.*}",1)"#, "fixed-width"),
+        (r#"panic!("{a}",a=1,a=2)"#, "duplicate format"),
+        (r#"panic!("{a}",a=1,2)"#, "positional arguments"),
+        ("assert_eq!(n)", "assert_eq!"),
+        ("debug_assert!()", "debug_assert!"),
+    ] {
+        let msg = error(&format!(
+            "#[contractimpl]impl Test{{pub fn f(n:u32){{ {text};}}}}"
+        ));
+        assert!(msg.contains(reason), "{text}: {msg}");
+    }
 }
 
 #[test]
@@ -594,16 +695,24 @@ fn a_struct_cannot_be_matched_as_an_enum_case() {
 }
 
 #[test]
-fn a_partial_match_in_a_multi_field_variant_requires_explicit_bindings() {
-    let msg = error(
-        "
+fn a_partial_match_tests_the_correct_variant_and_payload() {
+    crate::model(
+        r#"
         #[contracttype] enum Key { Pair(u32,u32), Single(u32) }
         #[contractimpl] impl Test {
-            pub fn f(x:Key)->bool { matches!(x,Key::Pair(7,_)) }
+            pub fn f(n:u32)->bool ensures { result==(n==7) } { matches!(Key::Pair(n,4),Key::Pair(7,_)) }
         }
-    ",
+    "#,
     );
-    assert!(msg.contains("expected a variant binding"), "{msg}");
+    let msg = error(
+        r#"
+        #[contracttype] enum Key { Pair(u32,u32), Single(u32) }
+        #[contractimpl] impl Test {
+            pub fn f(x:Key)->u32 { match x {Key::Pair(7,_)=>7,Key::Single(n)=>n} }
+        }
+    "#,
+    );
+    assert!(msg.contains("non-exhaustive"), "{msg}");
 }
 
 #[test]
@@ -628,9 +737,36 @@ fn token_imports_cannot_alias_an_unrelated_client() {
 }
 
 #[test]
-fn an_unqualified_curve_import_cannot_bypass_the_service_check() {
-    let msg = error("use soroban_sdk::crypto::bn254::*; #[contractimpl] impl Test{ pub fn f(){} }");
-    assert!(msg.contains("expected a function"), "{msg}");
+fn service_globs_do_not_cross_service_namespaces() {
+    let source = r#"
+        use soroban_sdk::crypto::bn254::*;
+        #[contractimpl] impl Test {
+            pub fn width()->u32 ensures { result == 64 } { BN254_G1_SERIALIZED_SIZE as u32 }
+        }
+    "#;
+    model(source);
+    model(&source.replace(
+        "soroban_sdk::crypto::bn254::*",
+        "soroban_sdk::crypto::*; use bn254::*",
+    ));
+    assert!(error(&source.replace("bn254::*", "bls12_381::*")).contains("BN254_G1_SERIALIZED_SIZE"));
+    let wire = r#"
+        use soroban_sdk::crypto::bn254::*;
+        #[contractimpl] impl Test {
+            pub fn echo(x:Bls12381G1Affine)->Bls12381G1Affine { x }
+        }
+    "#;
+    assert!(error(wire).contains("not exported by the imported SDK service"));
+    let both = wire.replace("bn254::*", "{bn254::*,bls12_381::*}");
+    compile_unverified(&contract(&both)).unwrap();
+    for item in [
+        "bls12_381::BN254_G1_SERIALIZED_SIZE",
+        "bn254::Bls12381G1Affine",
+        "unknown::*",
+    ] {
+        let msg = error(&source.replace("bn254::*", item));
+        assert!(msg.contains("supported SDK"), "{item}: {msg}");
+    }
 }
 
 #[test]
@@ -777,4 +913,147 @@ fn a_tuple_parameter_keeps_its_field_types_when_converted_to_arguments() {
         { args.into_val(&e) }
     }"#,
     );
+}
+
+#[test]
+fn own_and_token_client_fields_preserve_receiver_evaluation() {
+    model(
+        r#"#[contractimpl] impl Test {
+        pub fn f(e:Env,x:Address)->(Address,u32,u32)
+            reads {}
+            ensures { result.0==x && result.1==e.ledger().sequence() && result.2==1 }
+        {
+            let mut c = TestClient::new(&e,&x);
+            c.env = e.clone();
+            let env=&c.env;
+            let mut n=0u32;
+            let height=token::TokenClient::new(env, &{n+=1;x}).env.ledger().sequence();
+            (c.address,height,n)
+        }
+    }"#,
+    );
+}
+
+#[test]
+fn generated_client_fields_reject_invalid_mutations() {
+    for (binding, statement, reason) in [
+        ("let", "c.address=x", "let mut"),
+        ("let mut", "c.address=true", "Address"),
+        ("let mut", "c.env=x", "Env"),
+        ("let mut", "c.hidden=x", "address or env"),
+        ("let mut", "c.address+=1", "address or env"),
+    ] {
+        let err=error(&format!("#[contractimpl] impl Test {{ pub fn f(e:Env,x:Address){{ {binding} c=TestClient::new(&e,&x);{statement}; }} }}"));
+        assert!(err.contains(reason), "{statement}: {err}");
+    }
+}
+
+#[test]
+fn client_fields_do_not_mask_unrelated_record_fields() {
+    model(
+        r#"#[contracttype] pub struct Entry { pub env:u32, pub address:u32 }
+      #[contractimpl] impl Test {pub fn f(x:Entry)->u32 reads {} ensures {result==x.address} {x.address}}"#,
+    );
+}
+
+#[test]
+fn xdr_shorthand_and_sdk_calls_serialize_the_same_value_in_field_order() {
+    let source = r#"
+        #[contractimpl] impl Test {
+            pub fn pack(e:Env, a:u32, b:u32) -> Bytes
+                ensures { result == (a, b).to_xdr(&e) }
+            {
+                xdr::serialize((a, b))
+            }
+        }
+    "#;
+    model(source);
+    let wrong = source.replace("(a, b).to_xdr", "(b, a).to_xdr");
+    assert!(rejected(&wrong).contains("pack"));
+    model(&source.replace("(a, b)", "[1u8, 2u8]"));
+}
+
+#[test]
+fn deployment_argument_lists_follow_the_sdk_tuple_bound() {
+    let method = |args: &str| {
+        format!(
+            "#[contractimpl] impl Test {{ pub fn start(e: Env, hash: BytesN<32>) -> Address {{
+            e.deployer().with_current_contract(hash.clone())
+                .deploy_contract(ContractExecutable::Wasm(hash), {args})
+        }} }}"
+        )
+    };
+    for args in ["(1u32, 7i64)", "(\"key\", [1u8, 2u8])", "vec![&e, 1u32]"] {
+        compile_unverified(&contract(&method(args))).unwrap();
+        let local =
+            method("args").replace("e.deployer()", &format!("let args = {args}; e.deployer()"));
+        compile_unverified(&contract(&local)).unwrap();
+    }
+    let tuple = |n| format!("({})", "1u32,".repeat(n));
+    compile_unverified(&contract(&method(&tuple(13)))).unwrap();
+    assert!(error(&method(&tuple(14))).contains("at most 13"));
+    assert!(error(&method("3u32")).contains("ConstructorArgs"));
+}
+
+#[test]
+fn bound_executables_declare_both_possible_host_effects() {
+    let text = r#"
+    fn select(code: ContractExecutable) -> ContractExecutable { code }
+    #[contractimpl] impl Test {
+        pub fn set(e:Env, code: ContractExecutable)
+            uses { update_current_contract_wasm, update_current_contract_executable_ref }
+        {
+            e.deployer().update_current_contract(select(code));
+        }
+    }"#;
+    model(text);
+    let wrong = text.replace(", update_current_contract_executable_ref", "");
+    let err = rejected(&wrong);
+    assert!(
+        err.contains("uses { update_current_contract_wasm }"),
+        "{err}"
+    );
+}
+
+#[test]
+fn dynamic_error_values_are_evaluated_only_on_the_failure_path() {
+    let body = r#"
+        #[contractimpl] impl Test {
+            pub fn try_it(e: Env, ok: bool, n: u32) -> u32
+                requires { ok }
+                traps_if { !ok }
+                ensures { result == n }
+            {
+                assert_with_error!(&e, ok, Error::from_contract_error(n + 1));
+                n
+            }
+        }"#;
+    model(body);
+    assert!(rejected(&body.replace("requires { ok }", "requires { !ok }")).contains("try_it"));
+    let method = body.replace(
+        "assert_with_error!(&e, ok, Error::from_contract_error(n + 1));",
+        "if !ok { e.panic_with_error(Error::from_contract_error(n)); }",
+    );
+    model(&method);
+    assert!(error(&method.replace("Error::from_contract_error(n)", "n"))
+        .contains("contract error code"));
+    assert!(error(&method.replace("Error::from_contract_error(n)", "")).contains("expects 1"));
+}
+
+#[test]
+fn typed_assertion_markers_retain_the_error_enum_in_the_spec() {
+    let body = r#"
+        #[contracterror] #[derive(Copy, Clone)] #[repr(u32)]
+        pub enum Limit { Low = 2, High = 11 }
+        #[contractimpl] impl Test {
+            pub fn check(e: Env, n: u32) {
+                let reason = if n == 0 { Limit::Low } else { Limit::High };
+                assert_with_error!(&e, n == 1, reason);
+            }
+        }"#;
+    let wasm = compile_unverified(&contract(body)).unwrap().wasm;
+    assert!(interface(&wasm, "TestApi")
+        .unwrap()
+        .source
+        .contains("enum Limit"));
 }

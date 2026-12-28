@@ -1,0 +1,8 @@
+[package]
+name = "lap-rank"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[features]
+sort = []

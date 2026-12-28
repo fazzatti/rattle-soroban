@@ -98,6 +98,67 @@ fn an_unknown_variant_name_aborts_even_inside_try_get() {
 }
 
 #[test]
+fn short_variants_decode_available_fields_before_reporting_missing_ones() {
+    use soroban_sdk::{
+        xdr::{ScErrorCode, ScErrorType, ScVal},
+        TryFromVal,
+    };
+    let p = Pair::new("literals");
+    let e = p.env();
+    let update = |name: &str| -> Vec<Val> {
+        let offer = vec![e, Symbol::new(e, name)];
+        vec![e, Symbol::new(e, "Set").into_val(e), offer.into_val(e)]
+    };
+    let mut valid = update("None");
+    p.returns("update_valid", (valid.clone(),), false);
+    valid.push_back(9u32.into_val(e));
+    p.returns("update_valid", (valid,), true);
+
+    // Surplus fields fail before the macro inspects the nested discriminant.
+    let mut extra = update("Missing");
+    extra.push_back(9u32.into_val(e));
+    extra.push_back(10u32.into_val(e));
+    p.returns("update_valid", (extra,), false);
+
+    // With one field missing the SDK still decodes the prefix. Its symbol
+    // lookup fails in the host before the absent number can be observed.
+    let short = update("Missing");
+    let args = [ScVal::try_from_val(e, &short.to_val()).unwrap()];
+    for guest in [&p.rust, &p.rattle] {
+        let tx = guest.simulate(&guest.address, "update_valid", &args, None);
+        assert_eq!(
+            tx.result,
+            Err((ScErrorType::Value, ScErrorCode::MissingValue).into())
+        );
+    }
+    assert_eq!(
+        p.compare("update_valid", (short,)),
+        Err((ScErrorType::Context, ScErrorCode::InvalidAction).into())
+    );
+}
+
+#[test]
+fn qualified_traits_reencode_nested_records_and_reject_wrong_payloads() {
+    let p = Pair::new("literals");
+    let e = p.env();
+    let update = |row| (Symbol::new(e, "Set"), (Symbol::new(e, "Active"), row), 9u32);
+    let price = Symbol::new(e, "price");
+    let raw = map![e, (Symbol::new(e, "extra"), 1u32), (price.clone(), 7u32)];
+    let canonical = map![e, (price, 7u32)];
+    p.returns("qualified", (update(raw),), update(canonical));
+    p.returns("qualified", (1u32,), None::<Val>);
+    p.returns(
+        "qualified",
+        ((Symbol::new(e, "Set"), (Symbol::new(e, "None"),)),),
+        None::<Val>,
+    );
+    p.rejects(
+        "qualified",
+        ((Symbol::new(e, "Set"), (Symbol::new(e, "Unknown"),), 9u32),),
+    );
+}
+
+#[test]
 fn independent_unconstrained_storage_literals_keep_their_signed_tags() {
     let p = Pair::new("literals");
     p.returns("defaults", (), ());
