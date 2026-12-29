@@ -1,0 +1,11 @@
+#![dialect(Rust)]
+#![soroban]
+
+// Intentional contradiction for replay. The function returns -3.
+#[contract]
+pub fn wrong(x: i32) -> i32
+    requires { x == -3 }
+    ensures { result == 0 }
+{
+    x
+}

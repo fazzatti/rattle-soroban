@@ -6,6 +6,10 @@ pub(super) fn summary(kind: &str, entries: &[E]) -> Option<String> {
     match (kind, entries) {
         ("reads" | "modifies", _) => frame(kind, entries),
         ("requires" | "ensures", [e]) => predicate(e, false),
+        ("cover", [e]) => Some(format!(
+            "Must be possible to succeed when {}",
+            predicate(e, true)?
+        )),
         ("traps_if", [e]) => Some(format!("Must fail if {}", predicate(e, true)?)),
         ("uses", []) => Some("No restricted host calls allowed".into()),
         _ => {

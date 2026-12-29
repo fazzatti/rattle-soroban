@@ -1,10 +1,9 @@
 mod migration;
-mod prover;
 mod rust_lints;
 mod sdk;
 
 use rattle_soroban::{
-    compile, compile_for, compile_function, compile_unverified,
+    compile, compile_for, compile_function, compile_function_for, compile_unverified, prover,
     report::{self, Report},
     verifier::{digest, verify_with_report, Contract},
     OptimizationGoal,
@@ -30,6 +29,11 @@ const USAGE: &str = "Rattle Soroban
     [-o <file.wasm>] [--verbose]
   rattle-soroban inspect-sdk <file.wasm> [--expect-spec <file.wasm>] [--verbose]
   rattle-soroban verify <file.rt> [--function <name> | --smt-dir <dir>] [--verbose]
+    [--optimize-for cpu|memory]
+    [--expand] [--explain] [--compare <receipt.json>] [--profile sep41@0.5.2]
+    [--counterexample <case.json>]
+  rattle-soroban verify-linked <manifest.toml> [--smt-dir <new-dir>] [--verbose]
+  rattle-soroban replay-case <file.rt> <case.json> [--optimize-for cpu|memory] [--host-test <new.rs>]
   rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
   rattle-soroban client <file.wasm> [--name Client]
   rattle-soroban interface <file.wasm> [--name Interface]
@@ -47,7 +51,12 @@ const USAGE: &str = "Rattle Soroban
   Interface generates the public declarations a new implementation must satisfy.
   --unverified      Skip verification and write to out/unverified/ by default
   --function <name> Verify one public entry and the local functions it calls
-  --smt-dir <dir>   Save proof queries and the specification after verification
+  --smt-dir <dir>   Save evidence in a new or empty directory after verification
+  --expand          Show the rule definitions applied to each function
+  --explain         Show proved obligations, scope and assumptions
+  --compare         Require preservation of the previous guarantees
+  --profile         Require a versioned interface and rule checklist
+  --counterexample  Write one failing model to a new file for replay
   -o <file.wasm>    Choose where to write the compiled Wasm
   --verbose         Show Rattle / AnTT diagnostics, Wasm hash, Z3 version and proof details";
 
@@ -69,10 +78,25 @@ fn main() -> ExitCode {
         ),
         Some("inspect-sdk") => (sdk::run(args, false), "SDK inspection failed."),
         Some("build") => (build(args, false), "Build failed. No new Wasm written."),
+        Some("verify-linked") => (
+            linked(args),
+            "Linked verification stopped. No settlement proof produced.",
+        ),
+        Some("replay-case") => (replay(args), "No violation reproduced."),
         Some("verify")
-            if args
-                .peek()
-                .is_some_and(|p| p.ends_with(".rt") || p == "--function") =>
+            if args.peek().is_some_and(|p| {
+                p.ends_with(".rt")
+                    || matches!(
+                        p.as_str(),
+                        "--function"
+                            | "--optimize-for"
+                            | "--expand"
+                            | "--explain"
+                            | "--compare"
+                            | "--profile"
+                            | "--counterexample"
+                    )
+            }) =>
         {
             (
                 build(args, true),
@@ -143,6 +167,56 @@ fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
     Ok(())
 }
 
+fn linked(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
+    let path = PathBuf::from(args.next().ok_or(USAGE)?);
+    let (mut verbose, mut directory) = (false, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--verbose" if !verbose => verbose = true,
+            "--smt-dir" if directory.is_none() => {
+                directory = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let report = rattle_soroban::review::linked::verify(&path, verbose, directory.as_deref())?;
+    report::success("Linked regulated-vault@1 scenario verified.");
+    for row in report {
+        println!("  {row}");
+    }
+    Ok(())
+}
+
+fn replay(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
+    let source = PathBuf::from(args.next().ok_or(USAGE)?).canonicalize()?;
+    let case = PathBuf::from(args.next().ok_or(USAGE)?);
+    let (mut goal, mut host) = (None, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--optimize-for" if goal.is_none() => {
+                goal = Some(match args.next().as_deref() {
+                    Some("memory") => OptimizationGoal::Memory,
+                    Some("cpu") => OptimizationGoal::Cpu,
+                    _ => return Err(USAGE.into()),
+                })
+            }
+            "--host-test" if host.is_none() => {
+                host = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let root = source.parent().ok_or(USAGE)?;
+    let (text, _) = rattle_soroban::embed_contract_files(fs::read_to_string(&source)?, root, root)?;
+    let module = compile_for(&text, true, goal.unwrap_or_default())?;
+    let witness = module
+        .checks
+        .unwrap()
+        .replay_case(&module.wasm, &case, host.as_deref())?;
+    println!("Reproduced a failing model (symbolic, no ledger history).\n{witness}");
+    Ok(())
+}
+
 fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResult<()> {
     let mut source = None;
     let mut verification = None;
@@ -150,10 +224,21 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
     let mut target = None;
     let mut output = None;
     let mut smt = None;
+    let (mut expand, mut explain) = (false, false);
+    let (mut baseline, mut profile, mut capture) = (None, None, None);
     let mut report = Report::default();
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--optimize-for" if !check_only && goal.is_none() => {
+            "--expand" if !expand => expand = true,
+            "--explain" if !explain => explain = true,
+            "--compare" if baseline.is_none() => {
+                baseline = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            "--counterexample" if capture.is_none() => {
+                capture = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
+            "--profile" if profile.is_none() => profile = Some(args.next().ok_or(USAGE)?),
+            "--optimize-for" if goal.is_none() => {
                 goal = Some(match args.next().as_deref() {
                     Some("cpu") => OptimizationGoal::Cpu,
                     Some("memory") => OptimizationGoal::Memory,
@@ -209,6 +294,16 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
             "Cannot use --smt-dir with --unverified. Proof files require verification.".into(),
         );
     }
+    let review_requested =
+        expand || explain || baseline.is_some() || profile.is_some() || capture.is_some();
+    if review_requested && !verify {
+        return Err("Proof review requires verification.".into());
+    }
+    if let (Some(file), Some(dir)) = (&baseline, &smt) {
+        if dir.exists() && file.canonicalize()?.starts_with(dir.canonicalize()?) {
+            return Err("Save new proofs in a different directory from the baseline.".into());
+        }
+    }
     let output = output.unwrap_or_else(|| {
         let dir = if verify { "out" } else { "out/unverified" };
         Path::new(dir)
@@ -234,7 +329,10 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
         return Err("Choose an output other than an imported Wasm file.".into());
     }
     let compilation = if let Some(name) = &target {
-        compile_function(&source_text, name)
+        match goal {
+            Some(mode) => compile_function_for(&source_text, name, mode),
+            None => compile_function(&source_text, name),
+        }
     } else if let Some(goal) = goal {
         compile_for(&source_text, verify, goal)
     } else if verify {
@@ -252,6 +350,16 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
         println!("Building {}\n", source.display());
         report::skipped();
     }
+    let review = if review_requested || (smt.is_some() && compilation.canonical) {
+        let checks = compilation.checks.as_ref().unwrap();
+        let review = checks.review(&compilation.wasm, baseline.as_deref(), profile.as_deref())?;
+        if expand {
+            review.expand();
+        }
+        Some(review)
+    } else {
+        None
+    };
     let temp = env::temp_dir().join(format!("rattle-soroban-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&temp)?;
     let built = (|| -> BuildResult<_> {
@@ -259,7 +367,7 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
         let proof = compilation
             .checks
             .map(|checks| {
-                prover::prove(&checks.rattle_source, &temp, report.verbose)
+                prover::prove(&checks.rattle_source, report.verbose)
                     .map(|verdict| (checks, verdict))
             })
             .transpose()?;
@@ -278,27 +386,59 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
         } else {
             "Optimized Wasm"
         };
-        if let prover::Verdict::Unproved(error) = verdict {
-            // A failed tactic need not mean the property is false. Try to
-            // supply an independent Wasm counterexample, never publish files.
-            if report.verbose {
-                println!("  {module}");
-                report.module(&digest(&wasm), wasm.len());
-                if let Err(witness) = checks.verify_wasm(&wasm, None, None) {
-                    return Err(format!("{witness}\n\n{error}").into());
+        let check = |out, report, proved: Option<&prover::Theorem>| -> BuildResult<()> {
+            let result = match (&review, proved) {
+                (Some(plan), Some(theorem)) => plan.verify(theorem, &checks, &wasm, out, report),
+                _ => checks.verify_wasm(&wasm, out, report),
+            };
+            if let Err(mut error) = result {
+                if let (Some(path), Some(witness)) = (
+                    &capture,
+                    error.downcast_mut::<rattle_soroban::review::Violation>(),
+                ) {
+                    witness.save(&checks, path).map_err(|why| {
+                        format!(
+                            "{witness}\nCannot save a new counterexample in {}. {why}",
+                            path.display()
+                        )
+                    })?;
+                    println!("Symbolic counterexample written to {}", path.display());
                 }
-            } else {
-                checks.verify_wasm(&wasm, None, None)?;
+                return Err(error);
             }
-            return Err(error.into());
-        }
+            Ok(())
+        };
+        let theorem = match verdict {
+            prover::Verdict::Proved(theorem) => theorem,
+            prover::Verdict::Unproved(error) => {
+                // A failed tactic need not mean the property is false. Try to
+                // supply an independent Wasm counterexample, never publish files.
+                if report.verbose {
+                    println!("  {module}");
+                    report.module(&digest(&wasm), wasm.len());
+                    if let Err(witness) = check(None, None, None) {
+                        return Err(format!("{witness}\n\n{error}").into());
+                    }
+                } else {
+                    check(None, None, None)?;
+                }
+                return Err(error.into());
+            }
+        };
         if report.verbose {
             report::success("  ✓ Rattle / AnTT         Source model verified");
             println!("\n  {module}");
         }
-        checks.verify_wasm(&wasm, smt.as_deref(), Some(report))?;
+        check(smt.as_deref(), Some(report), Some(&theorem))?;
         if let Some(dir) = &smt {
-            fs::write(dir.join("model.rt"), checks.rattle_source)?;
+            if review.is_none() {
+                fs::write(dir.join("model.rt"), checks.rattle_source)?;
+            }
+        }
+        if let Some(review) = &review {
+            if explain {
+                review.explain();
+            }
         }
         if let Some(name) = target {
             report::success(format_args!("\nVerification complete for {name}."));

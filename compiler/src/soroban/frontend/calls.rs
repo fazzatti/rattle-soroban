@@ -208,7 +208,7 @@ impl Scope<'_> {
         Ok(Expr::call(op, values, ret))
     }
 
-    fn error(&self, e: &E) -> Res<Op> {
+    pub(super) fn error(&self, e: &E) -> Res<Op> {
         if let Ok(v) = unsigned(e) {
             return Ok(Op::Guard(Some(v), None));
         }
@@ -356,6 +356,23 @@ impl Scope<'_> {
     }
 
     pub(super) fn call(&mut self, id: &str, mut args: Args, hint: Option<&Ty>) -> Res<Expr> {
+        if let Some(law) = id.strip_prefix("rattle::proof::") {
+            if !self.spec {
+                return Err("proof functions are only available in verification clauses".into());
+            }
+            let expression = self.law_predicate(law, &args)?;
+            self.expanded_predicates
+                .push(format!("{law} = {}", rules::generated(&expression)));
+            return self.expr(&expression, hint);
+        }
+        if self.spec
+            && matches!(id, "old" | "response" | "live_until")
+            && (self.defs.functions.contains_key(id) || self.defs.helpers.contains_key(id))
+        {
+            return Err(format!(
+                "ambiguous proof intrinsic {id}. Rename the local function."
+            ));
+        }
         let id = self.qualified_method(id, &mut args)?.unwrap_or(id);
         let id = match id.split_once("::") {
             Some((ns, method)) if self.owns(ns, method) => method,
@@ -481,12 +498,39 @@ impl Scope<'_> {
             };
             return self.array_generate(None, *n, args[0], hint);
         }
+        if id == "live_until" && self.spec && args.len() == 1 {
+            if let E::Index(ix) = args[0] {
+                let name = path(&ix.expr)?;
+                if let Some((wire, slot)) = self.slot_info(&name) {
+                    if slot.domain != 2 && slot.keys.len() == 1 {
+                        let key = slot.keys[0].clone();
+                        return Ok(Expr::call(
+                            Op::Storage(wire, "live_until".into()),
+                            vec![self.expr(&ix.index, Some(&key))?.expect(&key)?],
+                            Ty::U32,
+                        ));
+                    }
+                }
+            }
+            return Err("live_until expects a persistent or temporary table entry".into());
+        }
         if id == "old" && self.spec && args.len() == 1 {
             let v = self.expr(args[0], hint)?;
             return Ok(Expr::one(v.ty, Step::Old(v.code)));
         }
         if id == "response" && self.spec && args.len() == 1 {
-            let index = unsigned(args[0])? as usize;
+            let index = if let E::Path(p) = args[0] {
+                let name = p
+                    .path
+                    .get_ident()
+                    .ok_or("expected a response label")?
+                    .to_string();
+                *self.response_names.get(&name).ok_or_else(|| {
+                    format!("unknown response label {name}. Name an earlier calls declaration.")
+                })?
+            } else {
+                unsigned(args[0])? as usize
+            };
             let t = self
                 .responses
                 .get(index)

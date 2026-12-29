@@ -351,7 +351,10 @@ fn frame(out: &mut String, x: &Execution, start: usize, prefix: &str) {
         .filter(|e| e.active.simplify().as_bool() == Some(true))
     {
         let kind = effect.op.category();
-        let rules = m.rules.iter().filter(|r| r.kind == kind);
+        let rules = m
+            .rules
+            .iter()
+            .filter(|r| r.kind == kind || (kind == "modifies" && r.kind == "renews"));
         if matches!(kind, "requires_auth" | "validates") && changed {
             violations += 1;
         }

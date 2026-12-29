@@ -1,0 +1,18 @@
+# Review these bindings against both the source and the candidate CPU Wasm.
+profile = "regulated-vault@1"
+protocol = 30
+
+[vault]
+source = "vault/vault.rt"
+source_sha256 = "692dc784f27f2523b8ff442c46ffa7780f1250a7055d04a862d706f7952bd752"
+wasm_sha256 = "0086ddb4be957da7bf05f8ea14db7c57e5452a100419b2f259887cc44ef932fa"
+
+[asset]
+source = "rwa/rwa.rt"
+source_sha256 = "c49da971120077b80d167872c633ea8332e64b3f8b96be8e04f5cfc828089860"
+wasm_sha256 = "225f8f8fdaa43ddf94f64e2f28c36fbd638720e18fa364e5b4e4dbf02cf20cd9"
+
+[policy]
+source = "rwa/policy.rt"
+source_sha256 = "d051d7863305dbf686bbeef2286afbe8f124c9f46b24b99ba0c3de5e492aa5e3"
+wasm_sha256 = "5096542a3282b7134895d592231c86dc29a6340fdaa5a36279a741e1f216963a"

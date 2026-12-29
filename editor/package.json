@@ -2,7 +2,7 @@
   "name": "rattle-soroban",
   "displayName": "Rattle for Soroban",
   "description": "Language support for Rattle (.rt) on Soroban with live diagnostics, code completion, SDK navigation and on-demand verification.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "fazzatti",
   "license": "MIT",
   "repository": {
@@ -152,6 +152,18 @@
         "enablement": "isWorkspaceTrusted && resourceScheme == file"
       },
       {
+        "command": "rattle.explain",
+        "title": "Verify and Explain Proofs",
+        "category": "Rattle",
+        "enablement": "isWorkspaceTrusted && resourceScheme == file"
+      },
+      {
+        "command": "rattle.compare",
+        "title": "Compare Proofs with a Receipt",
+        "category": "Rattle",
+        "enablement": "isWorkspaceTrusted && resourceScheme == file"
+      },
+      {
         "command": "rattle.restartServer",
         "title": "Restart Language Server",
         "category": "Rattle"
@@ -183,6 +195,14 @@
           "when": "editorLangId == rattle"
         },
         {
+          "command": "rattle.explain",
+          "when": "editorLangId == rattle"
+        },
+        {
+          "command": "rattle.compare",
+          "when": "editorLangId == rattle"
+        },
+        {
           "command": "rattle.restartServer",
           "when": "editorLangId == rattle"
         }
@@ -201,6 +221,7 @@
     "build": "node scripts/build.mjs",
     "test": "cargo test --locked --manifest-path server/Cargo.toml && npm run build && npm run test:client",
     "test:client": "node --test tests/*.test.mjs",
+    "test:client-coverage": "node --experimental-test-coverage --test-coverage-include=\"src/*.js\" --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=100 --test tests/conditions.test.mjs tests/extension.test.mjs tests/proof-actions.test.mjs tests/verify.test.mjs",
     "test:host": "node scripts/test-host.mjs",
     "package": "npm run build && node scripts/package.mjs"
   },

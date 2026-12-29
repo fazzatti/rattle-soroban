@@ -156,6 +156,24 @@ fn increment(stmts: &[Stmt], handle: &Handle) -> Option<Vec<String>> {
     ])
 }
 
+// Navigation aids only. A name cannot establish a policy, storage
+// identity or success domain. Do not insert these into the contract.
+pub(super) fn review(method: &str) -> Option<&'static str> {
+    match method {
+        "transfer" | "transfer_from" | "burn_from" => {
+            Some("Check authority and aliasing before binding fungible and grant laws.")
+        }
+        "get_approved" => {
+            Some("Check the delegate's identity as well as approval presence and expiry.")
+        }
+        "balance" => Some("Decide whether renewals are permitted or required with renews."),
+        "deposit" | "withdraw" | "mint" | "redeem" => {
+            Some("For a vault, name price replies and choose the corresponding rounding law.")
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn suggest(block: &Block) -> Option<Vec<String>> {
     let mut stmts = block.stmts.as_slice();
     // Empty SDK hooks have no effects. Keep their signature intact, since

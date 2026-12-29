@@ -11,8 +11,11 @@ fn reference(entries: &[E]) -> Res<(String, Vec<&E>)> {
     };
     match name {
         E::Path(p) if p.qself.is_none() => {
-            let id = p.path.get_ident().ok_or(usage)?;
-            Ok((id.to_string(), args))
+            let id = path(name).map_err(|_| usage)?;
+            if p.path.get_ident().is_none() && !id.starts_with("rattle::proof::") {
+                return Err(usage.into());
+            }
+            Ok((id, args))
         }
         _ => Err(usage.into()),
     }
@@ -27,6 +30,11 @@ impl Scope<'_> {
     ) -> Res<()> {
         let line = word.span().start().line;
         let (id, args) = reference(entries).map_err(|e| format!("line {line}: {e}"))?;
+        if let Some(law) = id.strip_prefix("rattle::proof::") {
+            return self
+                .library(word, law, &args, frames, rules)
+                .map_err(|e| format!("line {line}: {law}: {e}"));
+        }
         let group = self
             .defs
             .groups
@@ -37,6 +45,7 @@ impl Scope<'_> {
             .map_err(|e| format!("line {line}: {e}"))?;
         let mut names = BTreeMap::new();
         let mut literals = BTreeMap::new();
+        let mut bindings = vec![];
         for ((param, ty), arg) in group.parameters.iter().zip(args) {
             // Evaluate argument names in the caller first, including when
             // two parameters are swapped. Arbitrary expressions could trap,
@@ -53,6 +62,10 @@ impl Scope<'_> {
             if !allowed {
                 return Err(format!("line {line}: pass a method parameter, constant or literal for {param} in {origin}"));
             }
+            let actual = rules::spelling(arg);
+            if &actual != param {
+                bindings.push(format!("{param} = {actual}"));
+            }
             let value = self.expr(arg, Some(ty)).map_err(|e| {
                 format!("line {line}: argument {param} in {origin} has the wrong value ({e})")
             })?;
@@ -68,7 +81,26 @@ impl Scope<'_> {
         let env = self.env;
         self.env = env.map(|_| "env");
         self.literals = literals;
+        let first = rules.len();
         for clause in &group.rules {
+            if clause.0 == "apply" {
+                let (law, actual) = reference(&clause.1)?;
+                let base = rules.len();
+                self.library(
+                    &clause.0,
+                    &law["rattle::proof::".len()..],
+                    &actual,
+                    frames,
+                    rules,
+                )
+                .map_err(|e| {
+                    format!("line {}: {law}: {e} ({site})", clause.0.span().start().line)
+                })?;
+                for rule in &mut rules[base..] {
+                    rule.applied = Some(format!("{site} · {}", rule.applied.as_ref().unwrap()));
+                }
+                continue;
+            }
             let rule = self.rule(clause, frames, Some(site.clone())).map_err(|e| {
                 if e.starts_with("line ") {
                     format!("{e} ({site})")
@@ -77,6 +109,9 @@ impl Scope<'_> {
                 }
             })?;
             rules.push(rule);
+        }
+        for rule in &mut rules[first..] {
+            rule.bindings.clone_from(&bindings);
         }
         self.literals.clear();
         self.env = env;

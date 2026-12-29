@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, rm, symlink, writeFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { currentTarget, findCompiler, verify, unavailable } from '../src/verify.js';
+import { currentTarget, findCompiler, proofIsCurrent, verify, unavailable } from '../src/verify.js';
 
 const saved = { languageId: 'rattle', isDirty: false, uri: { scheme: 'file', fsPath: '/contracts/app.rt' } };
 
@@ -31,6 +31,10 @@ test('a relative machine override never resolves against the open folder', async
   await assert.rejects(findCompiler('./rattle-soroban'), /absolute/i);
 });
 
+test('an explicit executable takes precedence over discovery', async () => {
+  assert.equal(await findCompiler(process.execPath, ''), process.execPath);
+});
+
 test('a missing override does not fall back to a different version', async () => {
   await assert.rejects(findCompiler(join(tmpdir(), 'missing-rattle-soroban-binary')), /executable/i);
 });
@@ -53,6 +57,36 @@ test('the verification subprocess treats spaces and shell metacharacters as lite
   const code = await verify('/bin/echo', input, chunk => { text += chunk; }, new AbortController().signal);
   assert.equal(code, 0);
   assert.equal(text.trim(), 'verify ' + input);
+});
+
+test('explain shows expanded rules and scope in one full verification', { skip: process.platform === 'win32' }, async () => {
+  let text = '';
+  const code = await verify('/bin/echo', '/project dir/token.rt', chunk => { text += chunk; }, new AbortController().signal, undefined, true);
+  assert.equal(code, 0);
+  assert.equal(text.trim(), 'verify /project dir/token.rt --expand --explain');
+});
+
+test('closing or changing the document immediately invalidates a displayed proof', () => {
+  const doc = { ...saved, version: 4 };
+  assert.equal(proofIsCurrent(doc, 4), true);
+  for (const update of [{ version: 5 }, { isClosed: true }, { isDirty: true }]) {
+    assert.equal(proofIsCurrent({ ...doc, ...update }, 4), false);
+  }
+});
+
+test('a receipt is a local compiler argument and cannot supply commands', { skip: process.platform === 'win32' }, async () => {
+  let text = '';
+  const run = (baseline, method) => verify('/bin/echo', '/app.rt', chunk => { text += chunk; },
+    new AbortController().signal, method, true, baseline);
+  assert.equal(await run({ path: '/old build/receipt.json', profile: 'sep41@0.5.2' }), 0);
+  assert.equal(text.trim(), 'verify /app.rt --expand --explain --compare /old build/receipt.json --profile sep41@0.5.2');
+  text = '';
+  assert.equal(await run({ path: '/baseline.json', goal: 'memory' }), 0);
+  assert.equal(text.trim(), 'verify /app.rt --expand --explain --compare /baseline.json --optimize-for memory');
+  await assert.rejects(run({ path: '/baseline.json', goal: '--other' }), /Unknown/);
+  await assert.rejects(run({ path: 'receipt.json' }), /whole-contract/);
+  await assert.rejects(run({ path: '/receipt.json' }, 'balance'), /whole-contract/);
+  await assert.rejects(run({ path: '/receipt.json', profile: '--other' }), /Unknown/);
 });
 
 test('a method command is bound to one file and version', () => {

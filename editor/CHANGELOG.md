@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- Added Rattle 0.4.0 proof review commands for expanding and explaining rules and checking a saved baseline. An edit retires the old result.
+- Added completions, navigation, hints and suggested edits for reusable proofs, required cases, precise failures, keyed renewals and named client replies.
 - Expanded the bundled SDK 30.1.0 reference to 584 method signatures, including generated token specifications and value constructors.
 - Added hover help for imports, patterns, macros and library methods with ambiguous receivers. Attribute completion now includes contract traits, argument builders and crate names.
 

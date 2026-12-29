@@ -328,7 +328,16 @@ async function proofs() {
   assert.equal(await command('rattle.verify'), 'verified');
   assert.equal(counter.document.isDirty, false);
   const report = await verificationReport('All functions verified.');
+  assert.equal(await command('rattle.explain'), 'verified');
+  const scope = await verificationReport('Proof scope');
+  assert.match(scope, /Expanded obligations/);
   assert.ok(report.includes('read_count(COUNT) applied') && report.includes('read_count(GUARDED) applied'));
+  assert.ok(await counter.edit(edit => edit.insert(new Position(0, 0), '// pending change\n')));
+  const invalidated = await verificationReport('The previous result is out of date.');
+  assert.doesNotMatch(invalidated, /All functions verified|Proof scope/);
+  await command('undo');
+  assert.equal(counter.document.isDirty, false);
+  console.log('PASS  Editing a verified buffer clears the previous result immediately');
   const wrong = await open('wrong.rt');
   await eventually('well-typed negative example', async () => {
     const items = await command('vscode.executeDocumentSymbolProvider', wrong.document.uri);

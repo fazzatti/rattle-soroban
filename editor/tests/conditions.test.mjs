@@ -53,7 +53,7 @@ test('off mode does not attach text even on an active rule', () => {
   assert.deepEqual(decorations(pane(2), hints, 'off'), []);
 });
 
-function setup(t) {
+function setup(t, warn = assert.fail) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const context = { subscriptions: [] };
   const editor = pane(1);
@@ -89,10 +89,36 @@ function setup(t) {
     window, workspace, DecorationRangeBehavior: { ClosedClosed: 0 },
     ThemeColor: class { constructor(id) { this.id = id; } },
   };
-  registerConditions(context, api, client, { warn: assert.fail });
+  registerConditions(context, api, client, { warn });
   t.after(() => context.subscriptions.forEach(d => d.dispose()));
   return { window, editor, changes, config, client, requests };
 }
+
+test('a hidden contract drops pending diagnostics and only the current failure is logged', async t => {
+  const log = [];
+  const { editor, window, changes, client } = setup(t, (...args) => log.push(args));
+  const error = new Error('worker stopped');
+  client.sendRequest = async () => { throw error; };
+  t.mock.timers.tick(200);
+  window.visibleTextEditors = [];
+  changes.visible();
+  await Promise.resolve();
+  assert.deepEqual(log, []);
+  window.visibleTextEditors = [editor];
+  changes.visible();
+  t.mock.timers.tick(200);
+  await Promise.resolve();
+  assert.deepEqual(log, [['Could not load condition hints', error]]);
+  assert.deepEqual(editor.shown, []);
+});
+
+test('moving to another language or closing a pending buffer never requests hints', t => {
+  const { editor, changes, requests } = setup(t);
+  changes.selection({ textEditor: { document: { languageId: 'rust' } } });
+  editor.document.isClosed = true;
+  t.mock.timers.tick(200);
+  assert.deepEqual(requests, []);
+});
 
 test('caret movement reuses the checked buffer and theme color without a new request', async t => {
   const { editor, requests, changes } = setup(t);

@@ -18,7 +18,7 @@ stellar plugin ls
 stellar rattle --version
 ```
 
-Look for `rattle` in the list and `rattle-soroban 0.3.0` in the version
+Look for `rattle` in the list and `rattle-soroban 0.4.0` in the version
 output. If discovery fails, check `command -v stellar-rattle`. The plugin
 uses the compiler beside it first, then `rattle-soroban` on `PATH`.
 
@@ -65,7 +65,7 @@ above the method in VS Code. See [what a focused proof covers](../compiler/READM
 | --- | --- |
 | `stellar rattle verify` | Check the source model and the generated Wasm without writing a module. |
 | `stellar rattle verify contract.rt --function hello` | Check `hello` and its local calls. Leave every artifact unchanged. |
-| `stellar rattle build --smt-dir out/proof` | Run both checks and save the verified module and proof inputs. |
+| `stellar rattle build --smt-dir out/proof` | Run both checks and save the verified module and proof inputs in a new or empty directory. |
 | `stellar rattle verify out/proof/spec.json out/contract.wasm` | Replay the Wasm check on those two files. |
 | `stellar rattle build --unverified` | Compile to `out/unverified/contract.wasm` without either proof. |
 | `stellar rattle client out/contract.wasm --name GreetingClient` | Print typed declarations for calling the contract. |
@@ -76,6 +76,24 @@ combined, the plugin selects it. Otherwise pass the path, for example
 `stellar rattle build rattle/vault.rt`. Use `--verbose` to see the
 individual proof stages. See the [compiler CLI](../compiler/README.md#compiler-cli)
 for options and output paths.
+
+## Review a proof
+
+With the 0.4.0 plugin and matching compiler on `PATH`, try the
+[review exercise](../examples/proof-review/) from the repository root.
+
+```sh
+session=$(mktemp -d)
+stellar rattle verify examples/proof-review/echo.rt --expand --explain --smt-dir "$session/base"
+stellar rattle verify examples/proof-review/stronger.rt --compare "$session/base/receipt.json"
+stellar rattle verify examples/sep41/token.rt --profile sep41@0.5.2
+stellar rattle verify-linked examples/regulated-vault.toml
+```
+
+For a failed proof, pass `--counterexample new.json` to `verify`, then
+`stellar rattle replay-case file.rt new.json`. A successful replay
+reproduces the failure. See the [verification guide](../compiler/verification.md)
+for the exact scope and limitations.
 
 ## Keep the Rust SDK crate
 

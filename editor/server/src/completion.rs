@@ -347,6 +347,13 @@ impl Suggestions<'_> {
             if rule == "ensures" {
                 self.add("result", Item::VARIABLE, "Returned value");
                 self.callable(
+                    "live_until",
+                    Item::FUNCTION,
+                    "live_until(Table[key]) -> u32",
+                    true,
+                    "Observe a live entry's inclusive last ledger.",
+                );
+                self.callable(
                     "old",
                     Item::FUNCTION,
                     "old(expression)",
@@ -358,7 +365,7 @@ impl Suggestions<'_> {
                     Item::FUNCTION,
                     "response(index)",
                     true,
-                    "Result of a declared external call, starting at index zero.",
+                    "Use a call label or a zero-based index. The call must execute on this path.",
                 );
             }
             if matches!(rule, "reads" | "modifies" | "requires_auth") {
@@ -423,6 +430,32 @@ impl Suggestions<'_> {
         let doc = self.document;
         let s = &doc.src;
         let prev = |distance| i.checked_sub(distance).map_or("", |j| s.word(j));
+        if prev(1) == "(" && prev(2) == "response" {
+            for label in doc.labels(i).filter(|j| *j < i) {
+                self.add(
+                    s.word(label),
+                    Item::VARIABLE,
+                    doc.reply_type(label).unwrap_or("Named external reply"),
+                );
+            }
+            return;
+        }
+        if prev(1) == ":" && prev(2) == ":" {
+            for &(family, id, args, help) in crate::proofs::LIBRARY {
+                if family == prev(3) {
+                    self.callable(
+                        id,
+                        Item::FUNCTION,
+                        &format!("{family}::{id}({args})"),
+                        true,
+                        help,
+                    );
+                }
+            }
+            if !self.items.is_empty() {
+                return;
+            }
+        }
         if let Some(module) = crate::imports::module(s, i) {
             self.imports(module);
             return;

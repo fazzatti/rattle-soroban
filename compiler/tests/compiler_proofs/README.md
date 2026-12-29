@@ -111,6 +111,23 @@ initializer. An escaping array, a mutable window or a different private
 representation can still use host objects. Raw handle numbering in
 arbitrary Rust code is outside this proof.
 
+## Contract errors and lifetimes
+
+[Error priority](verification.rs) checks the final instruction stream
+under both optimization goals. It uses independent symbolic SDK words for
+two inputs, computes the expected tag, first discriminant and success value,
+then asks for a disagreement. Swapping two guards must produce a model.
+
+[Keyed TTL](ttl.rs) compares a mandatory request with the corresponding
+permission-only program. The emitted bytes must agree. The check separates
+a raw storage domain, encoded key and both tagged ledger counts. A different
+threshold or reversed arguments must be observable. The deadline cases
+exercise inclusive comparison and checked subtraction.
+
+These checks complement the higher-level [contract laws](../../verification.md).
+They target the named kernels. The instruction reader does not consume
+the contract's proof declarations.
+
 ## What the solver checks
 
 Consider a contract method whose body is `a.checked_add(b)` on two `u32`

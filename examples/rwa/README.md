@@ -104,6 +104,31 @@ Older contracts' permanent retirement records remain in force.
 
 ## What the contracts check
 
+Try these local checks from this directory. They use the 0.4.0 compiler.
+
+```sh
+rattle-soroban verify policy.rt --function verify_identity --expand --explain
+rattle-soroban verify rwa.rt --function batch_transfer --explain
+rattle-soroban verify-linked ../regulated-vault.toml
+```
+
+A grant lasts through its final ledger. A holder's eligibility instead ends
+at the specified Unix second. The [policy](policy.rt) requires witnesses
+before, at and after expiration and across a UTC day boundary. The
+[asset](rwa.rt) proves supply conservation, matching allowance and expiry
+entries and bounds on locked funds at successful method boundaries.
+See [the batch proof](../../compiler/verification.md#regulated-assets-and-batches)
+and [the linked settlement](../../compiler/verification.md#link-the-regulated-vault).
+
+Try `rattle-soroban verify rwa.rt --function transfer --expand --explain`.
+`muxed_zero` distinguishes a present ID of zero from no ID. `pause_first`
+asks for the pause error even when the sender is frozen. `beyond_free`
+uses a balance of 12 and a lock of 9. A normal transfer of 4 fails.
+Compare `release_two` in `forced_transfer`, where an authorized transfer
+of 5 can release 2 locked units. In `recover_balance`, `response(recovery)`
+names the requested identity lookup. Its value remains conditional on the
+external contract.
+
 For a standard transfer the sender signs. The token checks both identities,
 rejects muxed destinations, updates the two balances and calls the policy
 with their previous values. A self-transfer keeps the balance unchanged.

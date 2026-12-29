@@ -114,8 +114,23 @@ impl Execution<'_> {
     // Prefer a successful call on empty storage to an unrelated boundary
     // trap. If no such witness exists use a successful call, then the
     // original model (a precondition may promise an impossible success).
-    pub(super) fn counterexample(&self, solver: &Solver, focused: bool) -> String {
+    pub(super) fn counterexample(&self, solver: &Solver, focused: bool, hash: &str) -> Violation {
         let original = solver.get_model().unwrap();
+        // A failed property is easier to interpret on the author's own
+        // example. Only refine a known SAT violation. A miss or timeout
+        // cannot change its status or replace the original counterexample.
+        for (_, condition) in self.witnesses[self.success_cases.clone()]
+            .iter()
+            .rev()
+            .take(3)
+        {
+            let mut short = z3::Params::new();
+            short.set_u32("timeout", 250);
+            solver.set_params(&short).unwrap();
+            if solver.check_assumptions(std::slice::from_ref(condition)) == SatResult::Sat {
+                return self.violation(&solver.get_model().unwrap(), focused, hash);
+            }
+        }
         let reachable = all(&[all(&self.guards), all(&self.premises)]);
         let mut empty = vec![reachable.clone()];
         for e in &self.effects {
@@ -130,17 +145,62 @@ impl Execution<'_> {
         // Rechecking it with assumptions can force an expensive switch to
         // incremental solving on a problem we have just finished.
         if Counterexample::new(&original).holds(&all(&empty)) {
-            return self.describe(&original, focused);
+            return self.violation(&original, focused, hash);
         }
         if solver.check_assumptions(&empty) == SatResult::Sat
             || empty.len() > 1 && solver.check_assumptions(&[reachable]) == SatResult::Sat
         {
-            return self.describe(&solver.get_model().unwrap(), focused);
+            return self.violation(&solver.get_model().unwrap(), focused, hash);
         }
-        self.describe(&original, focused)
+        self.violation(&original, focused, hash)
     }
 
-    fn describe(&self, model: &Model, focused: bool) -> String {
+    fn details(&self, model: &Model, v: &Value) -> String {
+        if let Some(x) = display(model, &v.ty, &v.raw) {
+            return x;
+        }
+        let words = self
+            .parts(v)
+            .into_iter()
+            .filter_map(|(id, t, word)| display(model, &t, &word).map(|n| format!("{id} = {n}")))
+            .collect::<Vec<_>>();
+        if words.is_empty() {
+            format!("{:?} #{}", v.ty, model.eval(&v.raw, true).unwrap())
+        } else {
+            words.join(", ")
+        }
+    }
+
+    fn context(&self, model: &Model, out: &mut Counterexample<'_>) {
+        for (name, title) in [
+            ("get_ledger_sequence", "Ledger"),
+            ("get_ledger_timestamp", "Timestamp"),
+            ("get_max_live_until_ledger", "Maximum live ledger"),
+        ] {
+            if !self.environment.contains(name) {
+                continue;
+            }
+            let word = Int::new_const(name);
+            if let Some(value) = model.eval(&word, false).and_then(|v| v.as_u64()) {
+                out.value(title, value);
+            }
+        }
+        let mut replies = self.responses.iter();
+        for effect in &self.effects {
+            if let Op::External(c) = &effect.op {
+                let reply = replies.next().unwrap();
+                if out.holds(&effect.active) && out.holds(&all(&self.guards[..effect.prefix])) {
+                    let id = c.method.as_deref().unwrap_or("dynamic call");
+                    out.value(
+                        format!("Symbolic reply to {id}"),
+                        self.details(model, reply),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn describe(&self, model: &Model, focused: bool) -> String {
         let name = &self.method.name;
         let defs = &self.program.defs;
         let mut out = Counterexample::new(model);
@@ -166,7 +226,7 @@ impl Execution<'_> {
         let active = self
             .effects
             .iter()
-            .filter(|e| out.holds(&e.active))
+            .filter(|e| out.holds(&e.active) && out.holds(&all(&self.guards[..e.prefix])))
             .collect::<Vec<_>>();
         let auth = active
             .iter()
@@ -182,6 +242,7 @@ impl Execution<'_> {
             }
         }
 
+        self.context(model, &mut out);
         if let Some(index) = self.item {
             let base = defs.functions[name].args.len();
             let v = &self.args[base];
@@ -203,20 +264,51 @@ impl Execution<'_> {
         let mut writes = 0;
         let mut final_values = BTreeMap::new();
         let mut events = vec![];
-        for e in active {
+        let observed = self
+            .spec_reads
+            .iter()
+            .filter(|e| out.holds(&e.active))
+            .collect::<Vec<_>>();
+        for e in active.into_iter().chain(observed) {
             match &e.op {
                 Op::Storage(key, op) => {
                     let slot = &defs.storage[key];
                     if matches!(op.as_str(), "set" | "remove") {
                         writes += 1;
                     }
-                    // Do not merge entries of an indexed family in a single
-                    // row. The exact affected key is in the frame diagnostic.
-                    if !slot.keys.is_empty() {
+                    let keys = &e.args[..slot.keys.len()];
+                    let mut label = self.storage_label(key).to_owned();
+                    if !keys.is_empty() {
+                        let names = keys
+                            .iter()
+                            .map(|k| self.details(model, k))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        label = format!("{label}[{names}]");
+                        if seen.insert(label.clone()) {
+                            let present = function(&format!("has_{key}"), keys).eq(1);
+                            let initial = if out.holds(&present) {
+                                self.details(
+                                    model,
+                                    &Value::atom(
+                                        slot.value.clone(),
+                                        function(&format!("initial_{key}"), keys),
+                                    ),
+                                )
+                            } else {
+                                "absent".into()
+                            };
+                            out.value(format!("Initial {label}"), initial);
+                        }
+                        if op == "set" {
+                            let value = self.details(model, &e.args[keys.len()]);
+                            final_values.insert(label, Some(value));
+                        } else if op == "remove" {
+                            final_values.insert(label, Some("absent".into()));
+                        }
                         continue;
                     }
-                    let label = self.storage_label(key);
-                    let first = seen.insert(key);
+                    let first = seen.insert(label.clone());
                     match op.as_str() {
                         "set" => {
                             let value = &e.args[0];
@@ -267,6 +359,25 @@ impl Execution<'_> {
                 if failed.origin != Origin::Rule(i) {
                     continue;
                 }
+                // A generated guarded equality uses a short-circuit
+                // disjunction. When it fails, its right side was reached.
+                // A direct result equality already has the dedicated
+                // expected and actual result rows below.
+                if rule.applied.is_some()
+                    && !matches!(rule.condition.first(), Some(Step::Result))
+                    && !out.holds(&claim.test())
+                {
+                    let equality = match &*claim.term {
+                        Term::Binary(op, _, right) if op == "||" => right,
+                        _ => claim,
+                    };
+                    if let Term::Binary(op, actual, expected) = &*equality.term {
+                        if op == "==" {
+                            out.value("Equality left side", self.details(model, actual));
+                            out.value("Equality right side", self.details(model, expected));
+                        }
+                    }
+                }
                 if let Term::Binary(op, a, b) = claim.term.as_ref() {
                     if op == "=="
                         && matches!(rule.condition.first(), Some(Step::Result))
@@ -296,7 +407,20 @@ impl Execution<'_> {
                 out.value(format!("Event {id}"), text)
             }
         } else {
-            out.value("Actual result", "trap")
+            let code = self
+                .failures
+                .iter()
+                .find(|f| out.holds(&f.active) && out.holds(&all(&self.guards[..f.prefix])))
+                .and_then(|f| model.eval(&f.word, true)?.as_u64())
+                .filter(|word| *word as u32 == 3);
+            if let Some(code) = code {
+                out.value("Actual result", format!("contract error {}", code >> 32));
+            } else {
+                out.value("Actual result", "trap")
+            }
+            if writes > 0 {
+                out.value("Attempted writes before rollback", writes);
+            }
         }
         out.render(name)
     }

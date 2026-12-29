@@ -18,8 +18,23 @@ pub const CLAUSES: &[Clause] = &[
         help: "Include a named group of verification conditions here. The compiler checks all its clauses in this method and adds no runtime call.",
     },
     Clause {
+        name: "cover",
+        scope: "Require a feasible execution for this case",
+        help: "Require a feasible success under all preconditions and guards, or add => Error::Case to witness the first refusal. Each case has its own witness.",
+    },
+    Clause {
+        name: "rejects",
+        scope: "Each case must return its stated first contract error",
+        help: "Write disjoint entry predicates followed by => Error::Case. Each must be reachable. With requires, account for the entire input domain.",
+    },
+    Clause {
+        name: "renews",
+        scope: "Must request these lifetime extensions in order",
+        help: "Require exact keyed extension requests on successful paths. Use live_until(entry) for the inclusive final ledger.",
+    },
+    Clause {
         name: "requires",
-        scope: "The proof assumes this condition on entry",
+        scope: "The method must succeed in the joint entry domain",
         help: "Precondition. Describes the domain where the method must succeed. It does not add a runtime guard.",
     },
     Clause {
@@ -227,6 +242,17 @@ pub fn blocks(src: &Source, fns: &[Function], groups: &[Group]) -> Vec<(u32, u32
             let end = src.position(src.end(close)).line;
             if start < end {
                 spans.push((start, end));
+            }
+        }
+    }
+    for kw in 0..src.tokens.len() {
+        if src.word(kw) == "invariant" && src.word(kw + 1) == "{" {
+            if let Some(close) = src.pair(kw + 1) {
+                let start = src.position(src.start(kw)).line;
+                let end = src.position(src.end(close)).line;
+                if start < end {
+                    spans.push((start, end));
+                }
             }
         }
     }

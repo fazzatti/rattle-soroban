@@ -5,7 +5,7 @@ ID_FILE ?= out/contract-id.txt
 build:
 	@set -e; for name in $(MODULES) $(CONTRACT); do \
 		proof=out/proof; if [ "$$name" != "$(CONTRACT)" ]; then proof=out/proof-$$name; fi; \
-		$(RATTLE) build "$$name.rt" --smt-dir "$$proof" $(if $(filter 1,$(VERBOSE)),--verbose); \
+		bash ../build.sh "$$name" "$$proof" "$(VERBOSE)" $(RATTLE); \
 	done
 
 build-unverified:

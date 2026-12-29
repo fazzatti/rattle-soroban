@@ -94,6 +94,29 @@ The rules constrain authorization, storage keys, exact token calls, changes to s
 
 The [host tests](../../compiler/tests/host/tests/vault/) execute the Wasm against a Stellar Asset Contract. The [OpenZeppelin tests](../../compiler/tests/README.md#openzeppelin-contracts) also compare rounding after a donation and a deposit and withdrawal cycle.
 
+### Check the quote and the settlement
+
+Run from this directory with the 0.4.0 compiler on `PATH`.
+
+```sh
+rattle-soroban verify vault.rt --function preview_deposit --expand --explain
+rattle-soroban verify vault.rt --function redeem --explain
+rattle-soroban verify-linked ../regulated-vault.toml
+```
+
+Look for `empty` and `donated` in `preview_deposit`. With zero supply
+and one virtual share, depositing one asset produces one share in an empty
+pool and zero after a one-unit donation. A limit and a price can come from
+different balance calls. The [rounding laws](../../compiler/verification.md#state-the-rounding-direction)
+bind each direction to its actual quote. The global share invariant and
+paired grant entries have separate preservation obligations.
+
+The last command checks the [pinned regulated asset scenario](../../compiler/verification.md#link-the-regulated-vault)
+offline. Bob's redemption fails first because he lacks eligibility and
+then because his country is disallowed. Both failures restore the shares.
+After valid enrollment, the same request settles exactly once under the
+listed assumptions. The command operates entirely on local inputs.
+
 ## Use participation units as the asset
 
 You can also connect two Rattle contracts. First complete the [RWA issuance walkthrough](../rwa/README.md#issue-and-transfer-units-on-testnet). Leave Alice enrolled with two or more unlocked TPU and the token unpaused. Start in `examples/vault/`.

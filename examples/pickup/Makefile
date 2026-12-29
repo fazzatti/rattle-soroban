@@ -4,7 +4,7 @@ SDK_TOOLCHAIN ?= 1.96.0
 .PHONY: build inspect demo replay
 
 build:
-	$(RATTLE) build pickup.rt --smt-dir out/proof -o out/pickup.wasm $(if $(filter 1,$(VERBOSE)),--verbose)
+	@bash ../build.sh pickup out/proof "$(VERBOSE)" $(RATTLE)
 
 inspect:
 	stellar contract info interface --wasm out/pickup.wasm

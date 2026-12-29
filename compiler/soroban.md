@@ -1856,6 +1856,12 @@ It needs no authorization. Keep the format string in `log!` literal.
 
 ## Specifications
 
+The [0.4.0 verification guide](verification.md) shows how to compose
+typed token rules, name client replies, require specific errors, cover
+boundary cases and check module-level invariants. These constructs exist
+only in proof code. Use `--expand --explain` to inspect the resulting
+conditions and their assumptions.
+
 In [VS Code](../editor/#read-and-fold-conditions), place the cursor on a
 clause for an inline explanation. Hover over its keyword for details.
 **Rattle: Toggle Conditions Here** collapses just this section.
@@ -1884,7 +1890,13 @@ zero. Keep the option when a missing entry must differ from a stored zero.
 | `modifies { persistent[DataKey::Balance(who)] }` | Permit writes, removals and lifetime changes only on the listed keys. Omission forbids changes. |
 | `modifies { env.storage().persistent().extend_ttl(&key, 100, 200) }` | Permit just this lifetime extension. A write or removal on the same key fails verification. |
 | `requires_auth { owner }` | Request authorization from this address before writes, events or external calls. To bind arguments, use `owner.require_auth_for_args(args)` in both the rule and the body. |
-| `calls { token::balance(asset, owner) }` | Require this target, method and argument list. `response(0)` names the result of the first declared call. |
+| `calls { quote: token::balance(asset, owner) }` | Require this target, method and argument list. Use `response(quote)`, or `response(0)` for the first call. |
+| `renews { Balance[id].extend_ttl(3, 6) }` | Permit and require this exact keyed extension request on success. |
+| `ensures { live_until(Balance[id]) >= deadline }` | Check the absolute live ledger of a present entry. |
+| `rejects { n < 0 => Error::Negative }` | Check the first contract error on a disjoint, feasible input region. |
+| `cover { positive: n > 0 && result > 0 }` | Require a defined modeled success with these initial inputs and this result. |
+| `cover { negative: n < 0 => Error::Negative }` | Require a concrete model of a refusal with that first error. |
+| `apply { fungible::move_exact(Balance, from, to, n) }` | Import `rattle::proof::fungible` and apply the exact transfer law and key restrictions. |
 | `emits { Paid(owner, amount) }` | Require this declared event and its field values, in declaration order. |
 | `validates { env.crypto().ed25519_verify(&key, &payload, &sig) }` | Require a signature check with these arguments. |
 | `authorizes { env.authorize_as_current_contract(entries) }` | Require this nested authorization request. |
@@ -1894,7 +1906,9 @@ A getter can refresh the lifetime of a live record while leaving its value
 alone. Write the exact `extend_ttl` or `extend_ttl_with_limits` call in
 `modifies` to limit the permission to that key, storage class and set of
 arguments. This permits a conditional refresh. It does not require the
-refresh to run or prove when the host will archive an entry. For instance
+refresh to run or prove when the host will archive an entry. To make the
+request mandatory and check its effect on the deadline, use
+[`renews` and `live_until`](verification.md#require-a-renewal). For instance
 and code lifetimes, use `uses`. See [the storage pair](tests/parity/state/contract.rt)
 and the [vault balance query](../examples/vault/vault.rt).
 
@@ -2119,7 +2133,8 @@ shows how to describe the success and overflow cases separately.
   Declare `reads`, `modifies` and `uses` at most once each per phase.
   An extra declaration cannot widen an earlier permission.
 - Groups must be nonempty and defined in the same file. Apply one group
-  per clause. A group cannot apply another group. Keep rules for a
+  per clause. A group can apply an imported built-in law. It cannot
+  apply another user-defined group. Keep rules for a
   [terminal vector loop](#verifying-a-vector-loop) inline.
 
 Groups add no exports, storage keys, runtime checks or Wasm instructions.
@@ -4494,6 +4509,9 @@ calls { if amount > 0 { token::balance(asset, owner) } }
 ensures { result == (if amount > 0 { response(0) } else { 0 }) }
 ```
 
+You can [name a reply](verification.md#name-a-quote) in a `calls` list.
+Refer to an earlier `quote: token::balance(asset, owner)` with
+`response(quote)`. The same availability checks apply to positional replies.
 A later call still uses `response(1)` when the first is skipped. A `calls`
 or `emits` condition can depend on an earlier response or on `result`. The
 verifier checks whether the call actually ran on each path that reads its
@@ -5094,7 +5112,10 @@ A [per-function check](README.md#verify-one-function) starts at one public
 entry. It keeps local helper bodies in the proof and checks the independent
 obligations of reachable public entries. An external client call checks the
 caller’s declared effects and how it handles the response. Proving the
-callee requires its own source and specification.
+callee requires its own source and specification. The
+[linked vault scenario](verification.md#link-the-regulated-vault) also
+checks the composition of three pinned artifacts. Its conclusions are
+specific to the roles, initial state and transaction sequence in that profile.
 
 1. The [source projection](src/soroban/proof/projection.rs) emits total functions for Rattle and AnTT. It handles scalar equalities up to 128 bits, selected arithmetic and structural checks on effects. If both operands are known to be `Some`, it compares the values inside. Returning a stored value unmodified with `if let Some` and a literal fallback uses the same input as `unwrap_or`. Arithmetic in a branch still has its own obligation. The projection separates equalities joined by `&&` so each can be proved independently. For a rule such as `a == b || Balance[a] == old(Balance[a]) - n`, the arithmetic check evaluates the debit under distinct address keys. A separate `a != b || Balance[a] == old(Balance[a])` checks self-transfers. The projection specializes up to eight such address comparisons per phase. For up to eight branch tests comparing a single unsigned argument with small integer constants, it [partitions the domain](src/soroban/proof/projection/paths.rs) at those constants. This lets the body and a postcondition use different tests for the same interval. When selecting a variant leaves a comparison between two unsigned payloads, it can split that case again into less, equal and greater. It identifies the payloads only on the equality branch. When an exact input ordering makes a precondition false, that ordering contributes no postcondition claim. A symbolic condition that cannot be decided keeps the ordering in the model. The [partition tests](tests/internal/paths.rs) include a symbolic check of the covered inputs. It keeps general disjunctions intact for the Wasm check. External values and unsupported numeric subexpressions become parameters. Inspect `model.rt` for the exact obligations.
 2. The [Wasm decoder](src/soroban/backend/lift.rs) reconstructs the canonical bytes, rejects any mismatch and reads the actual method instructions. It interprets validated helper calls using the compiler's models. The [Z3 pass](src/soroban/proof/) checks typed guards, checked arithmetic including wide integers, aliases, postconditions and effect arguments on bounded paths. For a [terminal vector loop](#verifying-a-vector-loop), it checks the entry and the transition for an arbitrary item.

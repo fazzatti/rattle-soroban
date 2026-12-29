@@ -2,8 +2,8 @@
 
 Start with a local proof. The shipping demo runs a full client sequence locally. The examples with Testnet scripts also support deployment.
 
-Each example defines a contract struct, uses `#[contractimpl]` for its
-methods and takes `Env` where it needs a host service. The
+Most examples define a contract struct, use `#[contractimpl]` for their
+methods and take `Env` where they need a host service. The
 [language guide](../compiler/soroban.md#read-a-contract) walks through the
 syntax and shows how Rattle rules fit into a method.
 
@@ -36,6 +36,7 @@ check the expected results on the Soroban host.
 | --- | --- |
 | [Hello World](hello-world/) | Prove the exact string a function returns. |
 | [Verified counter](verified-counter/) | [Share two rules between getters](verified-counter/README.md#reuse-conditions), then compare public and owner-only writes and check the event. |
+| [Workshop](workshop/) | Share voting rules, verify a booking total and name replies from attendance lists. Compare a refactor and replay an incorrect update locally. |
 | [Timed pickup](pickup/) | Hold a token payment, claim before its deadline or refund the sender from the cutoff onward. Exercise both paths locally. |
 | [Workshop credits](credits/) | Use the standard token client to transfer, approve, spend and burn a fixed local supply. |
 | [Verified SEP-41 token](sep41/) | Compare a fixed-issuance token with OpenZeppelin Rust, inspect automatic build metadata and public docs, and replay matched Testnet receipts. |
@@ -60,6 +61,25 @@ code `5`. [Ticket redemption](../compiler/tests/parity/tickets/lib.rs)
 demonstrates private variants and [settlement by account](../compiler/tests/parity/indexing/lib.rs)
 combines repeated keys in sorted order. These routines use temporary
 values. None writes to the ledger.
+
+## Verification tour
+
+Start with [a change review](proof-review/) and run the two commands
+that reproduce a failing case. Then follow one of these paths.
+
+| Question | Where to look |
+| --- | --- |
+| Can a delegate skip an allowance debit on a self-transfer? | [Fixed-issuance token](sep41/#review-the-proof) |
+| Whose balance was used for the price and which way did it round? | [Vault](vault/#what-verification-covers) |
+| Does an identity expire at the last ledger or the last second? | [Regulated units](rwa/#what-the-contracts-check) |
+| Can a transfer leave a live approval or a stale index? | [Collectible](collectible/#verify-ownership-and-enumeration) |
+| Does a refused redemption cost the holder any shares? | [Linked vault, asset and policy](../compiler/verification.md#link-the-regulated-vault) |
+
+See the [language and evidence guide](../compiler/verification.md) for
+the distinction between a contract proof and a host comparison.
+Run [`make verify-examples`](../compiler/tests/#soroban-verification) from
+the repository root to verify both code generation modes and replay
+the five modules and the linked scenario locally.
 
 ## Requirements
 
@@ -137,6 +157,10 @@ make build
 ```
 
 Look for `All functions verified.` The vault build writes `out/vault.wasm` and saves its proof inputs under `out/proof/`. No Stellar identity or network connection is needed after compiler setup.
+When you repeat a verified example build, the [build helper](build.sh)
+uses fresh output paths. On success, it keeps the earlier module and
+proof together under `out/<name>-build.*` and prints the directory.
+Review bundles can contain source and concrete inputs. Keep them private.
 
 | Command | Result |
 | --- | --- |

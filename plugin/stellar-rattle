@@ -21,11 +21,16 @@ Rattle contracts for Stellar
                                             Verify one entry and its local calls
   stellar rattle verify <spec.json> <file.wasm>
                                              Recheck Wasm against saved rules
+  stellar rattle verify-linked <manifest.toml> [--smt-dir dir]
+                                             Check the regulated vault and its dependencies
+  stellar rattle replay-case <file.rt> <case.json> [--host-test file.rs]
+                                             Reproduce a failing model
   stellar rattle client <file.wasm> [--name Client]
   stellar rattle interface <file.wasm> [--name Interface]
 
-Build and verify accept --verbose. Omit the file when this directory
-or its rattle/ subdirectory contains a single .rt file.
+Build and verify accept --verbose, --expand, --explain, --compare receipt.json,
+--profile sep41@0.5.2 and --counterexample case.json. Omit the source file
+when this directory or its rattle/ subdirectory contains a single .rt file.
 HELP
 }
 
@@ -76,7 +81,7 @@ PROJECT
 action=${1:---help}
 case "$action" in
     --help|-h|help) usage; exit 0 ;;
-    new|build|build-sdk|inspect-sdk|verify|client|interface|migrate|--version|-V) shift ;;
+    new|build|build-sdk|inspect-sdk|verify|verify-linked|replay-case|client|interface|migrate|--version|-V) shift ;;
     *) usage >&2; exit 1 ;;
 esac
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
@@ -96,7 +101,7 @@ if [[ $action == build || $action == verify ]]; then
     for value in "$@"; do
         if $next_is_value; then next_is_value=false; continue; fi
         case "$value" in
-            -o|--smt-dir|--function) next_is_value=true ;;
+            -o|--smt-dir|--function|--compare|--counterexample|--profile|--optimize-for) next_is_value=true ;;
             *.rt|*.json|*.wasm) exec "$compiler" "$action" "$@" ;;
         esac
     done

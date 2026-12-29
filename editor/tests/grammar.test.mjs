@@ -22,6 +22,16 @@ const grammar = await registry.loadGrammar('source.rattle');
 
 const verification = await registry.loadGrammar('text.rattle-verification');
 
+test('proof-only syntax stays distinct from executable calls and identifiers', () => {
+  for (const name of ['cover', 'rejects', 'renews', 'invariant']) {
+    assert.ok(scopes(name + ' { true }', name).includes('keyword.control.verification.rattle'));
+    assert.ok(!scopes('let ' + name + ' = 0;', name).includes('keyword.control.verification.rattle'));
+  }
+  for (const name of ['sum', 'live_until', 'keys', 'burned', 'response']) {
+    assert.ok(scopes(name + '(Balance)', name).includes('support.function.verification.rattle'));
+  }
+});
+
 function scopes(code, word, syntax = grammar) {
   let stack = tm.INITIAL;
   for (const line of code.split('\n')) {

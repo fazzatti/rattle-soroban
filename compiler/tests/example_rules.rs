@@ -16,7 +16,7 @@ fn recovery_cannot_ignore_the_approved_replacement() {
         .to_string();
     assert!(error.contains("recover_balance"), "{error}");
     assert!(
-        error.contains("response(1).unwrap() == new_account"),
+        error.contains("response(recovery).unwrap() == new_account"),
         "{error}"
     );
 }
@@ -93,7 +93,7 @@ fn a_positive_deposit_cannot_issue_an_extra_share() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("deposit"), "{error}");
-    assert!(error.contains("result as I256"), "{error}");
+    assert!(error.contains("vault::deposit_floor"), "{error}");
 }
 
 #[test]

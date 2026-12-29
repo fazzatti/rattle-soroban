@@ -1,6 +1,12 @@
 use super::*;
 use z3::{Params, Solver};
 
+#[derive(Debug)]
+pub(super) struct Proof {
+    pub query: String,
+    pub cases: Vec<serde_json::Value>,
+}
+
 // Induction checks report errors through the compiler's source
 // diagnostics. Preserve the solver's reason, including unknown/timeouts.
 pub(super) fn explain(error: Box<dyn std::error::Error>) -> String {
@@ -244,12 +250,41 @@ impl Execution<'_> {
         Ok(())
     }
 
+    fn record_case(
+        &self,
+        probe: &Solver,
+        hash: &str,
+        name: &str,
+        case: &str,
+        goal: &Bool,
+    ) -> crate::verifier::Result<serde_json::Value> {
+        let model = probe.get_model().unwrap();
+        // The fast path may have substituted a concrete input. Replay
+        // the original goal as well as that strengthened candidate.
+        let mut assertions = probe.get_assertions();
+        assertions.extend(self.domain.iter().cloned());
+        assertions.push(goal.clone());
+        let inputs = self.program.defs.functions[&self.method.name]
+            .args
+            .iter()
+            .zip(&self.args)
+            .map(|((id, _), v)| {
+                let observed = model.eval(&v.raw, true).unwrap();
+                assertions.push(v.raw.eq(&observed));
+                (id.clone(), observed.to_string())
+            })
+            .collect::<BTreeMap<_, _>>();
+        let smt =
+            archive(&assertions, hash, name, false)?.replacen(" counterexample,", " witness,", 1);
+        Ok(serde_json::json!({"label":case,"arguments":inputs,"expect":"sat","query":smt}))
+    }
+
     pub(super) fn prove(
         &self,
         hash: &str,
         focused: bool,
         record: bool,
-    ) -> crate::verifier::Result<String> {
+    ) -> crate::verifier::Result<Proof> {
         use crate::verifier::satisfiable;
         let label = &self.method.name;
         let reachable = all(&[all(&self.premises), all(&self.guards)]);
@@ -284,7 +319,7 @@ impl Execution<'_> {
             .filter(|v| v.ty == Ty::Bool)
             .map(|v| &v.raw)
             .collect::<Vec<_>>();
-        let mut witness = false;
+        let mut witness = None;
         // Vary small scalar inputs to exercise a boundary and the cases
         // on either side. Skip duplicate probes for collection-only calls.
         // Small integers have three zero bytes as u32. None can be a
@@ -323,7 +358,7 @@ impl Execution<'_> {
             // Read the original terms in the very same model. Without
             // these equations the substitutions above would leave their
             // input symbols unconstrained during the table check.
-            if !self.lookups.reads.is_empty() {
+            if record || !self.lookups.reads.is_empty() {
                 for (arg, word) in constants {
                     example.assert(arg.eq(word));
                 }
@@ -332,20 +367,22 @@ impl Execution<'_> {
             fast.set_u32("timeout", 100);
             example.set_params(&fast)?;
             if self.lookups.confirm(&example, label, None)? {
-                witness = true;
+                witness = Some(example);
                 break;
             }
         }
-        if !witness
-            && !self
-                .lookups
-                .reachable(&solver(&self.domain, &reachable)?, label)?
-        {
-            return Err(format!(
-                "  ✗ {label:<20}  No successful execution satisfies the guards and preconditions"
-            )
-            .into());
-        }
+        let witness = match witness {
+            Some(probe) => probe,
+            None => {
+                let probe = solver(&self.domain, &reachable)?;
+                if !self.lookups.reachable(&probe, label)? {
+                    return Err(format!(
+                        "  ✗ {label:<20}  No successful execution satisfies the guards and preconditions"
+                    ).into());
+                }
+                probe
+            }
+        };
         let violations = any(&self
             .obligations
             .iter()
@@ -353,13 +390,30 @@ impl Execution<'_> {
             .collect::<Vec<_>>());
         let (check, stronger) = counterexample_check(&self.domain, &violations)?;
         if !stronger && satisfiable(&check, label)? {
-            return Err(self.counterexample(&check, focused).into());
+            return Err(self.counterexample(&check, focused, hash).into());
         }
-        if !record {
-            return Ok(String::new());
-        }
+        // A cover is existential. It can never be used as a premise for
+        // a universal obligation, or be satisfied by a different witness.
         let name = obligation_name(self.method, self.item.is_some());
-        archive(&check.get_assertions(), hash, &name, stronger)
+        let mut cases = vec![];
+        for (case, condition) in &self.witnesses {
+            let probe = solver(&self.domain, condition)?;
+            if !self.lookups.reachable(&probe, label)? {
+                return Err(format!("{label}: unreachable verification case: {case}").into());
+            }
+            if record {
+                cases.push(self.record_case(&probe, hash, &name, case, condition)?);
+            }
+        }
+        if record {
+            cases.push(self.record_case(&witness, hash, &name, "modeled success", &reachable)?);
+        }
+        let query = if record {
+            archive(&check.get_assertions(), hash, &name, stronger)?
+        } else {
+            String::new()
+        };
+        Ok(Proof { query, cases })
     }
 }
 

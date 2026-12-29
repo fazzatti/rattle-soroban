@@ -263,6 +263,25 @@ are local, with no required authorizations or ledger writes. The [SDK
 examples](../../soroban.md#collections-and-bytes) distinguish overwrite,
 insertion and appending.
 
+## Linked redemption
+
+The [regulated vault fixture](tests/apps/vault/rwa.rs) exercises the
+Rust and Rattle contracts on independent SDK hosts. It checks refused
+redemptions, state after each refusal and an eligible retry, including
+partial and full amounts. For the separate symbolic claim, from the
+repository root run
+
+```sh
+out=$(mktemp -d)
+rattle-soroban verify-linked examples/regulated-vault.toml --smt-dir "$out/scenario"
+python3 -B compiler/tests/parity/resources/replay.py --linked "$out/scenario" examples/regulated-vault.toml
+```
+
+Use Python 3.11+ and a local Z3 executable. Keep the manifest next to the
+pinned sources. Inspect the [initial state and assumptions](../../verification.md#link-the-regulated-vault)
+when changing either the host fixture or a linked participant. A fresh
+host run and the proof replay check different parts of the result.
+
 ## What must agree
 
 The [runner](run.sh) builds 97 focused contract pairs and the eleven

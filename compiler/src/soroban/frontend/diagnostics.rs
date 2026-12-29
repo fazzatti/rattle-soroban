@@ -167,6 +167,9 @@ impl Scope<'_> {
             expanding: self.expanding.clone(),
             spec: self.spec,
             responses: self.responses.clone(),
+            response_names: self.response_names.clone(),
+            expanded_predicates: self.expanded_predicates.clone(),
+            lemmas: self.lemmas.clone(),
             iteration: self.iteration.clone(),
         };
         match name {

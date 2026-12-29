@@ -49,6 +49,41 @@
       "}$0"
     ]
   },
+  "Transfer law": {
+    "prefix": "rt-move",
+    "description": "Check a fee-free transfer, including aliases. Import rattle::proof::fungible first.",
+    "body": "apply { fungible::move_exact(${1:Balance}, ${2:from}, ${3:to}, ${4:amount}) }$0"
+  },
+  "Grant law": {
+    "prefix": "rt-spend",
+    "description": "Check a delegated spend in a record table. Import rattle::proof::grant first.",
+    "body": "apply { grant::spend(${1:Allowance}[${2:pair(from, spender)}], ${3:amount}) }$0"
+  },
+  "Required example": {
+    "prefix": "rt-cover",
+    "description": "Require a successful execution for a particular input class.",
+    "body": "cover { ${1:amount > 0 && from == to} }$0"
+  },
+  "Exact rejection": {
+    "prefix": "rt-rejects",
+    "description": "Require the first local contract error on a feasible path.",
+    "body": "rejects { ${1:amount < 0} => ${2:Error::Negative} }$0"
+  },
+  "Share conservation": {
+    "prefix": "rt-supply",
+    "description": "Prove a fresh installation and every successful writer preserve share supply.",
+    "body": "invariant { ${1:Supply} == sum(${2:Shares}) }$0"
+  },
+  "Named balance quote": {
+    "prefix": "rt-quote",
+    "description": "Bind a balance reply to response(price) in a rule.",
+    "body": "calls { ${1:price}: token::balance(${2:Asset}, ${3:env}.current_contract_address()) }$0"
+  },
+  "Required renewal": {
+    "prefix": "rt-renews",
+    "description": "Require an exact ordered ledger extension when the entry is present.",
+    "body": "renews { if ${1:Balance}.has(${2:id}) { $1[$2].extend_ttl(${3:threshold}, ${4:target}) } }$0"
+  },
   "Reusable conditions": {
     "prefix": "rt-conditions",
     "description": "Declare a file-local group of verification conditions.",

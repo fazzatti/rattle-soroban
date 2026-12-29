@@ -63,6 +63,8 @@ mod typed_reply;
 mod typed_tuple;
 #[path = "compiler_proofs/user_values.rs"]
 mod user_values;
+#[path = "compiler_proofs/verification.rs"]
+mod verification;
 #[path = "compiler_proofs/wasm.rs"]
 mod wasm;
 #[path = "compiler_proofs/wide.rs"]

@@ -1,0 +1,31 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractclient, contractimpl, Address, Env};
+
+#[contractclient(name = "ListClient")]
+pub trait List {
+    fn has(env: Env, guest: Address) -> bool;
+}
+
+#[contract]
+pub struct Attendance;
+
+#[contractimpl]
+impl Attendance {
+    pub fn attended(env: Env, roster: Address, door: Address, guest: Address) -> bool
+        reads {}
+        calls {
+            registered: ListClient::has(roster, guest),
+            checked_in: ListClient::has(door, guest)
+        }
+        ensures { result == (response(registered) && response(checked_in)) }
+        cover { no_show: response(registered) && !response(checked_in) && !result }
+        cover { walk_in: !response(registered) && response(checked_in) && !result }
+        cover { present: response(registered) && response(checked_in) && result }
+    {
+        let registered = ListClient::new(&env, &roster).has(&guest);
+        let checked_in = ListClient::new(&env, &door).has(&guest);
+        registered && checked_in
+    }
+}

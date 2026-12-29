@@ -29,7 +29,7 @@
     },
     {
       "name": "keyword.control.verification.rattle",
-      "match": "\\b(?:requires|ensures|requires_auth|traps_if|modifies|reads|calls|emits|validates|authorizes|uses|apply)\\b(?=\\s*(?:\\{|$))"
+      "match": "\\b(?:requires|ensures|requires_auth|traps_if|modifies|reads|calls|emits|validates|authorizes|uses|apply|cover|rejects|renews|invariant)\\b(?=\\s*(?:\\{|$))"
     },
     {
       "name": "support.type.storage.rattle",
@@ -37,7 +37,7 @@
     },
     {
       "name": "support.function.verification.rattle",
-      "match": "\\b(?:old|response)\\b(?=\\s*\\()"
+      "match": "\\b(?:old|response|live_until|sum|burned|keys)\\b(?=\\s*\\()"
     },
     {
       "name": "variable.language.rattle",

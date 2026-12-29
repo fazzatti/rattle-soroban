@@ -137,6 +137,17 @@ fn the_vault_build_proves_the_share_transition_and_saves_the_price_checks() {
     let model = fs::read_to_string(c.0.join("proof/model.rt")).unwrap();
     assert!(model.contains("claim_deposit_2"));
     assert!(model.contains("claim_redeem_3"));
+    let proof = c.0.join("proof/receipt.json");
+    let module =
+        rattle_soroban::compile(include_str!("../../examples/vault/vault.rt"), true).unwrap();
+    // Read via the same CLI that made the receipt. Its identity and all
+    // price lemmas must still be bound to this version of the vault.
+    let review = c.run(
+        Command::new(CLI).args(["verify", "test.rt", "--compare", proof.to_str().unwrap()]),
+        None,
+    );
+    assert!(review.contains("Previous guarantees retained"));
+    assert_eq!(module.wasm, fs::read(c.out()).unwrap());
     let query = fs::read_to_string(c.0.join("proof/preview_deposit.smt2")).unwrap();
     assert!(query.contains("host_call"));
     assert!(query.contains("check-sat"));

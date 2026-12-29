@@ -43,10 +43,29 @@ pub(super) struct Unit<'a> {
     pub method: Cow<'a, Method>,
     pub item: Option<&'a str>,
     // Exact negated statements discharged before accepting a summary.
-    induction: Vec<(&'static str, Bool)>,
+    pub(super) induction: Vec<(&'static str, Bool)>,
 }
 
 impl Unit<'_> {
+    pub(super) fn laws(&mut self) -> crate::verifier::Result<()> {
+        let lemmas = self
+            .method
+            .rules
+            .iter()
+            .flat_map(|r| &r.lemmas)
+            .collect::<BTreeSet<_>>();
+        for lemma in lemmas {
+            let (name, violation) = match lemma {
+                Lemma::Transfer if self.item.is_some() => ("transfer-prefix", economics::prefix()),
+                Lemma::Transfer => continue,
+                Lemma::Price => ("price-bounds", economics::price()),
+            };
+            solve::require_induction(name, &violation)?;
+            self.induction.push((name, violation));
+        }
+        Ok(())
+    }
+
     pub(super) fn save_induction(
         &self,
         dir: &std::path::Path,

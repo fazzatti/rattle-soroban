@@ -36,6 +36,7 @@ enum Item {
     Function(Box<Body>),
     Conversion(Box<contract::conversions::Declaration>),
     Conditions(conditions::Declaration),
+    Invariant(Clause),
     Impl(String, Option<Box<traits::Local>>),
     Static(String, String, syn::Type),
     SpecOwner(String),
@@ -100,7 +101,7 @@ fn string_value(meta: &syn::MetaNameValue) -> Option<String> {
     None
 }
 
-fn syn_diagnostic(error: syn::Error) -> String {
+pub(super) fn syn_diagnostic(error: syn::Error) -> String {
     error.to_string()
 }
 
@@ -1090,11 +1091,17 @@ impl File {
                 Item::Constant(Some(owner), c) => (format!("{owner}::{}", c.ident), 1024),
                 Item::Alias(t) => (t.ident.to_string(), 1024),
                 Item::Solidity(name, _) => (name.clone(), 1024),
-                Item::Metadata(_) | Item::Service(_) | Item::Conversion(_) => (String::new(), 0),
+                Item::Metadata(_) | Item::Service(_) | Item::Conversion(_) | Item::Invariant(_) => {
+                    (String::new(), 0)
+                }
             };
             if !matches!(
                 item,
-                Item::Impl(..) | Item::Metadata(_) | Item::Service(_) | Item::Conversion(_)
+                Item::Impl(..)
+                    | Item::Metadata(_)
+                    | Item::Service(_)
+                    | Item::Conversion(_)
+                    | Item::Invariant(_)
             ) {
                 if let Item::Constant(Some(_), c) = &item {
                     name(&c.ident.to_string(), limit)?;
@@ -1132,6 +1139,7 @@ impl File {
                 Item::Impl(target, ..) => targets.push(target),
                 Item::SpecOwner(owner) => services.spec_owner(owner),
                 Item::Conditions(g) => groups.push(g),
+                Item::Invariant(clause) => defs.invariant_declarations.push(clause),
                 Item::Alias(alias) => aliases.push(alias),
                 Item::Solidity(..) => {}
                 Item::Metadata(m) => metadata(&m.mac, &mut defs)?,

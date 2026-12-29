@@ -4,17 +4,33 @@
 mod bits;
 mod collections;
 mod diagnostic;
+mod economics;
 mod effects;
+mod evidence;
+pub(super) use evidence::Evidence;
 mod execute;
+mod invariants;
 mod iteration;
 pub(super) use iteration::lower_sums;
+mod lifetime;
+pub mod linked;
 mod math;
+mod outcomes;
 mod projection;
+mod refinement;
+#[cfg(test)]
+#[path = "../../../tests/internal/verification.rs"]
+mod verification_tests;
+pub(super) use refinement::refines;
+pub(super) use scope::plan;
 mod scope;
 pub(super) use scope::keep_referenced;
 mod solve;
 mod symbols;
+mod token;
 mod val;
+mod witness;
+pub use witness::Violation;
 mod words;
 mod xdr;
 
@@ -284,6 +300,7 @@ fn function(name: &str, params: &[Value]) -> Int {
 
 #[derive(Clone)]
 struct Effect {
+    prefix: usize,
     active: Bool,
     op: Op,
     args: Vec<Value>,
@@ -293,6 +310,7 @@ struct Effect {
 enum Phase {
     Body,
     Precondition,
+    Case,
     Before,
     After,
 }
@@ -315,7 +333,8 @@ struct Frame {
 
 // More than one application or condition may occupy the same source line.
 // Keep identity through solving. Frame and trace constraints are collective.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Origin {
     Rule(usize),
     Group(&'static str),
@@ -335,13 +354,24 @@ struct Execution<'a> {
     item: Option<&'a str>,
     key_case: Option<projection::KeyCase>,
     phase: Phase,
+    independent_post: bool,
+    token: bool,
+    environment: BTreeSet<String>,
+    linked: Option<linked::World<'a>>,
     args: Vec<Value>,
     result: Value,
     domain: Vec<Bool>,
     lookups: solve::Lookups,
     guards: Vec<Bool>,
+    failures: Vec<outcomes::Failure>,
+    witnesses: Vec<(String, Bool)>,
+    success_cases: std::ops::Range<usize>,
     trial: Option<Vec<Bool>>,
     effects: Vec<Effect>,
+    // Initial rows mentioned only by a law must survive case replay even
+    // if the implementation omitted the corresponding lookup. Never add
+    // a specification read to the executable footprint or effect trace.
+    spec_reads: Vec<Effect>,
     stack: Vec<String>,
     obligations: Vec<Obligation>,
     current_rule: usize,
@@ -375,13 +405,21 @@ impl<'a> Execution<'a> {
             item,
             key_case,
             phase: Phase::Body,
+            independent_post: false,
+            token: false,
+            environment: BTreeSet::new(),
+            linked: None,
             args: vec![],
             result: Value::void(),
             domain: vec![],
             lookups: solve::Lookups::default(),
             guards: vec![],
+            failures: vec![],
+            witnesses: vec![],
+            success_cases: 0..0,
             trial: None,
             effects: vec![],
+            spec_reads: vec![],
             stack: vec![],
             obligations: vec![],
             current_rule: 0,
@@ -467,6 +505,7 @@ impl<'a> Execution<'a> {
         // Local functions may inspect and recover from the very same value.
         let failure = x.has_wire_tag(&x.result, &Ty::Error);
         if failure.simplify().as_bool() != Some(false) {
+            x.returned_error(&failure);
             x.guard(&boolean(true), failure.not());
         }
         x.check_effects()?;
@@ -540,7 +579,9 @@ impl<'a> Execution<'a> {
             self.obligations.push(Obligation {
                 origin: Origin::Rule(self.current_rule),
                 label: "undefined specification expression".into(),
-                holds: if self.phase == Phase::Precondition {
+                holds: if self.phase == Phase::Case {
+                    g
+                } else if self.phase == Phase::Precondition {
                     all(&self.premises).implies(g)
                 } else {
                     all(&self.guards).implies(g)
@@ -551,7 +592,11 @@ impl<'a> Execution<'a> {
 
     fn track(&mut self, live: &Bool, op: &Op, args: &[Value]) {
         if self.phase == Phase::Body {
+            if let Some(world) = &mut self.linked {
+                world.record(self.guards.len(), live, op, args);
+            }
             self.effects.push(Effect {
+                prefix: self.guards.len(),
                 active: live.clone(),
                 op: op.clone().into_effect(),
                 args: args.to_vec(),
@@ -595,7 +640,9 @@ pub(super) fn verify(
     specs: &[Contract],
     scope: crate::verifier::Scope<'_>,
     report: Option<crate::report::Report>,
-) -> crate::verifier::Result<()> {
+    profile: Option<&str>,
+    model_sha256: Option<&str>,
+) -> crate::verifier::Result<Evidence> {
     use std::fs;
     backend::decode(&mut program, wasm)?;
     let hash = crate::verifier::digest(wasm);
@@ -603,13 +650,22 @@ pub(super) fn verify(
         r.module(&hash, wasm.len())
     }
     let mut proofs = vec![];
+    let mut evidence = Evidence::default();
     let plan = scope::plan(&program, scope.target())?;
-    let units = iteration::units(&program, &plan.entries)?;
+    let mut units = iteration::units(&program, &plan.entries)?;
+    for unit in &mut units {
+        unit.laws()?;
+    }
     for unit in &units {
         let m = &*unit.method;
-        let x = Execution::run(&program, m, unit.item)?;
+        let mut x = Execution::run(&program, m, unit.item)?;
+        x.check_invariants()?;
+        if profile.is_some() {
+            x.token_profile();
+        }
         let record = matches!(scope, crate::verifier::Scope::Contract(Some(_)));
         let proof = x.prove(&hash, scope.target().is_some(), record)?;
+        evidence.record(&x, unit);
         proofs.push((
             m,
             proof,
@@ -621,23 +677,40 @@ pub(super) fn verify(
     }
     if let crate::verifier::Scope::Contract(Some(dir)) = scope {
         fs::create_dir_all(dir)?;
+        // A failed rerun must never leave a previous receipt next to
+        // partially replaced evidence. A single-stage replay cannot
+        // overwrite evidence of both stages either.
+        if dir.join("receipt.json").try_exists()?
+            || (model_sha256.is_some() && fs::read_dir(dir)?.next().is_some())
+        {
+            return Err("choose an empty directory for new proof evidence".into());
+        }
         let mut queries = BTreeMap::new();
         for unit in &units {
             unit.save_induction(dir, &hash, &mut queries)?;
         }
+        let mut cases = BTreeMap::new();
         for (m, proof, _, _, _, item) in &proofs {
-            let path = format!("{}.smt2", obligation_name(m, *item));
-            fs::write(dir.join(&path), proof)?;
-            queries.insert(path, crate::verifier::digest(proof.as_bytes()));
+            let unit = obligation_name(m, *item);
+            let path = format!("{unit}.smt2");
+            fs::write(dir.join(&path), &proof.query)?;
+            queries.insert(path, crate::verifier::digest(proof.query.as_bytes()));
+            for (i, case) in proof.cases.iter().enumerate() {
+                fs::create_dir_all(dir.join("cases"))?;
+                let path = format!("cases/{unit}.{i}.json");
+                let data = serde_json::to_string_pretty(case)? + "\n";
+                fs::write(dir.join(&path), &data)?;
+                cases.insert(path, crate::verifier::digest(data.as_bytes()));
+            }
         }
         let spec = serde_json::to_string_pretty(specs)? + "\n";
         fs::write(dir.join("spec.json"), &spec)?;
         // Build the index from discharged obligations, never by scanning
         // a directory which might contain queries from an older build.
         let index = serde_json::json!({
-            "format":1, "wasm_sha256":hash,
+            "format":1, "wasm_sha256":hash, "model_sha256":model_sha256,
             "spec_sha256":crate::verifier::digest(spec.as_bytes()),
-            "queries":queries,
+            "queries":queries, "cases":cases, "units":evidence.units, "profile":profile,
         });
         fs::write(
             dir.join("queries.json"),
@@ -666,5 +739,5 @@ pub(super) fn verify(
             }
         }
     }
-    Ok(())
+    Ok(evidence)
 }

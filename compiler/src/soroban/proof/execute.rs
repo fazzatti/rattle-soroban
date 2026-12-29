@@ -22,7 +22,7 @@ fn resolves_symbol(ty: &Ty, defs: &Defs, seen: &mut BTreeSet<String>) -> bool {
     }
 }
 
-fn same_key(a: &[Value], b: &[Value]) -> Bool {
+pub(super) fn same_key(a: &[Value], b: &[Value]) -> Bool {
     all(&a.iter().zip(b).map(|(x, y)| x.eq(y)).collect::<Vec<_>>())
 }
 
@@ -132,13 +132,45 @@ impl Execution<'_> {
             self.track(live, &c.op, &write);
             return Value::void();
         }
+        if self.phase == Phase::Body
+            && self.linked.is_none()
+            && c.op.renewal()
+            && self.method.rules.iter().any(|r| {
+                matches!(r.kind.as_str(), "renews" | "rejects")
+                    || (r.kind == "cover" && !r.effects.is_empty())
+            })
+        {
+            self.validate_renewal(key, id, args, live);
+        }
         self.track(live, &c.op, args);
         if !matches!(id, "read" | "get" | "get_or" | "has" | "lookup") {
             return Value::void();
         }
-        let mut present = self.input(&Ty::Bool, function(&format!("has_{key}"), keys));
-        let mut value = self.input(&slot.value, function(&format!("initial_{key}"), keys));
-        if matches!(self.phase, Phase::Body | Phase::After) {
+        if !matches!(self.phase, Phase::Body | Phase::Case) {
+            self.spec_reads.push(Effect {
+                prefix: 0,
+                active: live.clone(),
+                op: c.op.clone(),
+                args: args.to_vec(),
+            });
+        }
+        let state = if self.independent_post && self.phase == Phase::After {
+            "post_"
+        } else {
+            ""
+        };
+        let (mut present, mut value) = if let Some(world) = &self.linked {
+            world.read(key, keys)
+        } else {
+            (
+                self.input(&Ty::Bool, function(&format!("{state}has_{key}"), keys)),
+                self.input(
+                    &slot.value,
+                    function(&format!("{state}initial_{key}"), keys),
+                ),
+            )
+        };
+        if self.linked.is_none() && matches!(self.phase, Phase::Body | Phase::After) {
             for write in &self.effects {
                 let Op::Storage(k, op) = &write.op else {
                     continue;
@@ -253,6 +285,7 @@ impl Execution<'_> {
             self.track(live, &c.op, args);
         }
         if id == "fail_with_error" {
+            self.record_failure(live.clone(), args[0].raw.clone());
             self.guard(live, boolean(false));
         } else if id.starts_with("verify_sig_")
             || matches!(
@@ -290,12 +323,24 @@ impl Execution<'_> {
             return Ok(self.collection(id, args, &c.ret, live));
         }
         let output = match id {
+            "get_current_contract_address" if self.linked.is_some() => {
+                self.linked.as_ref().unwrap().address()
+            }
             "get_ledger_sequence"
             | "get_ledger_timestamp"
             | "get_ledger_version"
             | "get_current_contract_address"
             | "get_ledger_network_id"
-            | "get_max_live_until_ledger" => self.input(&c.ret, Int::new_const(id)),
+            | "get_max_live_until_ledger" => {
+                self.environment.insert(id.to_owned());
+                if id == "get_max_live_until_ledger" {
+                    let now = self
+                        .input(&Ty::U32, Int::new_const("get_ledger_sequence"))
+                        .raw;
+                    self.domain.push(Int::new_const(id).ge(now));
+                }
+                self.input(&c.ret, Int::new_const(id))
+            }
             "prng_u64_in_inclusive_range" => {
                 let lo = &args[0].raw;
                 let hi = &args[1].raw;
@@ -741,6 +786,7 @@ impl Execution<'_> {
                     }
                 }
             }
+            Op::Storage(k, id) if id == "live_until" => self.deadline(k, &args, live),
             Op::Storage(k, id) => self.storage(c, k, id, &args, live),
             Op::Optional(kind) => {
                 // A failed checked operation returns None. Its internal checks
@@ -764,6 +810,9 @@ impl Execution<'_> {
             Op::Host(id) | Op::ExplicitHost(id) => self.host(id, c, &args, live)?,
             Op::Event(_) | Op::Publish | Op::External(_) => {
                 self.track(live, &c.op, &args);
+                if let (Op::External(call), Some(_)) = (&c.op, &self.linked) {
+                    return self.linked_call(call, &args, live);
+                }
                 let result = if ret == &Ty::Void {
                     Value::void()
                 } else {
@@ -783,6 +832,9 @@ impl Execution<'_> {
             Op::Guard(..) | Op::Assert => {
                 if live.simplify().as_bool() == Some(true) {
                     self.equalities.extend(args[0].equalities());
+                }
+                if let Op::Guard(code, _) = &c.op {
+                    self.guarded_error(live, *code, &args);
                 }
                 self.guard(live, args[0].test());
                 Value::constant(ret.clone(), "0")
@@ -944,9 +996,18 @@ impl Execution<'_> {
                         .and_then(Option::as_ref)
                         .ok_or("missing external response")?;
                     if available.as_bool() != Some(true) {
+                        let reply = self
+                            .method
+                            .rules
+                            .iter()
+                            .filter(|r| r.kind == "calls")
+                            .flat_map(|r| &r.effects)
+                            .nth(*i)
+                            .and_then(|r| r.reply.clone())
+                            .unwrap_or_else(|| i.to_string());
                         self.obligations.push(Obligation {
                             origin: Origin::Rule(self.current_rule),
-                            label: format!("response({i}) is used on a path without its call"),
+                            label: format!("response({reply}) is used on a path without its call"),
                             holds: all(&self.guards).implies(frame.live.implies(available)),
                         });
                     }
@@ -955,7 +1016,7 @@ impl Execution<'_> {
 
                 Step::Old(code) => {
                     let phase = self.phase;
-                    if phase != Phase::Precondition {
+                    if !matches!(phase, Phase::Precondition | Phase::Case) {
                         self.phase = Phase::Before;
                     }
                     values.push(self.block(code, frame)?);

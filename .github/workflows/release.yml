@@ -120,6 +120,7 @@ jobs:
           cargo clippy --manifest-path server/Cargo.toml --locked --all-targets -- -D warnings
           npm run package
           npm run test:client
+          npm run test:client-coverage
       - name: Check VSIX contents and report SHA-256
         run: python3 release/marketplace.py check target/rattle-soroban.vsix
       - name: Install and test the packaged extension in VS Code
@@ -144,6 +145,23 @@ jobs:
         run: |
           rustup component add --toolchain "$RUSTUP_TOOLCHAIN" llvm-tools-preview
           make coverage
+      - name: Check proofs in both emission modes and replay the regulated vault
+        run: |
+          tools="$RUNNER_TEMP/guest-tools"
+          unzip -qj "$tools"/z3-*.zip '*/bin/z3' -d "$tools/bin"
+          make compiler
+          python3 -B -m unittest release.tests.test_proof_inventory
+          python3 -B compiler/tests/verify_examples.py --out "$RUNNER_TEMP/example-proofs"
+          python3 -B release/proof_inventory.py "$RUNNER_TEMP/example-proofs"
+          python3 -B release/tests/linked_replay.py "$RUNNER_TEMP/example-proofs"
+      - name: Verify the workshop examples and compare the poll refactor
+        working-directory: examples/workshop
+        run: |
+          cli="$GITHUB_WORKSPACE/target/debug/rattle-soroban"
+          "$cli" verify inline-poll.rt --smt-dir "$RUNNER_TEMP/poll-baseline"
+          "$cli" verify poll.rt --compare "$RUNNER_TEMP/poll-baseline/receipt.json"
+          "$cli" verify bookings.rt
+          "$cli" verify attendance.rt
 
   host:
     name: Host operations and upgrades

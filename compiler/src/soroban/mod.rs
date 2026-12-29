@@ -19,9 +19,12 @@ pub use analysis::{analyze, host_functions, HostFunction, SourceAnalysis, Storag
 mod frontend;
 mod generic;
 mod host;
+mod invariant;
 mod parse;
 #[cfg(feature = "compiler")]
 mod proof;
+#[cfg(feature = "compiler")]
+pub mod review;
 mod schema;
 mod types;
 mod unicode;
@@ -102,7 +105,10 @@ struct Defs {
     helpers: BTreeMap<String, frontend::Helper>,
     copies: BTreeSet<String>,
     groups: BTreeMap<String, parse::Group>,
+    invariant_declarations: Vec<parse::Clause>,
+    invariants: Vec<invariant::Claim>,
     views: BTreeSet<String>,
+    key_constructors: BTreeSet<String>,
     constants: BTreeMap<String, (Ty, syn::Expr)>,
     trait_constants: BTreeMap<String, Expr>,
     static_strings: BTreeSet<String>,
@@ -260,6 +266,7 @@ impl Defs {
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum Data {
     Struct(Fields),
     TupleStruct(Fields),
@@ -303,7 +310,7 @@ enum KeyLayout {
     Direct,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Slot {
     domain: i64,
     layout: KeyLayout,
@@ -414,19 +421,29 @@ impl Iteration {
 #[derive(Clone)]
 struct Rule {
     kind: String,
+    lemmas: BTreeSet<Lemma>,
     line: usize,
     text: String,
     // Show the caller as well as the defining line in proof failures.
     applied: Option<String>,
+    bindings: Vec<String>,
+    expansions: Vec<String>,
     condition: Code,
     effects: Vec<Expected>,
     limits: Vec<Code>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Lemma {
+    Price,
+    Transfer,
+}
+
 /// One position in a trace or a permitted storage key. A false guard
 /// removes this position entirely, including its argument evaluation.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Expected {
+    reply: Option<String>,
     when: Code,
     op: Op,
     args: Code,
@@ -656,6 +673,10 @@ enum Op {
 }
 
 impl Op {
+    fn renewal(&self) -> bool {
+        matches!(self, Op::Storage(_, id) if matches!(id.as_str(), "extend_ttl" | "extend_ttl_v2"))
+    }
+
     // The choice of lowering must not change the meaning of a `uses`
     // declaration. Bare function names and explicit calls name the same
     // operation in the recorded effect trace.
@@ -847,6 +868,7 @@ fn build(source: &str) -> Res<Program> {
         );
     }
     let methods = frontend::methods(&mut defs, bodies)?;
+    defs.invariants = invariant::check(&defs)?;
     #[cfg(feature = "compiler")]
     if !defs.contracts.is_empty() {
         abi::select_exports(&mut defs, &methods);
@@ -901,6 +923,12 @@ pub fn verify(
     scope: crate::verifier::Scope<'_>,
     report: Option<crate::report::Report>,
 ) -> crate::verifier::Result<()> {
+    let program = prepared(specs)?;
+    proof::verify(program, wasm, specs, scope, report, None, None).map(|_| ())
+}
+
+#[cfg(feature = "compiler")]
+fn prepared(specs: &[Contract]) -> crate::verifier::Result<Program> {
     let [spec] = specs else {
         return Err("expected a single typed module specification".into());
     };
@@ -912,14 +940,18 @@ pub fn verify(
     {
         return Err("mixed contract specification formats".into());
     }
-    let mut program = build(spec.typed.as_ref().unwrap())?;
+    let mut program = build(spec.typed.as_deref().ok_or("expected a typed module")?)?;
     program.defs.optimization = spec.optimization;
     proof::lower_sums(&mut program);
     frontend::constants::simplify(&mut program);
     backend::forward_rows(&mut program);
-    proof::verify(program, wasm, specs, scope, report)
+    Ok(program)
 }
 
 #[cfg(all(feature = "compiler", test))]
 #[path = "../../tests/internal/batch_calls.rs"]
 mod batch_calls_tests;
+
+#[cfg(all(feature = "compiler", test))]
+#[path = "../../tests/support/isolated.rs"]
+mod isolated;

@@ -205,6 +205,46 @@ fees!(Fees, 9);
 }
 
 #[test]
+fn pending_token_names_offer_review_questions_without_installing_policy() {
+    let c = Case::new();
+    let source = r#"#![no_std]
+use soroban_sdk::{contract, contractimpl};
+macro_rules! operations {
+    ($ty:ident) => {
+        #[contract] pub struct $ty;
+        #[contractimpl]
+        impl $ty {
+            pub fn transfer_from() -> u32 { 1 }
+            pub fn balance() -> u32 { 2 }
+            pub fn get_approved() -> u32 { 3 }
+            pub fn withdraw() -> u32 { 4 }
+        }
+    }
+}
+operations!(Review);
+"#;
+    project(&c.0, "review", source);
+    let preview = run(&c, &["--dry-run"], true);
+    for text in [
+        "authority and aliasing",
+        "identity",
+        "required with renews",
+        "rounding law",
+    ] {
+        assert!(preview.contains(text), "{preview}");
+    }
+    assert!(!c.0.join("rattle").exists());
+    run(&c, &[], true);
+    let rt = fs::read_to_string(c.0.join("rattle/review.rt")).unwrap();
+    assert!(!rt.contains("rattle::proof") && !rt.contains("requires_auth"));
+    assert!(compile(&rt, true).is_err());
+    assert_eq!(
+        compile_unverified(&rt).unwrap().wasm,
+        compile_unverified(source).unwrap().wasm
+    );
+}
+
+#[test]
 fn a_workspace_respects_members_exclusions_and_custom_lib_paths() {
     let c = Case::new();
     fs::write(

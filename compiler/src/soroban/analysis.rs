@@ -10,6 +10,11 @@ pub struct SourceAnalysis {
     pub storage: BTreeMap<String, StorageInfo>,
     /// Return type of each ordered external call, indexed by enclosing method.
     pub responses: BTreeMap<String, Vec<String>>,
+    /// The names can be used only inside the declaring method.
+    pub named_responses: BTreeMap<String, BTreeMap<String, String>>,
+    /// Typed library expansions attached to an invocation line. These
+    /// describe the requested checks and have no solver status.
+    pub expansions: BTreeMap<usize, Vec<String>>,
     /// Event names in numeric contracts, which lack event declarations.
     pub numeric_events: BTreeSet<String>,
 }
@@ -115,8 +120,32 @@ pub fn analyze(source: &str) -> Res<SourceAnalysis> {
         if program.defs.functions[&method.name].public {
             info.exports.insert(method.name.clone());
         }
+        for r in method
+            .rules
+            .iter()
+            .chain(method.iteration.iter().flat_map(|it| &it.rules))
+        {
+            if r.applied.is_some() && !r.text.is_empty() {
+                info.expansions
+                    .entry(r.line)
+                    .or_default()
+                    .push(format!("{} {{ {} }}", r.kind, r.text));
+            }
+            if !r.expansions.is_empty() {
+                info.expansions
+                    .entry(r.line)
+                    .or_default()
+                    .extend_from_slice(&r.expansions);
+            }
+        }
         for effect in method.rules.iter().flat_map(|r| &r.effects) {
             if let Op::External(invocation) = &effect.op {
+                if let Some(label) = &effect.reply {
+                    info.named_responses
+                        .entry(method.name.clone())
+                        .or_default()
+                        .insert(label.clone(), spelling(&invocation.output));
+                }
                 info.responses
                     .entry(method.name.clone())
                     .or_default()
