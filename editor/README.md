@@ -186,7 +186,7 @@ They do not open neighboring Wasm files. In the [file import example](https://gi
 the editor places an informational message on `contractimport!` when
 it needs the external interface for `use rates::{Args, Client, Quote}`.
 Save the file alongside `rates.wasm` and run **Rattle: Verify Current
-Contract** with compiler 0.3.0 or later. The compiler checks the dependency
+Contract** with the v0.3.1 compiler. The compiler checks the dependency
 and its digest before resolving the generated types. Live editing alone
 does not validate the import or the rest of that contract.
 

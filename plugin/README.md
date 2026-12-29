@@ -18,7 +18,7 @@ stellar plugin ls
 stellar rattle --version
 ```
 
-Look for `rattle` in the list and `rattle-soroban 0.3.0` in the version
+Look for `rattle` in the list and `rattle-soroban 0.3.1` in the version
 output. If discovery fails, check `command -v stellar-rattle`. The plugin
 uses the compiler beside it first, then `rattle-soroban` on `PATH`.
 
