@@ -40,7 +40,7 @@ Choose **one** installation. The [Stellar CLI plugin](#stellar-cli-plugin)
 includes the compiler. Choose [standalone](#standalone-compiler) if you
 only want the `rattle-soroban` command.
 
-The commands below install [v0.3.1](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.3.1).
+The commands below install [v0.3.0](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.3.0).
 If the release is still pending, [build locally](#build-locally).
 
 Both options install to `~/.local/bin`. If the installer prints an
@@ -53,7 +53,7 @@ first. It [discovers plugins on `PATH`](https://developers.stellar.org/docs/tool
 Run this command to install the plugin and its matching compiler.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.1/install.sh | bash
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash
 ```
 
 Check the installation, then create and verify a Hello World contract.
@@ -75,7 +75,7 @@ Use `--standalone` to install just the compiler. This option works without
 Stellar CLI.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.1/install.sh | bash -s -- --standalone
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash -s -- --standalone
 ```
 
 Save [hello.rt](examples/hello-world/hello.rt) in an empty directory.

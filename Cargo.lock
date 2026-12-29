@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "rattle-soroban"
-version = "0.3.1"
+version = "0.3.0"
 dependencies = [
  "ethnum",
  "glob",
