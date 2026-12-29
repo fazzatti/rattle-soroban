@@ -31,7 +31,7 @@ fn closed(
             .is_some_and(|(_, result)| i + 1 == code.len() && typed_exit(&code[..i], result, true)),
         Step::Drop => true,
         Step::Call(c) => match &c.op {
-            Op::Host(id) => matches!(
+            Op::Host(id) | Op::ExplicitHost(id) => matches!(
                 id.as_str(),
                 "get_current_contract_address"
                     | "vec_get"

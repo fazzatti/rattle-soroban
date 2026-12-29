@@ -24,16 +24,12 @@ fn routing(bytes: &[u8]) -> Module<'_> {
             ("b", "8", 1),
             ("v", "1", 2),
             ("v", "3", 1),
-            ("v", "8", 1),
             ("a", "6", 1),
             ("b", "m", 3),
-            ("x", "0", 2), // 16: obj_cmp
+            ("x", "0", 2), // 15: obj_cmp
             ("b", "j", 2),
-            ("v", "0", 3),
             ("m", "c", 4),
-            ("m", "9", 3),
-            ("m", "1", 2),
-            ("v", "g", 2), // 22: vec_new_from_linear_memory
+            ("v", "g", 2), // 18: vec_new_from_linear_memory
         ],
     )
 }
@@ -78,14 +74,14 @@ fn limit(bytes: &[u8]) -> Trial {
         .into_iter()
         .enumerate()
         .map(|(i, word)| Reply {
-            import: 16,
+            import: 15,
             word,
             trap: Bool::new_const(format!("comparison_{i}_failed")),
         })
         .collect::<Vec<_>>();
     let tuple = BV::new_const("returned_vector", 32).concat(u32v(75));
     replies.push(Reply {
-        import: 22,
+        import: 18,
         word: tuple.clone(),
         trap: Bool::new_const("packing_failed"),
     });

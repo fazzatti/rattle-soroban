@@ -65,7 +65,7 @@ fn validation(body: &[Step], defined: &mut BTreeSet<u32>, saved: u32, ret: &Ty) 
             true
         }
         Step::Call(c) => match &c.op {
-            Op::Host(id) => id == "vec_get",
+            Op::Host(id) | Op::ExplicitHost(id) => id == "vec_get",
             Op::Storage(_, id) => id == "has",
             Op::Arithmetic(_)
             | Op::Field(_)

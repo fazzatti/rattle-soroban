@@ -16,7 +16,7 @@ pub(super) fn pure(
                 op.as_str(),
                 "read" | "get" | "lookup" | "has" | "get_or" | "any"
             ),
-            Op::Host(id) => {
+            Op::Host(id) | Op::ExplicitHost(id) => {
                 host::observer(id)
                     || matches!(
                         id.as_str(),
@@ -122,7 +122,8 @@ impl Scope<'_> {
         let Some(Step::Call(c)) = v.code.pop() else {
             return Err(format!("{label} expects a call"));
         };
-        let op = &c.op;
+        let effect = c.op.into_effect();
+        let op = &effect;
         match kind {
             "calls" | "emits" if op.category() != kind => {
                 return Err(format!("{label} expects an event or a contract call"))
@@ -154,7 +155,7 @@ impl Scope<'_> {
         }
         rule.effects.push(Expected {
             when: when.clone(),
-            op: c.op,
+            op: effect,
             args: v.code,
         });
         Ok(())

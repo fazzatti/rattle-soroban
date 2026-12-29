@@ -174,8 +174,30 @@ impl Body<'_> {
     fn small_conversion(&mut self, source: &Ty, ty: &Ty, checked: bool) -> bool {
         let (from, negative) = source.integer().unwrap();
         let (bits, signed) = ty.integer().unwrap();
-        if from > 32 || bits > 32 {
+        if from > 32 {
             return false;
+        }
+        if bits > 32 {
+            // The whole 32-bit carrier fits inside a wide 56-bit Val.
+            // A signed-to-unsigned Rust cast can wrap and require an
+            // object. Preserve that path even with a small input.
+            if negative && !signed {
+                if !checked {
+                    return false;
+                }
+                self.ops(&[G(0), K(0), I::I64LtS]);
+                self.trap_if();
+            }
+            self.ops(&[
+                G(0),
+                K(32),
+                if negative { I::I64ShrS } else { I::I64ShrU },
+                K(8),
+                I::I64Shl,
+                K(ty.tag().unwrap()),
+                I::I64Or,
+            ]);
+            return true;
         }
         if checked {
             // Different signedness admits only the nonnegative overlap.
@@ -442,9 +464,9 @@ impl Body<'_> {
         debug_assert_eq!(width, 256);
         let prefix = if signed { "i256" } else { "u256" };
         if !matches!(op, "&" | "|" | "^") {
-            // SDK wide methods pass their Vals straight to the host. Keep
-            // its specific arithmetic error on invalid arguments. Only
-            // checked division and shifts have guest-side preconditions.
+            // A representable result can return directly. On a miss pass
+            // the original Vals through the unmodified SDK error path.
+            self.wide_immediate(op, ty, signed);
             if self.optional {
                 if matches!(op, "<<" | ">>") {
                     self.ops(&[G(1), K(32), I::I64ShrU, K(256), I::I64GeU]);

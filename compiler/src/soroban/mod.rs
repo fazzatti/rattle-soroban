@@ -627,8 +627,9 @@ enum Op {
     Wrap,
     Check,
     Host(String),
-    // The source names a specific empty constructor through host::.
-    ExplicitConstructor(String),
+    // Keep the caller's requested host operation, including the SDK's
+    // unchecked index error when the input is a newly constructed object.
+    ExplicitHost(String),
     External(Invocation),
     Storage(String, String),
     Event(String),
@@ -655,6 +656,16 @@ enum Op {
 }
 
 impl Op {
+    // The choice of lowering must not change the meaning of a `uses`
+    // declaration. Bare function names and explicit calls name the same
+    // operation in the recorded effect trace.
+    fn into_effect(self) -> Self {
+        match self {
+            Self::ExplicitHost(name) => Self::Host(name),
+            op => op,
+        }
+    }
+
     fn category(&self) -> &'static str {
         match self {
             Op::Storage(_, id) if matches!(&**id, "get" | "lookup" | "get_or" | "has") => "reads",
@@ -671,7 +682,7 @@ impl Op {
             {
                 "authorizes"
             }
-            Op::Host(_) | Op::ExplicitConstructor(_) => "uses",
+            Op::Host(_) | Op::ExplicitHost(_) => "uses",
             Op::Event(_) | Op::Publish => "emits",
             Op::External(_) => "calls",
             _ => "value",

@@ -102,9 +102,14 @@ The [local extension](colibri/#what-the-two-readers-measure) supplies
 `preflightMetrics.memoryBytes` in a paired capture. A missing field is
 unavailable. Data size and the number of ledger keys cannot supply it.
 
-The summary averages each contract's matched methods first. It shows
-both the change between these equally weighted means and the mean of
-the individual percentage changes with a positive Rust baseline.
+The summary sums each resource for all matched calls with both measurements.
+It divides the difference by the Rust total. CPU and memory have independent
+weights, so improving a CPU-heavy call contributes more to CPU savings.
+The memory total sums per-invocation peaks. It does not measure simultaneous
+usage. `by-contract.csv` keeps the per-call means and adds the two totals and
+their difference. Missing pairs stay out of both sides of that metric.
+For example, saving 50 instructions on a 100-instruction call and 40
+on a 400-instruction call saves 90 out of 500 instructions, or 18%.
 `results.jsonl` includes the status for every selected method. A call
 can fail because earlier writes, external contracts, authorizations or
 time-dependent inputs from the fixture are absent on the fresh ledger.

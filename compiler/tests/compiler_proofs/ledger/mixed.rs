@@ -19,7 +19,6 @@ fn records(bytes: &[u8]) -> Module<'_> {
             ("v", "1", 2),
             ("b", "m", 3),
             ("v", "0", 3),
-            ("v", "8", 1),
             ("l", "_", 3), // put_contract_data
             ("l", "0", 2), // has_contract_data
             ("l", "1", 2), // get_contract_data
@@ -61,15 +60,15 @@ fn request_violation(bytes: &[u8], args: &[BV; 3]) -> Bool {
         "replace",
         args,
         &[
-            ack(9, &first),
-            ack(9, &second),
+            ack(8, &first),
+            ack(8, &second),
             Reply {
-                import: 10,
+                import: 9,
                 word: flag(present.clone(), 64),
                 trap: has.clone(),
             },
             Reply {
-                import: 11,
+                import: 10,
                 word: value.clone(),
                 trap: get.clone(),
             },
@@ -116,15 +115,15 @@ fn state_violation(bytes: &[u8], args: &[BV; 3]) -> Bool {
         "replace",
         args,
         &[
-            ack(9, &ok),
-            ack(9, &ok),
+            ack(8, &ok),
+            ack(8, &ok),
             Reply {
-                import: 10,
+                import: 9,
                 word: flag(present.clone(), 64),
                 trap: ok.clone(),
             },
             Reply {
-                import: 11,
+                import: 10,
                 word: value.clone(),
                 trap: ok,
             },
@@ -190,7 +189,7 @@ fn retarget_second_put(bytes: &mut [u8]) {
                     // Select the actual arguments of the second put. The
                     // raw key requires no validator at method entry.
                     for window in ops.windows(4) {
-                        if let [(Operator::LocalGet { local_index: 1 }, at), (Operator::LocalGet { local_index: 2 }, _), (Operator::I64Const { value: 2 }, _), (Operator::Call { function_index: 9 }, _)] =
+                        if let [(Operator::LocalGet { local_index: 1 }, at), (Operator::LocalGet { local_index: 2 }, _), (Operator::I64Const { value: 2 }, _), (Operator::Call { function_index: 8 }, _)] =
                             window
                         {
                             loads.push(*at);
@@ -354,18 +353,18 @@ fn labels(module: &Module<'_>, coherent: bool) -> Bool {
         )
     };
     let replies = [
-        (12, length.clone()),
-        (13, literal.clone()),
-        (14, saved.clone()),
-        (9, word(2)),
-        (9, word(2)),
-        (14, requested.clone()),
-        (10, flag(has_name.clone(), 64)),
-        (11, name_value.clone()),
-        (15, slice.clone()),
-        (10, flag(has_code.clone(), 64)),
-        (11, code_value.clone()),
-        (16, pair.clone()),
+        (11, length.clone()),
+        (12, literal.clone()),
+        (13, saved.clone()),
+        (8, word(2)),
+        (8, word(2)),
+        (13, requested.clone()),
+        (9, flag(has_name.clone(), 64)),
+        (10, name_value.clone()),
+        (14, slice.clone()),
+        (9, flag(has_code.clone(), 64)),
+        (10, code_value.clone()),
+        (15, pair.clone()),
     ]
     .into_iter()
     .enumerate()

@@ -5,6 +5,49 @@ use iterators::Local;
 use pattern::append;
 use syn::ExprMethodCall as Call;
 
+// The repeat loop shifts the remaining count right once per doubling.
+// Infer an upper bound from typed u32 operations only. In particular,
+// casting a negative signed remainder to usize is not a small count.
+fn repeat_bound(mut code: &[Step]) -> Option<u32> {
+    let mut extra = 0u32;
+    loop {
+        let (Step::Call(last), before) = code.split_last()? else {
+            return None;
+        };
+        if last.ret != Ty::U32 {
+            return None;
+        }
+        match &last.op {
+            Op::Literal(value) if last.args.is_empty() => {
+                return extra.checked_add(value.parse().ok()?)
+            }
+            Op::IntCast | Op::Convert if last.args == [Ty::U32] => code = before,
+            Op::Arithmetic(op) if last.args == [Ty::U32, Ty::U32] => {
+                let (Step::Call(rhs), left) = before.split_last()? else {
+                    return None;
+                };
+                let Op::Literal(value) = &rhs.op else {
+                    return None;
+                };
+                if rhs.ret != Ty::U32 || !rhs.args.is_empty() || left.is_empty() {
+                    return None;
+                }
+                let k = value.parse::<u32>().ok()?;
+                match op.as_str() {
+                    "%" => return extra.checked_add(k.checked_sub(1)?),
+                    "&" => return extra.checked_add(k),
+                    "+" => {
+                        extra = extra.checked_add(k)?;
+                        code = left;
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn concatenate(left: Expr, right: Expr) -> Expr {
     let (op, repr) = storage(&left);
     let ty = left.ty.clone();
@@ -118,7 +161,10 @@ impl Scope<'_> {
         let mut code = vec![];
         let data = self.save(receiver.array_view(target), &mut code);
         let n = self.expr(&m.args[0], Some(&Ty::U32))?;
-        let passes = unsigned(&m.args[0]).map_or(31, |n| n.max(1).ilog2());
+        let passes = unsigned(&m.args[0])
+            .ok()
+            .or_else(|| repeat_bound(&n.code))
+            .map_or(31, |n| n.max(1).ilog2());
         let n = self.save(n, &mut code);
         let width = self.save(len(&data), &mut code);
         let nonempty = compare(">", n.clone(), num(0));
@@ -153,3 +199,7 @@ impl Scope<'_> {
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/internal/repeat_bound.rs"]
+mod tests;

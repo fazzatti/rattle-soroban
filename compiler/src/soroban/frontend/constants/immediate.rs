@@ -4,8 +4,10 @@
 use super::*;
 
 mod ascii;
+mod boundaries;
 mod carry;
 mod indices;
+mod strings;
 mod views;
 
 fn small(t: &Ty) -> bool {
@@ -309,6 +311,7 @@ fn sign(c: &Call, rhs: Option<&Step>) -> Option<bool> {
 pub(in crate::soroban) fn simplify(p: &mut Program) {
     let (_, observers) = p.handle_graph();
     let copies = objects::byte_copies(p);
+    let reuse_strings = strings::eligible(p);
     for (m, observed) in p.methods.iter_mut().zip(observers) {
         if m.iteration.is_some() || m.sum_source.is_some() {
             continue;
@@ -321,9 +324,15 @@ pub(in crate::soroban) fn simplify(p: &mut Program) {
         if count(&m.code, &mut writes, &mut reads) {
             let argc = p.defs.functions[&m.name].args.len();
             if !observed {
+                if reuse_strings {
+                    strings::rewrite(m, argc, &mut writes, &mut reads);
+                }
                 carry::rewrite(&mut m.code, &m.locals, &writes, &reads, argc);
             }
             ascii::rewrite(&mut m.code, &m.locals, &reads, &mut writes, argc);
+            if !observed {
+                boundaries::rewrite(m, argc, &writes);
+            }
             let mut facts = Facts {
                 types: &m.locals,
                 writes,

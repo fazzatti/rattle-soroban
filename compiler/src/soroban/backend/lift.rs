@@ -200,10 +200,18 @@ impl Cursor<'_> {
             return Ok(true);
         }
         let call = match &layout.helpers[helper] {
-            Helper::Typed(call) | Helper::Buffer(call) | Helper::Keyed(call) => call,
+            Helper::Typed(call)
+            | Helper::Buffer(call)
+            | Helper::Keyed(call)
+            | Helper::Prepend(call)
+            | Helper::BoundedProduct(call)
+            | Helper::Scale(call, _)
+            | Helper::Packed(call) => call,
             Helper::Endian(pair) => pair.restore(code, address.is_some(), predicate)?,
             Helper::ArithmeticTuple(tuple) => tuple.restore(code, address.is_some(), predicate)?,
             Helper::Headroom(test) => test.restore(code, address.is_some(), predicate)?,
+            Helper::Ceiling(test) => test.restore(code, address.is_some(), predicate)?,
+            Helper::Search(search) => search.restore(code, address.is_some(), predicate)?,
             _ => return Err("internal helper in a method call site".into()),
         };
         let binding = if predicate {

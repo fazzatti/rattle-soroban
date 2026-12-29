@@ -553,7 +553,7 @@ impl<'a> Execution<'a> {
         if self.phase == Phase::Body {
             self.effects.push(Effect {
                 active: live.clone(),
-                op: op.clone(),
+                op: op.clone().into_effect(),
                 args: args.to_vec(),
             })
         }

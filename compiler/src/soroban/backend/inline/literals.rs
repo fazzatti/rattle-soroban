@@ -45,7 +45,9 @@ impl Layout {
         if direct == 0 {
             return false;
         }
-        let shared = (2 * direct).min(128).min(choices.len() - direct);
+        let shared = (2 * direct)
+            .min(128 - self.globals.len())
+            .min(choices.len() - direct);
         let mut replacements = BTreeMap::new();
         for &(_, id, value) in &choices[..direct] {
             replacements.insert(id, Binding::Constant(value));

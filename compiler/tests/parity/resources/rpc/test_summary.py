@@ -1,4 +1,4 @@
-"""Check equal weighting with synthetic numbers in a temporary directory."""
+"""Check resource totals and per-metric coverage in a temporary directory."""
 from pathlib import Path
 import csv
 import json
@@ -9,24 +9,30 @@ from summary import Comparison, contract_row, summarize
 
 
 class SummaryTest(unittest.TestCase):
-    def test_mean_percentage_and_change_of_means_are_distinct(self):
+    def test_expensive_calls_and_zero_baselines_contribute_their_whole_cost(self):
         rows = [
             Comparison("small", Fraction(100), Fraction(50)),
             Comparison("large", Fraction(400), Fraction(360)),
         ]
-        # Two individual savings of 50% and 10%. The level drops from 250 to 205.
+        # Saving 50% on 100 and 10% on 400 saves 90 out of 500.
         self.assertEqual(
             contract_row("budget", rows),
-            ["budget", 2, "250", "205", "-18%", "-30%", 2, 0, 0, "2/0/0"],
+            ["budget", 2, "500", "410", "-90", "-18%", 2, 0, 0, "2/0/0"],
         )
-        # A zero baseline changes the levels and loss count only.
+        # A new cost with no individual percentage reduces the total saving.
         rows.append(Comparison("new", Fraction(0), Fraction(10)))
         self.assertEqual(
             contract_row("budget", rows)[4:],
-            ["-16%", "-30%", 2, 0, 1, "2/0/1"],
+            ["-80", "-16%", 2, 0, 1, "2/0/1"],
         )
+        self.assertEqual(contract_row("zero", rows[-1:])[5], "n/a")
 
-    def test_equal_weight_and_exclusions(self):
+    def test_small_percent_savings_can_cover_a_large_percent_loss(self):
+        rows = [Comparison("cheap", Fraction(1), Fraction(3)),
+                Comparison("expensive", Fraction(999), Fraction(947))]
+        self.assertEqual(contract_row("cpu", rows)[2:6], ["1000", "950", "-50", "-5%"])
+
+    def test_call_totals_with_different_method_counts_and_exclusions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "pairs.tsv").write_text("a\texamples/a.rt\ta.rs\nb\tb.rt\tb.rs\n")
@@ -45,11 +51,10 @@ class SummaryTest(unittest.TestCase):
             summarize(root)
             report = (root / "report.md").read_text()
             instructions = next(line for line in report.splitlines()
-                                if "instructions (RPC budget)" in line and "120" in line)
+                                if "instructions (RPC budget)" in line and "360" in line)
             self.assertIn("1/1 applications contributed 2/2 methods", report)
             self.assertIn("-50%", report.split("## Application examples")[1].split("## Matched method")[0])
-            self.assertIn("90", instructions)
-            self.assertIn("-25%", instructions)
+            self.assertIn("| 360 | 240 | -120 | -33.3333333333% |", instructions)
             with (root / "by-contract.csv").open() as f:
                 table = list(csv.DictReader(f))
             self.assertTrue(all(r["pairedMethods"] == "0" for r in table if r["metric"] == "memoryBytes"))
@@ -99,20 +104,23 @@ class PreflightSummaryTest(unittest.TestCase):
         summarize(self.root)
         return (self.root / "report.md").read_text()
 
-    def test_meters_use_the_same_contract_weights_as_budgets(self):
+    def test_resource_weights_are_independent_of_each_other_and_of_budgets(self):
         report = self.report()
         self.assertIn("## Measurement provenance", report)
         self.assertIn("stellar-rpc-preflight-v1", report)
         self.assertIn("Stock Stellar RPC omits these counters", report)
         self.assertIn("No measured invocation was submitted or applied", report)
         self.assertNotIn("Memory is available only if RPC reports bytes", report)
-        self.assertIn("| instructions (RPC budget) | 2 | 120 | 90 | -25% | -25% |", report)
-        self.assertIn("| cpuInsns (metered CPU in simulation) | 2 | 80 | 70 | -12.5% | -20% |", report)
-        self.assertIn("| memoryBytes (metered memory in simulation) | 2 | 200 | 150 | -25% | 0% |", report)
+        self.assertIn("| instructions (RPC budget) | 2 | 360 | 240 | -120 | -33.3333333333% |", report)
+        self.assertIn("| cpuInsns (metered CPU in simulation) | 2 | 210 | 170 | -40 | -19.0476190476% |", report)
+        self.assertIn("| memoryBytes (sum of metered peaks) | 2 | 700 | 450 | -250 | -35.7142857143% |", report)
         self.assertIn("| cpuInsns (metered CPU in simulation) | 3 | 0 | 0 | 0 | 1/2/0 |", report)
         with (self.root / "by-contract.csv").open() as f:
             rows = {(r["guest"], r["metric"]): r for r in csv.DictReader(f)}
         self.assertEqual(rows["a", "cpuInsns"]["rattleMean"], "30")
+        self.assertEqual(rows["a", "cpuInsns"]["rustTotal"], "100")
+        self.assertEqual(rows["a", "cpuInsns"]["rattleTotal"], "60")
+        self.assertEqual(rows["a", "cpuInsns"]["totalDelta"], "-40")
         self.assertEqual(rows["a", "memoryBytes"]["pairedMethods"], "2")
         self.assertEqual(rows["b", "memoryBytes"]["rattleResult"], "loss")
 

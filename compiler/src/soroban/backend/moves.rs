@@ -85,6 +85,25 @@ impl Labels {
 }
 
 impl Reads {
+    pub(super) fn search_slots(method: &Method, argc: usize) -> Res<BTreeSet<u32>> {
+        if !method.locals.iter().skip(argc).any(|t| *t == Ty::U64) {
+            return Ok(BTreeSet::new());
+        }
+        let mut counts = Self::default();
+        counts.slots.resize_with(method.locals.len(), Slot::default);
+        counts.count(&method.code, false)?;
+        Ok(counts
+            .slots
+            .iter()
+            .enumerate()
+            .skip(argc)
+            .filter(|(id, slot)| {
+                method.locals[*id] == Ty::U64 && slot.writes == 1 && slot.unread == 2
+            })
+            .map(|(id, _)| id as u32)
+            .collect())
+    }
+
     pub(super) fn new(
         method: &Method,
         argc: usize,

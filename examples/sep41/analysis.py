@@ -8,7 +8,7 @@ import json
 import re
 from fractions import Fraction
 from pathlib import Path
-from statistics import mean, median
+from statistics import median
 
 
 METHODS = (
@@ -148,10 +148,9 @@ def compare(groups, fields):
         for name, group in groups.items():
             methods[name][field] = statistics(group, field)
         stats = [m[field] for m in methods.values()]
-        changes = [s["changePct"] for s in stats if s["rustTotal"]]
         total.update(
-            meanMethodChangePct=mean(changes) if changes else None,
-            positiveRustMethods=len(changes),
+            deltaPerCall=total["rattleMean"] - total["rustMean"],
+            positiveRustMethods=sum(s["rustTotal"] > 0 for s in stats),
             zeroToZeroMethods=sum(s["rustTotal"] == s["rattleTotal"] == 0 for s in stats),
             zeroToPositiveMethods=sum(s["rustTotal"] == 0 < s["rattleTotal"] for s in stats),
         )
@@ -188,7 +187,7 @@ def report(info, methods):
         f"same-ledger pairs. The largest gap within a pair is {info['maxLedgerGap']} ledgers. "
         "Ledger state and network conditions can vary between transactions.",
         "Total change is 100 × (Rattle sum − Rust sum) / Rust sum. "
-        "Mean method change gives each method with a positive Rust sum equal weight. "
+        "Each method contributes in proportion to its Rust consumption of that resource. "
         "Zero baselines count in totals and paired comparisons. Undefined percentages appear "
         "as n/a, empty CSV cells or JSON null. Each paired difference is Rattle minus Rust. "
         "W/T/L counts pairs with lower, equal or higher Rattle values.",
@@ -214,7 +213,7 @@ def report(info, methods):
             data = totals[key]
             rows.append([
                 key, data["rustTotal"], data["rattleTotal"], pct(data["changePct"]),
-                pct(data["meanMethodChangePct"]), data["positiveRustMethods"],
+                number(data["deltaPerCall"]), data["positiveRustMethods"],
                 " / ".join(str(number(data[x])) for x in ("deltaMin", "deltaMedian", "deltaMax")),
                 "/".join(str(data[x]) for x in ("lower", "equal", "higher")),
             ])
@@ -224,7 +223,7 @@ def report(info, methods):
             if note:
                 parts.append(note)
             parts.append(table(["Metric", "Rust sum", "Rattle sum", "Total change",
-                                "Mean method change", "Positive methods", "Paired Δ min / median / max",
+                                "Δ per call", "Positive methods", "Paired Δ min / median / max",
                                 "W/T/L"], rows))
     def cell(data):
         return f"{data['rustTotal']} → {data['rattleTotal']} ({pct(data['changePct'])})"

@@ -123,8 +123,12 @@ excluding rent, CPU instructions and metered memory. Select any button
 for its method and transaction detail. The rounds menu applies to all
 three at once. The first round includes initial writes. Rounds 2–10
 reuse those entries. Each percentage compares the selected Rattle
-total with the corresponding Rust total. The mean across methods
-gives every method the same weight.
+total with the corresponding Rust total. A method that uses ten times
+as many Rust instructions has ten times the influence on the CPU change.
+Memory uses its own baseline and sums the metered bytes from each call.
+For each metric the board identifies the largest Rust contributor and
+shows its share of that total. Changing the rounds recalculates both.
+A zero Rust total has no percentage change.
 
 For an initial run with no separate readbacks, use the original replay.
 

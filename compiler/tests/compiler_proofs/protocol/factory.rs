@@ -305,24 +305,60 @@ fn fields(t: &mut Trace, guard: &Bool, map: &BV) -> [BV; 2] {
     })
 }
 
-#[test]
-fn constructor_and_bound_reference_use_exact_argument_words_and_record_keys() {
-    let bytes = artifact(SOURCE);
-    let m = factory(&bytes);
-    bootstrap(&m).prove("factory.bootstrap");
+fn bind(m: &Module<'_>) -> Claim {
     let inputs = ["salt", "name"].map(raw);
     let [salt, name] = &inputs;
     let mut t = Trace::new();
     check(&mut t, salt);
     t.require(tag(name, 73));
     let owner = t.object(2, &[], 77);
-    let record = t.record(22, &[("owner", owner), ("tag", name.clone())]);
+    let record = t.record(22, &[("owner", owner.clone()), ("tag", name.clone())]);
     let deployer = t.object(2, &[], 77);
-    let [owner, name] = fields(&mut t, &Bool::from_bool(true), &record);
-    let reference = key(&mut t, &name);
+    // The just-constructed immutable map is still in the first row.
+    // Script both static map_get sites, requiring each to be unreachable.
+    // Deployment must use the exact words passed to the bulk constructor.
+    let _ = fields(&mut t, &Bool::from_bool(false), &record);
+    let reference = key(&mut t, name);
     let args = t.empty(25, 75);
     let child = t.object(14, &[deployer, owner, reference, salt.clone(), args], 77);
-    t.finish(&m, "bind", &inputs, child).prove("factory.bind");
+    t.finish(m, "bind", &inputs, child)
+}
+
+#[test]
+fn constructor_and_bound_reference_use_exact_argument_words_and_record_keys() {
+    let bytes = artifact(SOURCE);
+    let m = factory(&bytes);
+    bootstrap(&m).prove("factory.bootstrap");
+    bind(&m).prove("factory.bind");
+}
+
+#[test]
+fn reading_the_cached_tag_in_place_of_the_bound_owner_has_a_counterexample() {
+    let mut bytes = artifact(SOURCE);
+    let mut owner = None;
+    for section in Parser::new(0).parse_all(&bytes) {
+        let Payload::CodeSectionEntry(body) = section.unwrap() else {
+            continue;
+        };
+        for op in body
+            .get_operators_reader()
+            .unwrap()
+            .into_iter_with_offsets()
+        {
+            if let (Operator::I64Load { memarg }, at) = op.unwrap() {
+                if memarg.offset == 96 {
+                    assert_eq!(&bytes[at + 1..at + 3], &[3, 96]);
+                    assert!(owner.replace(at + 2).is_none());
+                }
+            }
+        }
+    }
+    // The next word in this row holds the String supplied as the tag.
+    bytes[owner.unwrap()] = 104;
+    let claim = bind(&factory(&bytes));
+    let solver = solver_for(claim.wrong);
+    solver.assert(claim.success);
+    assert_eq!(solver.check(), SatResult::Sat);
 }
 
 fn handle(t: &Trace, kind: u32) -> BV {

@@ -6,22 +6,30 @@ use wasm::{Event, Reply};
 
 #[path = "wide/carry.rs"]
 mod carry;
+#[path = "wide/ceiling.rs"]
+mod ceiling;
 #[path = "wide/distances.rs"]
 mod distances;
 #[path = "wide/division.rs"]
 mod division;
 #[path = "wide/headroom.rs"]
 mod headroom;
+#[path = "wide/immediates256.rs"]
+mod immediates256;
 #[path = "wide/logarithm.rs"]
 mod logarithm;
 #[path = "wide/order.rs"]
 mod order;
+#[path = "wide/product_bounded.rs"]
+mod product_bounded;
 #[path = "wide/product_tuple.rs"]
 mod product_tuple;
 #[path = "wide/root.rs"]
 mod root;
 #[path = "wide/rotate.rs"]
 mod rotate;
+#[path = "wide/scale.rs"]
+mod scale;
 #[path = "wide/tuple.rs"]
 mod tuple;
 

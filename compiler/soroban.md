@@ -1102,20 +1102,46 @@ interface. The [example token](../examples/sep41/token.rt) exercises both.
 * The default CPU plan can reuse an immutable tagged key or an encoded
   record within a single Soroban frame. It compares both full input words.
   When the data fields of an event match a two-field record in name, type
-  and order, the same map can serve the write and event. Every storage
-  access, authorization, expiry check and event still runs in source order.
-  A read after a debit therefore sees the debit even in a self-transfer.
+  and order, the same map can serve the write and event. On a warm page,
+  several key families can share an indexed table of constructed vectors.
+  Both words must match. Entries hold keys, never the balances stored at
+  those keys. A read after a debit therefore sees the debit even in a
+  self-transfer. A successful TTL extension can establish presence for
+  an immediately following read of the same key. The extension, actual
+  read and decoder still execute.
 * For a closed group of getters the memory plan can retain a checked host
   map. It validates the full symbol key set and every required member,
-  including fields the getter discards. Only small, flat records of up to
+  including fields the getter discards. A missing required field hits
+  the same guest trap as the bulk decoder, before calling `map_get`.
+  Only small, flat records of up to
   four required fields with immediate symbol keys qualify. Records with a
   materialized fallback keep their ordinary private layout. The compiler
   follows calls from each export and initializes the first page only for
   entry points that can need it. The token's `balance`, `decimals`, `name`
-  and `symbol` avoid that allocation. The other entry points keep the
-  bulk memory operations. Arrays, dynamic buffers and observable handles
-  can rule out this plan. Smaller initial memory does not imply a smaller
-  peak for every call.
+  and `symbol` avoid that allocation for ordinary values. A transfer can
+  take different paths for an ordinary address and a muxed address.
+  Large boxed amounts, optional event fields or a bulk write can still
+  require a page. The compiler checks the methods reached through private
+  calls as well as the export itself.
+* With the memory objective, a short vector can use a sequence of pushes
+  before the first page exists. A bulk constructor remains available
+  after initialization in mixed modules. The extra import has a cost on
+  every invocation. User loops and observable object handles restrict
+  this choice. Direct `host::` vector and byte calls retain the host
+  representation, including tuples supplied as vectors. They keep
+  the original bounds failures and check the declared return type.
+* In a module with infrequent SDK vector edits, `set` and `push_back`
+  can share an insertion import. Replacement deletes the indexed item
+  before inserting at the same position. The delete checks the original
+  bounds. An append inserts at the current length. Replacement copies
+  an extra vector, so the compiler excludes repeated paths such as loop
+  bodies. A large one-off edit can cost more. Check the individual edit
+  and the total workload when choosing a build.
+* For closed arithmetic methods with tuple scratch space and at least
+  four distinct integer accessors, the memory plan can share two XDR
+  imports for boxed reads. Ordinary immediate values skip the reader.
+  The [numeric tests](tests/internal/numeric_reads.rs) check signed
+  limits, cache eviction and tuple storage.
 * When six otherwise separate imports can share four XDR byte operations,
   the backend can encode large signed amounts, muxed addresses and literal
   strings through the protocol's `ScVal` representation. Small signed
@@ -1123,11 +1149,19 @@ interface. The [example token](../examples/sep41/token.rt) exercises both.
   range goes through full-width arithmetic. A checked comparison with
   `i128::MAX - amount` preserves the subtraction trap for negative amounts.
   Muxed account and contract addresses retain the full unsigned ID.
+* The compiler can evaluate small signed and unsigned 256-bit operations
+  on tagged words. Large operands and results retain the SDK operation
+  unless a more specific range check applies. For example,
+  [royalties](../examples/collectible/collectible.rt) can use a 160-bit
+  intermediate for a signed 128-bit amount times an unsigned 32-bit rate
+  divided by a positive literal. Narrowing still checks the final range.
+  For a [bounded signed product](src/soroban/backend/bounded_product.rs)
+  both factors must have magnitude at most 2^127 at every eligible site.
+  The complete product fits in four 64-bit limbs, including both signs.
 * Declared literal contract errors with unambiguous success types can
   propagate through private calls in a return word. The protocol-30 host
   escalates the contract error and rolls back the frame. A raw Wasm runner
-  can see that word in place of an immediate failure. A missing required
-  map field can also report a host missing-value diagnostic. Compare
+  can see that word in place of an immediate failure. Compare
   public results, `try_call` errors and effects when testing compatibility.
   Internal diagnostics and the number of temporary objects may differ.
 
@@ -2515,6 +2549,47 @@ these snapshots is limited to 64 KiB per method. Unbounded growth,
 host inputs and unsupported elements keep the usual host representation.
 The [scratch proofs](tests/compiler_proofs/linear/growing.rs) examine
 the emitted copies, the changed element and the original contents.
+
+Both objectives can keep a private scalar newtype or two 32-bit fields
+in one Wasm word when all callers agree on its representation. Checked
+parameters, public records and stored values retain their SDK encoding.
+Small local ordered maps and sets can use sorted snapshots of scalar
+keys and values. A [byte or vector result](tests/internal/vector_outputs.rs)
+can stay private through edits and materialize once at the SDK boundary.
+The compiler tracks the live length separately from the reserved space.
+
+The compiler can also keep an [isolated SDK map](tests/internal/singleton.rs)
+with a single scalar entry in one word. Both operands are evaluated before
+the write, and the checked lookup still distinguishes a missing key from
+a zero or false value. A [checked record argument](tests/internal/record_arguments.rs)
+used only for projections can share one validated snapshot. This includes
+an eligible record inside a tagged union. An unused field must still pass
+its normal SDK check. Escaping records retain their wire representation.
+
+Both objectives can share [one numeric reader](tests/internal/wide_reads.rs)
+across several boxed integer types. On a miss it serializes the value and
+copies the payload after its four-byte XDR discriminant. The two slots
+hold the full object handles and up to 32 bytes each. Small values skip
+serialization. A module with a raw memory observer or an explicitly
+requested accessor keeps its ordinary host calls.
+
+With `--optimize-for memory`, some closed methods can also keep result
+payloads and enum fields in private Wasm globals. For example, the
+[field parser](tests/parity/fields/contract.rt) can use twelve words
+in place of an entire page. This plan requires a module without host
+imports, one known destination per writer, aligned accesses and a
+bounded private area. A dynamic index still goes through a checked
+read. The [scratch tests](tests/internal/scratch_words.rs) exercise
+every slot and compare the parser against the ordinary memory layout.
+
+A separate [mixed layout](tests/internal/mixed_words.rs) can keep up to
+six private words in globals when only some of the entry points need
+a page. A method with a bulk operation still allocates before use.
+Short immutable vectors can use a few pushes on a path that would
+otherwise need a whole page. The [planner](tests/internal/page_vectors.rs)
+limits both the tuple size and the aggregate pushes along a call path.
+Compare the two objectives on the same workload because extra host
+dispatch can cost more CPU.
 
 An empty vector filled with `extend(start..end)` or
 `(start..end).for_each(|i| jobs.push(i))` and consumed once by

@@ -255,7 +255,7 @@ fn groups_preserve_alignment_and_never_conflate_different_payload_checks() {
         ("H".into(), vec![Ty::Bool]),
         ("I".into(), vec![Ty::Bool]),
     ]);
-    body.union_payload(0, 1, 2, &cases);
+    body.union_payload(0, 1, 2, &cases, None);
     let masks: Vec<_> = body
         .code
         .ops
@@ -309,7 +309,7 @@ fn a_late_missing_member_cannot_prevent_an_earlier_probe() {
         ("B".into(), pair.clone()),
         ("C".into(), pair),
     ]);
-    body.union_payload(0, 1, 2, &cases);
+    body.union_payload(0, 1, 2, &cases, None);
     // Identical layouts at indices 1 and 2 do not form an aligned block.
     assert_eq!(body.code.checks.len(), 4);
     for pair in body.code.checks.chunks_exact(2) {

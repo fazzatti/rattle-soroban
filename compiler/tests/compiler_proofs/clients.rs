@@ -10,6 +10,51 @@ use wasm::Reply;
 const CLIENTS: &str = include_str!("../parity/clients/contract.rt");
 const CROSS: &str = include_str!("../parity/cross/contract.rt");
 
+#[test]
+fn a_nested_public_check_after_a_typed_call_preserves_the_first_error() {
+    let bytes = artifact(
+        r#"#![dialect(Rust)]
+        #![soroban]
+        use soroban_sdk::{assert_with_error,contract,contractimpl,contracterror,contractclient,Env,Address};
+        #[contracterror] #[derive(Copy,Clone,Debug,Eq,PartialEq)] #[repr(u32)]
+        pub enum Failure { Stale=7, Outdated=9 }
+        #[contractclient(name = "RateClient")]
+        pub trait Rate { fn quote(e:Env, units:u32)->u32; }
+        #[contract] pub struct Router;
+        #[contractimpl] impl Router {
+            pub fn read(e:Env,target:Address,n:u32)->u32
+                calls { RateClient::new(&e,&target).quote(&n) }
+            {
+                let value=RateClient::new(&e,&target).quote(&n);
+                assert_with_error!(&e,value!=0,Failure::Stale);
+                value
+            }
+            pub fn run(e:Env,target:Address,n:u32)->u32
+                calls { RateClient::new(&e,&target).quote(&n) }
+            {
+                let value=Self::read(e.clone(),target,n);
+                assert_with_error!(&e,value!=1,Failure::Outdated);
+                value
+            }
+        }"#,
+    );
+    let module = Module::with_imports(&bytes, &[("d", "_", 3), ("v", "g", 2)]);
+    for export in ["read", "run"] {
+        let inputs = ["target", "amount"].map(raw);
+        let mut s = Script::new(Bool::and(&[tag(&inputs[0], 77), tag(&inputs[1], 4)]), 1, 0);
+        let vector = s.vector(&yes(), &inputs[1..]);
+        let reply = s.invoke(0, &[inputs[0].clone(), symbol("quote"), vector]);
+        s.require(tag(&reply, 4));
+        let fallback = if export == "run" {
+            reply.eq(num(1)).ite(&error(9), &reply)
+        } else {
+            reply.clone()
+        };
+        let expected = reply.eq(num(0)).ite(&error(7), &fallback);
+        unsat(export, s.violation(&module, export, &inputs, expected));
+    }
+}
+
 fn client(method: &str, output: &str, result: &str, via_alias: bool) -> Vec<u8> {
     let (alias, declaration) = if via_alias {
         ("pub type Reply = Result<u32, Status>;", "Reply")
@@ -293,6 +338,55 @@ fn all_dynamic_exports_forward_the_exact_three_arguments() {
             s.violation(&module, name, &inputs, expected),
         );
     }
+}
+
+// The memory profile uses no SDK vectors for the nested invocation
+// result. Check the raw reply, selected channel, conversion, host arguments
+// and liveness for every input word and both trapping and successful calls.
+fn register_violation(bytes: &[u8], name: &str) -> Bool {
+    let module = Module::registers(bytes, &[("d", "_", 3), ("d", "0", 3)], 2);
+    let (inputs, valid) = dynamic();
+    let mut s = Script::new(valid, usize::MAX, usize::MAX);
+    let reply = s.invoke(1, &inputs);
+    let ok = low_byte(&reply, 3).not();
+    let answer = if name == "attempted" {
+        flag(ok, 64)
+    } else {
+        ok.ite(&tag(&reply, 4).ite(&reply, &num(11)), &num(12))
+    };
+    s.violation(&module, name, &inputs, answer)
+}
+
+#[test]
+fn local_result_registers_preserve_invocation_and_conversion_errors() {
+    let bytes = memory_artifact(CROSS);
+    for name in ["attempted", "classify"] {
+        unsat(name, register_violation(&bytes, name));
+    }
+}
+
+#[test]
+fn overwriting_a_live_conversion_payload_has_a_counterexample() {
+    use wasmparser::{Operator, Parser, Payload};
+    let mut bytes = memory_artifact(CROSS);
+    let mut site = None;
+    for payload in Parser::new(0).parse_all(&bytes) {
+        if let Payload::CodeSectionEntry(f) = payload.unwrap() {
+            for op in f.get_operators_reader().unwrap().into_iter_with_offsets() {
+                let (op, at) = op.unwrap();
+                if matches!(op, Operator::GlobalSet { global_index: 1 }) {
+                    assert!(site.replace(at + 1).is_none());
+                }
+            }
+        }
+    }
+    let at = site.unwrap();
+    assert_eq!(bytes[at], 1);
+    bytes[at] = 0;
+    assert_eq!(
+        solver_for(register_violation(&bytes, "classify")).check(),
+        SatResult::Sat
+    );
 }
 
 fn clients_module(bytes: &[u8]) -> Module<'_> {

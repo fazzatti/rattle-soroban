@@ -596,6 +596,22 @@ fn a_view_can_abstract_a_ledger_read_in_old_and_current_state() {
 }
 
 #[test]
+fn explicit_collection_calls_keep_the_same_effects_and_view_rules() {
+    model(
+        r#"
+        #[view] fn size(v:Vec<u32>)->u32 { host::vec_len(v) }
+        #[contract] pub fn length(v:Vec<u32>)->u32
+            uses { host::vec_len(v) }
+            ensures { result == size(v) }
+        { v.len() }"#,
+    );
+    let reason = diagnostic(
+        "#[view] fn edit(b:Bytes)->Bytes { host::bytes_pop(b) } #[contract] pub fn run(){}",
+    );
+    assert!(reason.contains("can only read state"), "{reason}");
+}
+
+#[test]
 fn a_view_cannot_hide_a_storage_mutation() {
     let reason = diagnostic(
         "#[instance] static X:u32; #[view] fn fake(){ X.set(1); } #[contract] pub fn show(){}",

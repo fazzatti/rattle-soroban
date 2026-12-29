@@ -7,7 +7,6 @@ from collections import Counter
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
-from statistics import mean
 from typing import NamedTuple
 
 
@@ -135,8 +134,8 @@ class Comparison(NamedTuple):
         return "win" if self.delta < 0 else "loss" if self.delta > 0 else "tie"
 
 
-def average(name, rows):
-    return Comparison(name, mean(x.rust for x in rows), mean(x.rattle for x in rows))
+def total(name, rows):
+    return Comparison(name, sum(x.rust for x in rows), sum(x.rattle for x in rows))
 
 
 def number(value):
@@ -177,11 +176,10 @@ def table(header, rows):
 def contract_row(label, contracts):
     if not contracts:
         return [label, 0, "unavailable", "unavailable", "n/a", "n/a", 0, 0, 0, "0/0/0"]
-    overall = average(label, contracts)
-    changes = [x.percent for x in contracts if x.rust]
+    overall = total(label, contracts)
     return [
         label, len(contracts), number(overall.rust), number(overall.rattle),
-        percent(overall.percent), percent(mean(changes) if changes else None), len(changes),
+        number(overall.delta), percent(overall.percent), sum(x.rust > 0 for x in contracts),
         sum(x.rust == x.rattle == 0 for x in contracts),
         sum(x.rust == 0 and x.rattle > 0 for x in contracts), scores(contracts),
     ]
@@ -195,7 +193,7 @@ def summarize(directory):
     memory_note = "Memory is available only if RPC reports bytes in its cost fields or a Core diagnostic."
     if metered:
         core["cpuInsns"] = "cpuInsns (metered CPU in simulation)"
-        core["memoryBytes"] = "memoryBytes (metered memory in simulation)"
+        core["memoryBytes"] = "memoryBytes (sum of metered peaks)"
         provenance = [
             "## Measurement provenance",
             f"The standalone-only Stellar RPC response extension `{PREFLIGHT}` returns "
@@ -210,7 +208,7 @@ def summarize(directory):
     })
     apps = {name for name, source, _ in tsv(directory / "pairs.tsv", 3)
             if source.startswith("examples/")}
-    headers = ["Metric", "Contracts", "Rust", "Rattle", "Change of means", "Mean contract change",
+    headers = ["Metric", "Contracts", "Rust total", "Rattle total", "Difference", "Change",
                "Positive baselines", "0 → 0", "0 → positive", "Contract W/T/L"]
     summary, app_summary, coverage, regressions, detail = [], [], [], [], []
     for field in [*core, *extras]:
@@ -227,13 +225,14 @@ def summarize(directory):
             rust_only += left
             rattle_only += right
             neither += absent
-            values = [""] * 5
+            values = [""] * 8
             if pairs:
-                item = average(guest, pairs)
+                item = total(guest, pairs)
                 methods.extend(pairs)
                 contracts.append(item)
-                values = [number(item.rust), number(item.rattle), number(item.delta),
-                          number(item.percent), item.result]
+                values = [number(item.rust / len(pairs)), number(item.rattle / len(pairs)),
+                          number(item.delta / len(pairs)), number(item.percent), item.result,
+                          number(item.rust), number(item.rattle), number(item.delta)]
             records.append([guest, field, selected[guest], len(rows), len(pairs),
                             left, right, absent, *values])
         coverage.append([label, len(methods), rust_only, rattle_only, neither, scores(methods)])
@@ -265,23 +264,22 @@ def summarize(directory):
             [s, n, "included" if s == "matched" else "excluded"] for s, n in sorted(statuses.items())
         ]),
         *provenance,
-        "## Equal-weight contract averages",
-        "For each metric, first average the matched methods reporting both measurements within "
-        "each contract. Then average the contributing contracts equally. The change of means is "
-        "100 × (Rattle mean − Rust mean) / Rust mean. The mean contract change averages the "
-        "individual percentages over positive Rust baselines only. A zero Rust baseline still "
-        "counts in the level averages and comparisons. Lower Rattle usage is a win. "
-        "All comparisons use exact inputs before display rounding.",
+        "## Resource totals across matched calls",
+        "Each change is 100 × (Rattle total − Rust total) / Rust total. "
+        "A call that uses twice as much Rust CPU has twice the influence on CPU savings. "
+        "Memory uses its own weights and sums each invocation’s peak, measured separately. "
+        "Zero baselines contribute to totals. A zero overall baseline has no percentage. "
+        "Win, tie and loss counts describe the sample. They do not enter the calculation.",
         table(headers, summary),
         "## Application examples",
         f"{sum(bool(groups[g]) for g in apps)}/{len(apps)} applications contributed "
         f"{sum(len(groups[g]) for g in apps)}/{sum(selected[g] for g in apps)} methods. "
-        "This subset includes every pair under `examples/` and uses the same averaging rule. "
+        "This subset includes every pair under `examples/` and uses the same resource weighting. "
         "The overall results above already include these contracts.",
         table(headers, app_summary),
         "## Matched method coverage",
         "Each row partitions all matched methods. Missing fields are never counted as zero. "
-        "Extra fields need paired observations to enter the averages. Instructions are "
+        "Extra fields need paired observations to enter the totals. Instructions are "
         "the RPC budget including headroom. The minimum resource fee excludes inclusion fees. "
         f"{memory_note} "
         "Read-only and read-write counts measure ledger keys, including live contracts.",
@@ -289,17 +287,17 @@ def summarize(directory):
         "## Largest regressions",
         "Up to three increases per metric, shown as absolute increase and percentage. "
         "The percentage ranking excludes zero baselines. Method increases can remain "
-        "even when the average for their contract improves.",
+        "even when the total for their contract improves.",
         table(["Metric", "Contracts by increase", "Contracts by percent", "Methods by increase"],
               regressions) if regressions else "No increases in paired measurements.",
-        "See [by-contract.csv](by-contract.csv) for method counts and averages per contract. "
+        "See [by-contract.csv](by-contract.csv) for counts, totals and per-call means within each contract. "
         "Blank measurements indicate no paired observations. Blank percentages also cover zero Rust baselines.",
     ]
     with (directory / "by-contract.csv").open("w", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(["guest", "metric", "selectedMethods", "matchedMethods", "pairedMethods",
                          "rustOnly", "rattleOnly", "neither", "rustMean", "rattleMean",
-                         "delta", "changePct", "rattleResult"])
+                         "delta", "changePct", "rattleResult", "rustTotal", "rattleTotal", "totalDelta"])
         writer.writerows(detail)
     (directory / "report.md").write_text("\n\n".join(parts) + "\n", encoding="utf-8")
 

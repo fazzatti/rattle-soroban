@@ -37,6 +37,7 @@ enum Control<'a> {
 pub struct Module<'a> {
     initial: Array,
     globals: Vec<i64>,
+    mutable_words: usize,
     imports: Vec<usize>,
     map_unpack: Option<usize>,
     vec_unpack: Option<usize>,
@@ -101,6 +102,7 @@ struct Script<'a> {
     replies: &'a [Reply],
     events: Vec<Event>,
     memory: Array,
+    registers: Vec<BV>,
     too_long: Vec<Bool>,
     // Optional post-state of one successful SDK copy into guest memory.
     // The caller separately checks the range, arguments and liveness.
@@ -148,9 +150,39 @@ impl<'a> Module<'a> {
     }
 
     pub fn with_imports(bytes: &'a [u8], expected: &[(&str, &str, usize)]) -> Self {
+        Self::layout(bytes, expected, 0, 1)
+    }
+
+    // Scalar SDK integer adapters can import arithmetic while keeping
+    // both the mutable global prefix and initial page count at zero.
+    // Pin the one numeric import and reject any data or memory access.
+    pub fn scalar_integer(bytes: &'a [u8], field: &str) -> Self {
+        let module = Self::layout(bytes, &[("i", field, 2)], 0, 0);
+        module.no_memory_access();
+        module
+    }
+
+    // This mode pins a zero-page module with an exact, private prefix
+    // of mutable i64 globals. It admits only direct external calls, no
+    // memory operators, active data or host copies into guest memory.
+    pub fn registers(bytes: &'a [u8], expected: &[(&str, &str, usize)], n: usize) -> Self {
+        assert!(n > 0);
+        assert!(expected.iter().all(|i| matches!(i, ("d", "_" | "0", 3))));
+        let module = Self::layout(bytes, expected, n, 0);
+        module.no_memory_access();
+        module
+    }
+
+    fn layout(
+        bytes: &'a [u8],
+        expected: &[(&str, &str, usize)],
+        mutable_words: usize,
+        pages: u64,
+    ) -> Self {
         Validator::new().validate_all(bytes).unwrap();
         let mut initial = empty_memory();
         let mut globals = vec![];
+        let mut has_memory = false;
         let mut imports = vec![];
         let mut types = Vec::new();
         let mut arities = Vec::new();
@@ -192,18 +224,23 @@ impl<'a> Module<'a> {
                     for global in reader {
                         let global = global.unwrap();
                         let ty = global.ty;
-                        assert!(ty.content_type == ValType::I64 && !ty.mutable && !ty.shared);
+                        assert!(ty.content_type == ValType::I64 && !ty.shared);
+                        assert_eq!(ty.mutable, globals.len() < mutable_words);
                         let mut init = global.init_expr.get_operators_reader();
                         let Op::I64Const { value } = init.read().unwrap() else {
                             panic!("expected an i64 constant initializer")
                         };
                         assert!(matches!(init.read(), Ok(Op::End)) && init.eof());
+                        if ty.mutable {
+                            assert_eq!(value, 0);
+                        }
                         globals.push(value);
                     }
                 }
                 Payload::ExportSection(reader) => {
                     for export in reader {
                         let export = export.unwrap();
+                        assert_ne!(export.kind, ExternalKind::Global);
                         if export.kind == ExternalKind::Func {
                             exports.insert(export.name, export.index as usize);
                         }
@@ -214,16 +251,19 @@ impl<'a> Module<'a> {
                     assert_eq!(count as usize, arities.len())
                 }
                 Payload::MemorySection(reader) => {
+                    has_memory = true;
                     assert_eq!(reader.count(), 1);
                     let mem = reader.into_iter().next().unwrap().unwrap();
                     assert!(
                         !mem.memory64
                             && !mem.shared
-                            && mem.initial == 1
+                            && mem.initial == pages
                             && mem.page_size_log2.is_none()
                     );
                 }
                 Payload::DataSection(reader) => {
+                    assert_eq!(pages, 1);
+                    assert_eq!(mutable_words, 0);
                     // Active segments are copied in section order before
                     // any export runs. Do not assume zero-filled memory
                     // when a contract contains record keys or literal data.
@@ -254,9 +294,12 @@ impl<'a> Module<'a> {
             }
         }
         assert_eq!(imports.len(), expected.len());
+        assert!(globals.len() >= mutable_words);
+        assert!(pages == 1 || has_memory);
         Self {
             initial,
             globals,
+            mutable_words,
             imports,
             map_unpack: expected.iter().position(|entry| *entry == ("m", "c", 4)),
             vec_unpack: expected.iter().position(|entry| *entry == ("v", "h", 3)),
@@ -272,24 +315,40 @@ impl<'a> Module<'a> {
     // Other probes must still provide every explicit map or vector field.
     pub fn forwarding(bytes: &'a [u8], expected: &[(&str, &str, usize)]) -> Self {
         let mut module = Self::with_imports(bytes, expected);
-        for (_, body) in &module.functions {
+        module.no_memory_access();
+        module.map_unpack = None;
+        module.vec_unpack = None;
+        module
+    }
+
+    fn no_memory_access(&self) {
+        for (_, body) in &self.functions {
             for op in body.get_operators_reader().unwrap() {
                 assert!(
                     !matches!(
                         op.unwrap(),
                         Op::I64Load8U { .. }
+                            | Op::I64Load16U { .. }
+                            | Op::I64Load32U { .. }
+                            | Op::I64Load32S { .. }
+                            | Op::I32Load { .. }
+                            | Op::I32Load8U { .. }
+                            | Op::I32Load16U { .. }
+                            | Op::I32Store { .. }
+                            | Op::I32Store8 { .. }
+                            | Op::I64Store16 { .. }
+                            | Op::I64Store32 { .. }
+                            | Op::MemoryGrow { .. }
+                            | Op::MemorySize { .. }
                             | Op::I64Load { .. }
                             | Op::I64Store { .. }
                             | Op::I64Store8 { .. }
                             | Op::MemoryCopy { .. }
                     ),
-                    "a forwarding wrapper must not access memory"
+                    "this proof requires a module without guest memory accesses"
                 );
             }
         }
-        module.map_unpack = None;
-        module.vec_unpack = None;
-        module
     }
 
     pub fn run(&self, name: &str, args: &[BV]) -> Outcome {
@@ -316,6 +375,7 @@ impl<'a> Module<'a> {
             replies,
             events: vec![],
             memory: self.initial.clone(),
+            registers: vec![word(0); self.mutable_words],
             too_long: vec![],
             host_copy: None,
         };
@@ -493,6 +553,16 @@ impl<'a> Module<'a> {
                     }
                     continue;
                 }
+                Op::BrIf { relative_depth } if relative_depth as usize == control.len() => {
+                    // The implicit outer label returns the top i64. The
+                    // fallthrough path keeps that exact operand in place.
+                    let take = pop(&mut stack).ne(BV::from_u64(0, 32));
+                    let value = stack.last().unwrap().clone();
+                    assert_eq!(value.get_size(), 64);
+                    early.push((Bool::and(&[live.clone(), take.clone()]), value));
+                    live = Bool::and(&[live, take.not()]).simplify();
+                    continue;
+                }
                 Op::BrIf { relative_depth } => {
                     let target = control.len() - 1 - relative_depth as usize;
                     let Control::Block {
@@ -626,8 +696,18 @@ impl<'a> Module<'a> {
                     continue;
                 }
                 Op::I64Const { value } => BV::from_i64(value, 64),
+                Op::GlobalGet { global_index } if (global_index as usize) < self.mutable_words => {
+                    script.registers[global_index as usize].clone()
+                }
                 Op::GlobalGet { global_index } => {
                     BV::from_i64(self.globals[global_index as usize], 64)
+                }
+                Op::GlobalSet { global_index } => {
+                    // A call and its caller share the same instance. Like a
+                    // store, a write is visible only along its live path.
+                    let slot = &mut script.registers[global_index as usize];
+                    *slot = live.ite(&pop(&mut stack), &*slot);
+                    continue;
                 }
                 Op::I32Const { value } => BV::from_i64(value.into(), 32),
                 Op::LocalGet { local_index } => locals[local_index as usize].clone(),

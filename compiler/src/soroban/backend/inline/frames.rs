@@ -1,8 +1,56 @@
-//! Place a one-use adapter inside its caller. The operand stack
+//! Place an adapter inside its caller. The operand stack
 //! already contains the argument words. Save them in reverse order,
 //! then trim redundant moves. Use the temporary slots only for this
 //! occurrence. An enclosing loop's counters precede these slots.
 use super::*;
+
+// Each retained function costs memory on every invocation, even if the
+// only path to it is a different export. In the memory profile allow
+// a small amount of duplicate code for common guards and storage calls.
+// Keep the same frame checks, relocation protection and replay sites.
+const REPEATED_BUDGET: usize = 1536;
+const PER_ADAPTER: usize = 192;
+
+fn repeatable(helper: &Helper, uses: usize) -> bool {
+    (2..=6).contains(&uses)
+        && matches!(
+            helper,
+            Helper::Typed(Call {
+                op: Op::Guard(Some(_), _) | Op::Storage(..),
+                ..
+            }) | Helper::Keyed(Call {
+                op: Op::Storage(..),
+                ..
+            })
+        )
+}
+
+// Few-use tag checks, sentinel projections and scalar operations also
+// pay the fixed function cost on unrelated invocations. Copy the checked
+// instructions themselves, never synthesize a comparison or unchecked
+// arithmetic from the source operator. A wide path with a return or a
+// scratch address remains ineligible under the ordinary frame checks.
+fn repeated_value(helper: &Helper, uses: usize) -> bool {
+    if !(2..=6).contains(&uses) {
+        return false;
+    }
+    let Helper::Typed(c) = helper else {
+        return matches!(helper, Helper::Ceiling(_));
+    };
+    match (&c.op, c.args.as_slice(), &c.ret) {
+        (Op::Check, [t], out) => t == out,
+        (Op::IsSome | Op::Unwrap | Op::UnwrapError, [Ty::Option(_) | Ty::Result(..)], _)
+        | (Op::Or, [Ty::Option(_) | Ty::Result(..), _], _)
+        | (Op::Bits(BitOp::Sign { .. }), [_], Ty::Bool) => true,
+        (Op::Arithmetic(op), [a, b], Ty::Bool) if a == b => {
+            matches!(op.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=")
+        }
+        (Op::Arithmetic(op), [a, b], Ty::U32) if *a == Ty::U32 && a == b => {
+            matches!(op.as_str(), "+" | "-")
+        }
+        _ => false,
+    }
+}
 
 impl Adapter {
     // The call bound includes only functions with a final binding in
@@ -149,6 +197,29 @@ impl Template {
             .iter()
             .any(|op| matches!(op, I::LocalGet(_) | I::LocalSet(_) | I::LocalTee(_)))
     }
+
+    fn repeated_cost(&self, uses: usize) -> usize {
+        // Charge the entire copy, before credit for removing a call and
+        // its body. A relocated u32 local index can gain four bytes.
+        // Reserve a new i64 local group and a wider body length per site.
+        // Pinned call targets can only get smaller during final numbering.
+        let locals = self
+            .ops
+            .iter()
+            .filter(|op| matches!(op, I::LocalGet(_) | I::LocalSet(_) | I::LocalTee(_)))
+            .count();
+        let declarations = if locals == 0 { 0 } else { 6 };
+        uses.saturating_mul(self.bytes.len() + 4 * locals + declarations + 4)
+    }
+
+    fn reserve_repeated(&self, uses: usize, remaining: &mut usize) -> bool {
+        let cost = self.repeated_cost(uses);
+        if cost > PER_ADAPTER || cost > *remaining {
+            return false;
+        }
+        *remaining -= cost;
+        true
+    }
 }
 
 impl Layout {
@@ -183,10 +254,17 @@ impl Layout {
         let mut table = vec![];
         let call_bound = self.imports + self.retained.len() as u32;
         let mut numbers = BTreeMap::new();
+        let mut remaining = REPEATED_BUDGET;
+        let mut candidates = Vec::with_capacity(self.retained.len());
+        let mut values = Vec::new();
         for (index, (&id, uses)) in self.retained.iter().zip(self.physical_uses()).enumerate() {
             let target = self.imports + index as u32;
             let adapter = &adapters[id];
-            let candidate = if uses != 1 || pinned.contains(&target) || !adapter.dynamic.is_empty()
+            let repeat = self.memory_goal && repeatable(&self.helpers[id], uses);
+            let value = self.memory_goal && repeated_value(&self.helpers[id], uses);
+            let candidate = if (uses != 1 && !repeat && !value)
+                || pinned.contains(&target)
+                || !adapter.dynamic.is_empty()
             {
                 None
             } else if adapter.checks.is_empty() {
@@ -202,6 +280,33 @@ impl Layout {
                 }
                 .frame(self.helpers[id].argc(), call_bound)
             };
+            candidates.push(candidate.filter(|t| {
+                if value {
+                    // Even a stream of one-byte instructions must stay
+                    // small. Count the copies at every physical use.
+                    let cost = t.repeated_cost(uses);
+                    if cost > PER_ADAPTER || t.ops.len() * uses > 48 {
+                        return false;
+                    }
+                    values.push((cost, index));
+                    return true;
+                }
+                !repeat || t.reserve_repeated(uses, &mut remaining)
+            }));
+        }
+        // Preserve the previous guard/storage choices. Spend only their
+        // remaining budget, cheapest first, breaking ties by physical
+        // index. Assign all templates and call numbers in original order.
+        values.sort_unstable();
+        for (cost, index) in values {
+            if cost <= remaining {
+                remaining -= cost;
+            } else {
+                candidates[index] = None;
+            }
+        }
+        for (index, (&id, candidate)) in self.retained.iter().zip(candidates).enumerate() {
+            let target = self.imports + index as u32;
             if let Some(template) = candidate {
                 table.push(Binding::Inline(self.templates.len()));
                 self.templates.push(template);
@@ -233,3 +338,11 @@ impl Layout {
 #[cfg(test)]
 #[path = "../../../../tests/internal/frames.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/internal/repeated_frames.rs"]
+mod repeated_tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/internal/value_frames.rs"]
+mod value_tests;

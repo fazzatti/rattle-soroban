@@ -186,7 +186,7 @@ fn split(p: &Program, m: &Method, plan: &Iteration) -> Res<(Method, Method)> {
         || m.locals.get(*index as usize) != Some(&Ty::U32)
         || m.locals.get(*bound as usize) != Some(&Ty::U32)
         || *zero != Expr::literal(Ty::U32, 0).code[0]
-        || !matches!(len, Step::Call(Call { op: Op::Host(id), args, ret: Ty::U32 })
+        || !matches!(len, Step::Call(Call { op: Op::Host(id) | Op::ExplicitHost(id), args, ret: Ty::U32 })
             if id == "vec_len" && args == std::slice::from_ref(ty))
     {
         return Err(invalid.into());

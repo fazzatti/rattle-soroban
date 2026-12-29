@@ -12,6 +12,56 @@ fn plans(p: &Program) -> BTreeMap<&str, Space> {
         .collect()
 }
 
+#[test]
+fn scalar_local_reads_complement_the_fixed_sort_plan_in_both_modes() {
+    for goal in [
+        crate::OptimizationGoal::Cpu,
+        crate::OptimizationGoal::Memory,
+    ] {
+        let mut window =
+            crate::soroban::build(include_str!("../parity/windows/contract.rt")).unwrap();
+        window.defs.optimization = goal;
+        let mut sort =
+            crate::soroban::build(include_str!("../parity/assembly/contract.rt")).unwrap();
+        sort.defs.optimization = goal;
+        for p in [&mut window, &mut sort] {
+            frontend::constants::simplify(p);
+            forward_rows(p);
+        }
+        let windows = plans(&window);
+        assert!(windows["fees"].enabled && !windows["fees"].fixed);
+        let sorted = plans(&sort);
+        assert!(sorted["rank"].fixed);
+        assert!(sorted["by_fee"].fixed);
+        roundtrip(window);
+        let before = sort.methods.clone();
+        let wasm = emit(&sort).unwrap();
+        lift::decode(&mut sort, &wasm).unwrap();
+        // The two fixed kernels replay literally. The separate cached-key
+        // algorithm expands its outer sort pass into disjoint snapshots.
+        for name in ["rank", "by_fee", "cached"] {
+            let at = before.iter().position(|m| m.name == name).unwrap();
+            let mut expected = before[at].code.clone();
+            if name == "cached" {
+                let (pc, replacement) = expected
+                    .iter()
+                    .enumerate()
+                    .find_map(|(pc, step)| {
+                        if let Step::Bounded(guard, body, count) = step {
+                            if body.iter().any(|step| matches!(step, Step::Bounded(..))) {
+                                return Some((pc, unroll(guard, body, *count)));
+                            }
+                        }
+                        None
+                    })
+                    .unwrap();
+                expected.splice(pc..=pc, replacement);
+            }
+            assert_eq!(sort.methods[at].code, expected, "{name}");
+        }
+    }
+}
+
 fn roundtrip(mut p: Program) {
     let before = p.methods.clone();
     let bytes = emit(&p).unwrap();

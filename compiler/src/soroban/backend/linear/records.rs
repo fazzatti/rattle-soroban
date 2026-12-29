@@ -2,8 +2,10 @@
 //! producers and consumers agree. Keep the logical calls for Wasm replay.
 //! No storage key, ledger value, public signature or host call takes a view.
 use super::*;
+mod enums;
+mod pairs;
 
-fn word(t: &Ty) -> bool {
+pub(super) fn word(t: &Ty) -> bool {
     matches!(
         t,
         Ty::Bool | Ty::U32 | Ty::I32 | Ty::U64 | Ty::I64 | Ty::U128 | Ty::I128 | Ty::Address
@@ -25,9 +27,9 @@ fn flat<'a>(defs: &'a Defs, t: &Ty) -> Option<&'a Fields> {
 }
 
 #[derive(Default)]
-struct Uses<'a> {
-    calls: Vec<&'a Call>,
-    invokes: Vec<&'a str>,
+pub(super) struct Uses<'a> {
+    pub(super) calls: Vec<&'a Call>,
+    pub(super) invokes: Vec<&'a str>,
     repeats: bool,
 }
 
@@ -42,6 +44,17 @@ impl<'a> Uses<'a> {
                     op: Op::Guard(Some(_), _),
                     args,
                     ret: Ty::Named(_),
+                }) if args.as_slice() == [Ty::Bool]
+                    && matches!(&code[..i], [.., Step::Call(Call {
+                        op: Op::Literal(value), args, ret: Ty::Bool
+                    })] if value == "0" && args.is_empty()) => {}
+                // The frontend ends an exhaustive Rust match with a
+                // typed assertion of false. It traps without producing
+                // an enum. A dynamic assertion must still pin the type.
+                Step::Call(Call {
+                    op: Op::Assert,
+                    args,
+                    ret: Ty::LocalEnum(_) | Ty::GenericEnum(_),
                 }) if args.as_slice() == [Ty::Bool]
                     && matches!(&code[..i], [.., Step::Call(Call {
                         op: Op::Literal(value), args, ret: Ty::Bool
@@ -93,7 +106,13 @@ impl<'a> Uses<'a> {
             if !seen.insert(name)
                 || !matches!(defs.types.get(name),
                 Some(Data::Union(tags)) if tags.get(tag) == Some(&pack.args))
-                || !(word(payload) || flat(defs, payload).is_some())
+                || !(word(payload)
+                    // Both small and object symbols are immutable SDK
+                    // words. Projecting the only field preserves even an
+                    // object symbol's original handle and spelling.
+                    || (*payload == Ty::Symbol && defs.no_user_conversions())
+                    || flat(defs, payload).is_some()
+                    || self.key_pair(defs, method, space, payload, &pack.ret))
                 || !self.closed(defs, method, &pack.ret, false, None)
             {
                 continue;
@@ -115,17 +134,18 @@ impl<'a> Uses<'a> {
     }
 }
 
-fn contains(t: &Ty, ty: &Ty) -> bool {
+pub(super) fn contains(t: &Ty, ty: &Ty) -> bool {
     t == ty || matches!(t, Ty::Option(inner) if inner.as_ref() == ty)
 }
 
-fn touches(c: &Call, ty: &Ty) -> bool {
+pub(super) fn touches(c: &Call, ty: &Ty) -> bool {
     contains(&c.ret, ty) || c.args.iter().any(|t| contains(t, ty))
 }
 
 fn lookup(c: &Call) -> Option<&Ty> {
     match (&c.op, &c.ret) {
         (Op::Storage(_, method), Ty::Option(t)) if method == "lookup" => Some(t),
+        (Op::Storage(_, method), t @ Ty::Tuple(_)) if method == "get" => Some(t),
         _ => None,
     }
 }
@@ -133,7 +153,7 @@ fn lookup(c: &Call) -> Option<&Ty> {
 // Only field projections may cross back to ordinary typed code. A return,
 // conversion to Val, direct comparison, serialization, or storage of a
 // whole record would expose the descriptor, so reject the entire plan.
-fn projection(c: &Call, ty: &Ty, fields: &Fields) -> bool {
+pub(super) fn projection(c: &Call, ty: &Ty, fields: &Fields) -> bool {
     matches!(&c.op, Op::Field(key) if c.args == std::slice::from_ref(ty)
         && fields.iter().any(|(name, t)| name == key && t == &c.ret))
 }
@@ -207,7 +227,27 @@ impl Plan<'_> {
         let p = self.program;
         let m = &p.methods[id];
         let u = &self.uses[id];
-        let fields = flat(&p.defs, ty)?;
+        // Flat storage tuples have the same private word layout as
+        // a checked record. Preserve numeric order even when projecting
+        // just one field. Leave nested conversions and carriers alone.
+        let members;
+        let fields = if let Ty::Tuple(ts) = ty {
+            if !(2..=4).contains(&ts.len())
+                || !ts.iter().all(word)
+                || !p.defs.no_user_conversions()
+                || spaces[id].enabled
+            {
+                return None;
+            }
+            members = ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i.to_string(), t.clone()))
+                .collect::<Fields>();
+            &members
+        } else {
+            flat(&p.defs, ty)?
+        };
         if u.repeats || !spaces[id].offsets.is_empty() || !u.closed(&p.defs, m, ty, true, None) {
             return None;
         }
@@ -229,6 +269,12 @@ impl Plan<'_> {
             }
         }
         let readers = self.readers(id, ty, fields)?;
+        if matches!(ty, Ty::Tuple(_))
+            && (readers.iter().any(|&i| spaces[i].enabled)
+                || (!calls.iter().any(|c| projection(c, ty, fields)) && readers.is_empty()))
+        {
+            return None;
+        }
         // Reserve above *every* existing method-local area. No reader,
         // sibling loader or nested host transfer may overwrite these words.
         let size = 8 * fields.len();
@@ -254,6 +300,24 @@ impl Plan<'_> {
 }
 
 impl Space {
+    pub(in crate::soroban::backend) fn storage_tuple(c: &Call) -> bool {
+        matches!(lookup(c), Some(Ty::Tuple(_)))
+    }
+
+    // Closed storage tuple views receive the same frame-relative hidden
+    // pointer as input records. Their host unpack and member checks never
+    // alias codec buffers reserved before the relocated frame.
+    pub(in crate::soroban::backend) fn relocatable_tuple_reads(&self) -> bool {
+        !self.in_globals
+            && !self.enabled
+            && !self.offsets.is_empty()
+            && self.records.iter().any(Self::storage_tuple)
+            && self
+                .records
+                .iter()
+                .all(|c| Self::storage_tuple(c) || matches!(c.op, Op::Field(_)))
+    }
+
     pub(in super::super) fn plan_records(p: &Program, spaces: &mut [Self]) {
         let plan = Plan {
             program: p,
@@ -285,8 +349,33 @@ impl Space {
             }
             spaces[id].reuse_keys(&p.defs, &p.methods[id]);
         }
+        plan.enums(spaces, &mut cursor);
+        // Only external roots can own an argument frame. A Rust call to
+        // a public method could otherwise overwrite a still-live argument.
+        let invoked: BTreeSet<_> = plan
+            .uses
+            .iter()
+            .flat_map(|u| u.invokes.iter().copied())
+            .collect();
+        // An existing buffered key projection uses the raw payload word.
+        // Its typed adapter cannot also project a checked union frame.
+        let keys = spaces
+            .iter()
+            .flat_map(|s| &s.records)
+            .filter(|c| matches!(c.op, Op::Variant(_)))
+            .map(|c| c.ret.clone())
+            .collect();
+        for ((method, uses), space) in p.methods.iter().zip(&plan.uses).zip(spaces) {
+            if !space.observes_handles && !uses.repeats && !invoked.contains(method.name.as_str()) {
+                super::arguments::plan(&p.defs, method, uses, &keys, space, &mut cursor);
+            }
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/internal/storage_tuples.rs"]
+mod storage_tuples;
 
 #[cfg(test)]
 #[path = "../../../../tests/internal/record_views.rs"]

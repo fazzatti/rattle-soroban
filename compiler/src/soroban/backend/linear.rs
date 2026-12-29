@@ -2,21 +2,29 @@
 //! memory. Each allocating call site receives its own disjoint interval.
 //! Slices are immutable views into an existing interval. A write copies
 //! into a fresh interval, so aliases and sibling borrows retain their
-//! usual value semantics. Only checked private array leaves may receive a
-//! descriptor from a caller. No descriptor may cross the host boundary.
+//! usual value semantics. Checked private arrays, records and enum variants
+//! can share a descriptor. No descriptor may cross the host boundary.
 use super::*;
 use std::collections::VecDeque;
 use I::{I64Const as K, LocalGet as G, LocalSet as S};
 
+mod arguments;
 mod cycles;
 mod fixed;
 pub(super) mod indexed;
 mod keys;
+mod ordered;
+mod ordinals;
 mod output;
+mod packed;
 mod pairs;
 mod plan;
+mod prepend;
 mod records;
+mod results;
+mod scale;
 mod sources;
+mod terminal;
 pub(in crate::soroban) use sources::forward_rows;
 mod tuples;
 pub(super) mod writebacks;
@@ -32,6 +40,8 @@ pub(super) struct Space {
     enabled: bool,
     // The entire direct-call component shares guest-relative handles.
     pub(super) observes_handles: bool,
+    // A search result word can be removed only with both of its readers.
+    pub(super) search_slots: BTreeSet<u32>,
     // In a closed fixed-array plan, only the array adapters use memory.
     // Every other helper, including storage, auth and events, stays typed.
     fixed: bool,
@@ -49,6 +59,17 @@ pub(super) struct Space {
     // No constructor, storage operation or field in another method opts in
     // simply because it has the same nominal type.
     records: BTreeSet<Call>,
+    // Closed enum constructors can address a small bank of mutable
+    // globals. Such descriptors are never based on the data segment.
+    in_globals: bool,
+    // A closed private two-lane value has no backing allocation.
+    packed: BTreeSet<Call>,
+    // A single SDK byte suffix can borrow the transfer area between
+    // its empty constructor and its only append to an ordinary object.
+    prepend: bool,
+    // One closed widening, product and division with a u32 scale.
+    scale: Option<u32>,
+    pub(super) bounded_product: bool,
     // A closed enum can pass its already encoded key straight through
     // a projection to several matching ledger accesses.
     prepared: BTreeSet<Call>,
@@ -65,8 +86,11 @@ impl Space {
     pub(super) fn bytes(&self) -> usize {
         self.bytes
     }
+    pub(super) fn allocation(&self, site: usize) -> Option<(usize, usize)> {
+        self.offsets.get(site).copied()
+    }
     pub(super) fn relocate(&mut self, start: usize) {
-        self.start = start;
+        self.start = if self.in_globals { 0 } else { start };
     }
     pub(super) fn buffered(&self, c: &Call) -> bool {
         if self.records.contains(c) {
@@ -90,6 +114,15 @@ impl Space {
         }
     }
     pub(super) fn helper(&self, c: &Call) -> Helper {
+        if let Some(divisor) = self.scale.filter(|_| scale::operation(c)) {
+            return Helper::Scale(c.clone(), divisor);
+        }
+        if self.prepend && prepend::operation(c) {
+            return Helper::Prepend(c.clone());
+        }
+        if self.packed.contains(c) {
+            return Helper::Packed(c.clone());
+        }
         if self.prepared.contains(c) {
             return if matches!(c.op, Op::Variant(_)) {
                 Helper::Typed(c.clone())
@@ -99,6 +132,8 @@ impl Space {
         }
         if self.buffered(c) {
             Helper::Buffer(c.clone())
+        } else if self.bounded_product && bounded_product::product(c) {
+            Helper::BoundedProduct(c.clone())
         } else {
             Helper::Typed(c.clone())
         }
@@ -134,6 +169,7 @@ fn private(t: &Ty) -> bool {
             // error with payload zero must remain distinguishable.
             private(a)
                 || private(b)
+                || matches!((&**a, &**b), (Ty::Void, Ty::OpaqueError))
                 || b.parse_tag()
                 || matches!(**b, Ty::ConversionError(_))
                 || matches!((&**a, &**b), (Ty::U32, Ty::U32 | Ty::DisjointError))
@@ -154,12 +190,15 @@ fn local(c: &Call) -> bool {
 
 pub(super) fn allocates(c: &Call) -> bool {
     match &c.op {
+        Op::Check if matches!(c.ret, Ty::Named(_)) => true,
         Op::Storage(..) => true,
         Op::Pack(_) => !output::tuple(c),
         Op::Data(_) | Op::Bits(BitOp::EncodeLe) => true,
         Op::Host(name) => matches!(
             name.as_str(),
             "vec_append"
+                | "map_put"
+                | "map_del"
                 | "bytes_append"
                 | "vec_insert"
                 | "bytes_insert"
@@ -377,27 +416,27 @@ impl Body<'_> {
         }
         self.descriptor(ptr, n);
     }
-    // The compressed result is the last use of this method's private
-    // memory. Read each U32Val's low payload byte (little-endian offset
-    // four) and write it behind all future reads, including for a slice
-    // of an earlier buffer. Only the new SDK object crosses the ABI.
-    fn output_bytes(&mut self) {
+    // Read the low payload byte of each U32Val (little-endian offset
+    // four). A single result is the final use, so it can be compacted in
+    // place behind all future reads. A tuple uses disjoint scratch since
+    // subsequent fields may still read the same buffer or an alias of it.
+    fn output_bytes(&mut self, src: u32, dst: u32) {
         let i = self.temp();
         let byte = w::MemArg { align: 0, ..WORD };
         self.ops(&[
             I::Block(Block::Empty),
             I::Loop(Block::Empty),
             G(i),
-            G(0),
+            G(src),
             K(!0xffff_ffff),
             I::I64And,
             I::I64GeU,
             I::BrIf(1),
         ]);
-        self.start(0);
+        self.start(dst);
         self.length(i);
         self.ops(&[I::I32WrapI64, I::I32Add]);
-        self.position(0, i);
+        self.position(src, i);
         self.ops(&[
             I::I32Load8U(w::MemArg { offset: 4, ..byte }),
             I::I32Store8(byte),
@@ -408,7 +447,7 @@ impl Body<'_> {
             I::Br(0),
             I::End,
             I::End,
-            G(0),
+            G(dst),
             K(32),
             I::I64Shl,
             K(4),
@@ -484,6 +523,9 @@ impl Body<'_> {
     }
 
     pub(super) fn buffer(&mut self, c: &Call) -> Res<()> {
+        if self.enum_register_access(c) || self.unpack_argument(c) {
+            return Ok(());
+        }
         let ptr = c.args.len() as u32;
         match &c.op {
             Op::Storage(key, method) => {
@@ -495,9 +537,15 @@ impl Body<'_> {
             // An unobserved copy keeps the immutable host object or the
             // private descriptor materialized by the terminal view.
             Op::FreshVector | Op::FreshBytes => self.ops(&[G(0)]),
-            Op::Representation if matches!(c.ret, Ty::Vec(_)) => self.output_vector(ptr),
-            Op::Pack(_) if output::tuple(c) => self.output_vector(ptr),
-            Op::Representation if c.ret == Ty::Bytes => self.output_bytes(),
+            Op::Representation if matches!(c.ret, Ty::Vec(_)) => self.output_vector(c),
+            Op::Pack(_) if output::tuple(c) => self.output_vector(c),
+            Op::Pack(_) if terminal::tuple(c) => self.output_byte_tuple(c, ptr),
+            Op::Representation if matches!(c.ret, Ty::Bytes | Ty::BytesN(_)) => {
+                if let Ty::BytesN(n) = c.ret {
+                    self.exact_byte_length(0, n);
+                }
+                self.output_bytes(0, 0);
+            }
             Op::Convert if c.ret == Ty::Bytes => {
                 let [Ty::BytesN(n)] = c.args.as_slice() else {
                     return Err("expected a fixed byte output view".into());
@@ -505,10 +553,8 @@ impl Body<'_> {
                 // The plan supplies a bound. Verify the actual descriptor
                 // length before compacting, then retain Convert's complete
                 // BytesObject tag check on the single host reply.
-                self.length(0);
-                self.ops(&[K(i64::from(*n)), I::I64Ne]);
-                self.trap_if();
-                self.output_bytes();
+                self.exact_byte_length(0, *n);
+                self.output_bytes(0, 0);
                 self.ops(&[I::LocalTee(0)]);
                 self.check(0, &c.ret);
             }
@@ -552,6 +598,10 @@ impl Body<'_> {
                         Data::Struct(fields) => {
                             fields.iter().position(|(k, _)| k == key).unwrap() as u64
                         }
+                        Data::Union(_) if self.argument_union(&c.args[0]) => {
+                            self.argument_field(key);
+                            return Ok(());
+                        }
                         _ => {
                             // Inverse of the private variant above.
                             self.ops(&[G(0)]);
@@ -560,11 +610,20 @@ impl Body<'_> {
                     },
                     _ => key.parse::<u64>().unwrap(),
                 };
+                if index != 0 && self.defs.enum_layout(&c.args[0]).is_some() {
+                    // A local enum uses one word for its tag and only the
+                    // active payload. Keep vec_get's dynamic extent check.
+                    self.length(0);
+                    self.ops(&[K(index as i64), I::I64LeU]);
+                    self.trap_if();
+                }
                 self.start(0);
                 let offset = 8 * index;
                 self.ops(&[I::I64Load(w::MemArg { offset, ..WORD })]);
             }
             Op::Host(id) => match id.as_str() {
+                "map_new" | "map_len" | "map_get" | "map_has" | "map_put" | "map_del"
+                | "map_key_by_pos" | "map_val_by_pos" => self.ordered(id, c, ptr),
                 "vec_new" | "bytes_new" => self.ops(&[K(0)]),
                 "vec_len" | "bytes_len" => {
                     self.ops(&[G(0), K(!0xffff_ffff), I::I64And, K(4), I::I64Or]);
@@ -573,6 +632,16 @@ impl Body<'_> {
                     self.check_index();
                     self.position(0, 1);
                     self.ops(&[I::I64Load(WORD)]);
+                }
+                "bytes_pop" | "vec_pop_back" | "vec_pop_front" => {
+                    // A pop is an immutable subview. Check nonemptiness
+                    // before shortening, then skip exactly one aligned word
+                    // for a front pop. Old aliases retain their full extent.
+                    self.length(0);
+                    self.ops(&[I::I64Eqz]);
+                    self.trap_if();
+                    let skip = if id == "vec_pop_front" { 8 } else { 0 };
+                    self.ops(&[G(0), K((1i64 << 32) - skip), I::I64Sub]);
                 }
                 "vec_slice" | "bytes_slice" => {
                     // A slice ending at len is legal. Zero the low half

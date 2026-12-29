@@ -761,7 +761,7 @@ impl Execution<'_> {
                 let some = self.convert(&v, ret, &found, true);
                 Value::choose(&valid, &some, &Value::constant(ret.clone(), "0"))
             }
-            Op::Host(id) | Op::ExplicitConstructor(id) => self.host(id, c, &args, live)?,
+            Op::Host(id) | Op::ExplicitHost(id) => self.host(id, c, &args, live)?,
             Op::Event(_) | Op::Publish | Op::External(_) => {
                 self.track(live, &c.op, &args);
                 let result = if ret == &Ty::Void {

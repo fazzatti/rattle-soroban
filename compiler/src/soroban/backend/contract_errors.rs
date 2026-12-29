@@ -15,8 +15,8 @@ pub(super) struct Plan {
 
 // A success cannot have all low 32 bits equal to 3. In particular a
 // struct is an SDK map or a private, eight-byte-aligned record address.
-// Do not use this convention for arbitrary words, Error, Result, nested
-// carriers, or any unrecognized private representation.
+// A wire Option of a scalar is either Void or the value itself. Keep
+// arbitrary words, Error, Result, local carriers and unknown layouts out.
 fn distinct(t: &Ty, defs: &Defs) -> bool {
     match t {
         Ty::Void
@@ -27,8 +27,12 @@ fn distinct(t: &Ty, defs: &Defs) -> bool {
         | Ty::I64
         | Ty::U128
         | Ty::I128
+        | Ty::I256
+        | Ty::U256
+        | Ty::Symbol
         | Ty::String
         | Ty::Address => true,
+        Ty::Option(t) => matches!(t.as_ref(), Ty::Address | Ty::U32 | Ty::Symbol | Ty::U64),
         Ty::Named(name) => {
             matches!(defs.types.get(name), Some(Data::Struct(_)))
                 && !defs.tagged_records.contains(name)
@@ -50,14 +54,29 @@ fn literal(defs: &Defs, c: &Call, before: &[Step], next: Option<&Step>) -> bool 
     // A discarded assertion has no payload. A panic in a fallback can
     // carry the surrounding expression type, but only after literal false.
     (c.ret == Ty::Void && matches!(next, Some(Step::Drop)))
-        || (distinct(&c.ret, defs)
+        || (!matches!(c.ret, Ty::Option(_))
+            && distinct(&c.ret, defs)
             && matches!(before, [.., Step::Call(Call {op: Op::Literal(v),args,ret:Ty::Bool})]
                 if v == "0" && args.is_empty()))
 }
 
+// A direct Self::method call to an export enters the same Wasm body as
+// the host. Keep every public argument check. Unit methods must still
+// produce Void (2). For other returns, distinct() establishes that the
+// ordinary typed success cannot collide with an error (low word 3).
+fn checked_export(sig: &Signature, code: &[Step]) -> bool {
+    (sig.ret != Ty::Void || code.ends_with(&Expr::void().code))
+        && sig.args.iter().enumerate().all(|(i, (_, ty))| {
+            matches!(code.get(3 * i..3 * i + 3),
+                Some([Step::Get(a), Step::Call(c), Step::Set(b)])
+                    if a == b && *a as usize == i && c.op == Op::Check
+                        && c.args == std::slice::from_ref(ty) && &c.ret == ty)
+        })
+}
+
 impl Plan {
     // All sites must qualify. If one still needs fail_with_error the
-    // extra tests at private call sites would not save the import.
+    // extra tests at internal call sites would not save the import.
     pub(super) fn new(p: &Program, spaces: &[linear::Space]) -> Option<Self> {
         if p.defs.contracts.is_empty()
             || spaces.iter().any(|s| s.observes_handles)
@@ -75,11 +94,21 @@ impl Plan {
         let mut pending: Vec<_> = plan.returns.iter().cloned().collect();
         while let Some(name) = pending.pop() {
             let sig = p.defs.functions.get(&name)?;
-            if !distinct(&sig.ret, &p.defs) || name == "__check_auth" {
+            // A public tuple leaving the VM is a host vector. A private
+            // pair can use packed bits, so do not propagate through it.
+            let wire_tuple = sig.public
+                && matches!(sig.ret, Ty::Tuple(_))
+                && !callers.contains_key(name.as_str());
+            if !(wire_tuple || distinct(&sig.ret, &p.defs)) || name == "__check_auth" {
                 return None;
             }
             if let Some(parents) = callers.get(name.as_str()) {
-                if sig.public {
+                if sig.public
+                    && !p
+                        .methods
+                        .iter()
+                        .any(|m| m.name == name && checked_export(sig, &m.code))
+                {
                     return None;
                 }
                 for &caller in parents {
@@ -111,8 +140,24 @@ impl Plan {
                     self.returns.insert(owner.to_owned());
                 }
                 Step::Call(Call {
-                    op: Op::Host(n), ..
+                    op: Op::Host(n) | Op::ExplicitHost(n),
+                    ..
                 }) if matches!(n.as_str(), "fail_with_error" | "call" | "try_call") => return None,
+                // Named, infallible SDK clients still use the very same
+                // host call and validate its reply before returning. A
+                // failed host call traps before our guard can execute.
+                Step::Call(Call {
+                    op:
+                        Op::External(Invocation {
+                            method: Some(_),
+                            fallible: false,
+                            output,
+                        }),
+                    args,
+                    ret,
+                }) if args.first() == Some(&Ty::Address)
+                    && ret == output
+                    && distinct(ret, defs) => {}
                 Step::Call(Call {
                     op: Op::External(_),
                     ..
@@ -214,7 +259,7 @@ impl Plan {
             || !matches!(input.read(), Ok(W::I32Eq))
             || !matches!(input.read(),Ok(W::BrIf{relative_depth}) if relative_depth==depth)
         {
-            return Err("incorrect private contract error propagation".into());
+            return Err("incorrect internal contract error propagation".into());
         }
         Ok(())
     }

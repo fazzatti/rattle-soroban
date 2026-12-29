@@ -38,6 +38,9 @@ impl Body<'_> {
                 self.ops(&[K(symbol.to_val().get_payload() as i64)]);
                 return;
             }
+            if self.imports.writes.symbols && self.symbol_literal(bytes) {
+                return;
+            }
         }
         self.data_range(bytes);
         self.host(match ty {
@@ -116,6 +119,35 @@ impl Body<'_> {
     fn tag(&mut self, id: u32, tag: i64) {
         self.ops(&[G(id), I::I32WrapI64, I::I32Const(tag as i32), I::I32Ne]);
         self.trap_if();
+    }
+
+    pub(super) fn check_union(
+        &mut self,
+        id: u32,
+        cases: &BTreeMap<String, Vec<Ty>>,
+        view: Option<u32>,
+    ) -> u32 {
+        self.tag(id, 75);
+        let len = self.temp();
+        self.ops(&[G(id)]);
+        self.host("vec_len");
+        self.ops(&[S(len), G(len), K(u32val(0)), I::I64Eq]);
+        self.trap_if();
+        let tag = self.temp();
+        self.ops(&[G(id), K(4)]);
+        self.host("vec_get");
+        self.ops(&[S(tag)]);
+        self.check(tag, &Ty::Symbol);
+        if let Some(ptr) = view {
+            self.save_union_tag(ptr, tag);
+        }
+        // Use the same dispatch as the SDK. An unknown name raises
+        // Value/MissingValue even in fallible conversion.
+        let names = self.names(cases.keys());
+        self.ops(&[G(tag), K(u32val(names)), K(u32val(cases.len()))]);
+        self.host("symbol_index_in_linear_memory");
+        self.union_payload(id, tag, len, cases, view);
+        tag
     }
 
     fn check_tuple<'a>(&mut self, id: u32, types: impl ExactSizeIterator<Item = &'a Ty> + Clone) {
@@ -242,23 +274,7 @@ impl Body<'_> {
                     self.trap_if();
                 }
                 Data::Union(cases) => {
-                    self.tag(id, 75);
-                    let len = self.temp();
-                    self.ops(&[G(id)]);
-                    self.host("vec_len");
-                    self.ops(&[S(len), G(len), K(u32val(0)), I::I64Eq]);
-                    self.trap_if();
-                    let tag = self.temp();
-                    self.ops(&[G(id), K(4)]);
-                    self.host("vec_get");
-                    self.ops(&[S(tag)]);
-                    self.check(tag, &Ty::Symbol);
-                    // Use the same dispatch as the SDK. An unknown name
-                    // raises Value/MissingValue even in fallible conversion.
-                    let names = self.names(cases.keys());
-                    self.ops(&[G(tag), K(u32val(names)), K(u32val(cases.len()))]);
-                    self.host("symbol_index_in_linear_memory");
-                    self.union_payload(id, tag, len, cases);
+                    self.check_union(id, cases, None);
                 }
             },
             Ty::MuxedAddress => {
@@ -327,7 +343,7 @@ impl Body<'_> {
         }
     }
 
-    fn checked(&mut self, ty: &Ty) {
+    pub(super) fn checked(&mut self, ty: &Ty) {
         let id = self.temp();
         self.ops(&[S(id)]);
         self.check(id, ty);
@@ -398,21 +414,18 @@ impl Body<'_> {
         match method {
             "get_or" | "get" | "lookup" => {
                 self.host("get_contract_data");
-                if method == "lookup" {
-                    let ty = slot.read_type(method, ret);
-                    if let Access::View(ptr) = access {
-                        let id = self.temp();
-                        self.ops(&[S(id)]);
-                        self.tag(id, 76);
-                        self.unpack_view(id, ptr, ty);
-                    } else {
-                        self.checked(ty);
-                    }
-                    self.lookup_result(ret);
-                    return;
+                let ty = slot.read_type(method, ret);
+                if let Access::View(ptr) = access {
+                    let id = self.temp();
+                    self.ops(&[S(id)]);
+                    self.tag(id, if matches!(ty, Ty::Tuple(_)) { 75 } else { 76 });
+                    self.unpack_view(id, ptr, ty);
+                } else {
+                    self.checked(ty);
                 }
-                self.checked(ret);
-                if method == "get_or" {
+                if method == "lookup" {
+                    self.lookup_result(ret);
+                } else if method == "get_or" {
                     self.ops(&[I::Else, G(offset), I::End]);
                 }
             }
@@ -498,7 +511,7 @@ impl Body<'_> {
                 I::If(Block::Result(I64)),
                 G(0),
             ]);
-            if self.imports.shared_codec {
+            if self.imports.shared_codec || self.imports.writes.muxed {
                 self.muxed_id();
             } else {
                 self.host(name);
@@ -522,7 +535,9 @@ impl Body<'_> {
         for (i, (ty, raw)) in c.args.iter().zip(*args).enumerate() {
             self.argument(i as u32, ty, raw)
         }
-        if self.imports.shared_codec && name == "get_address_from_muxed_address" {
+        if (self.imports.shared_codec || self.imports.writes.muxed)
+            && name == "get_address_from_muxed_address"
+        {
             self.muxed_address();
         } else {
             self.host(name);
@@ -688,7 +703,7 @@ impl Body<'_> {
                 self.ops(&[G(0)]);
             }
             Op::Arithmetic(op) => {
-                if self.imports.shared_codec
+                if (self.imports.shared_codec || self.imports.wide_reads)
                     && c.args == [Ty::I128, Ty::I128]
                     && matches!(op.as_str(), "+" | "-")
                 {
@@ -701,7 +716,7 @@ impl Body<'_> {
             Op::Optional(Optional::Narrow(t)) => self.convert_number(&c.args[0], t),
             Op::Optional(Optional::Arithmetic(op)) => self.arithmetic(op, &c.args[0]),
             Op::Optional(Optional::Lookup(id, t)) => self.lookup(id, t, &c.ret),
-            Op::Host(id) | Op::ExplicitConstructor(id) => self.raw(id, c),
+            Op::Host(id) | Op::ExplicitHost(id) => self.raw(id, c),
             Op::Storage(key, id) => self.storage(key, id, &c.ret, Access::Ordinary),
             Op::Event(id) => self.event(id),
             Op::Publish => self.raw("contract_event", c),

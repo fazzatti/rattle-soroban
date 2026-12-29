@@ -112,7 +112,6 @@ def pack(groups, fields, setup, settings, checks=None):
         stats = info["metrics"][key]
         metrics.append(dict(
             key=key, total=totals(stats), methods=[totals(methods[m][key]) for m in METHODS],
-            mean=number(stats["meanMethodChangePct"]), positive=stats["positiveRustMethods"],
             counts=[stats[k] for k in ("lower", "equal", "higher")],
             zeros=[stats[k] for k in ("zeroToZero", "zeroToPositive")],
         ))
@@ -452,8 +451,8 @@ footer {padding-top:18px; font-size:10px}
         <p id="levels"></p>
       </div>
       <div>
-        <span>Mean method change</span>
-        <strong id="mean"></strong>
+        <span>Largest share of Rust usage</span>
+        <strong id="largest"></strong>
         <p id="baseline"></p>
       </div>
       <div>
@@ -535,9 +534,9 @@ footer {padding-top:18px; font-size:10px}
       <p>Each method has ten successful pairs across the full workload. The signer, arguments, return XDR and ordered
         normalized events match within each pair. Each observation is an applied Testnet transaction.
         The primary totals exclude upload and deployment. Each contract has its own code upload.</p>
-      <p>Each comparison uses the first implementation as its baseline.
-        Change is the difference divided by that baseline. The mean method change gives each
-        method with a positive baseline equal weight. Zero values still count in totals.</p>
+      <p>Change is the difference between the two totals divided by the Rust total.
+        A method using twice as much Rust CPU has twice the influence on CPU savings.
+        Memory and fees use their own totals. Zero values still count.</p>
       <p>For each transaction we add the non-refundable and net refundable resource charges, then
         subtract the storage rent recorded by Testnet. This keeps charges for instructions, ledger access,
         transaction size and events. All fee totals and differences exclude rent, inclusion fees and bids.</p>
@@ -676,9 +675,16 @@ function chooseMetric(index) {
   get("difference").textContent = signed(d) + " " + unit + " (" + percent(m.total.change) + ")";
   get("difference").className = tone(d);
   get("levels").textContent = left + " " + num(m.total.rust) + " → " + right + " " + num(m.total.rattle);
-  get("mean").textContent = percent(m.mean);
-  get("mean").className = tone(m.mean);
-  get("baseline").textContent = m.positive + " of " + m.methods.length + " methods with positive baseline totals";
+  const total = BigInt(m.total.rust);
+  const top = m.methods.reduce((best, row, i) => BigInt(row.rust) > BigInt(m.methods[best].rust) ? i : best, 0);
+  const largest = m.methods[top];
+  get("largest").textContent = total ? data.names[top] : "n/a";
+  if (total) {
+    const share = Number((BigInt(largest.rust) * 10000n + total / 2n) / total) / 100;
+    get("baseline").textContent = share.toFixed(2) + "% of Rust · " + percent(largest.change) + " with Rattle";
+  } else {
+    get("baseline").textContent = "Rust reported zero for every method";
+  }
   get("counts").textContent = m.counts.join(" / ");
   Array.from(get("split").children).forEach((part,i) => {
     part.style.width = (100 * m.counts[i] / data.pairs) + "%";

@@ -104,7 +104,10 @@ fn both_access_directions_must_belong_to_the_same_single_payload_tag() {
     ] {
         layout.helpers[3] = r;
         layout.helpers[4] = w;
-        assert_eq!(reserve(&defs, &layout, &mut bodies, &[], 128, 512), 0);
+        assert_eq!(
+            reserve(&defs, &mut layout, &[], &mut bodies, &[], 128, 512),
+            0
+        );
     }
     layout.helpers[3] = Helper::Typed(access("Offer", "get_or"));
     layout.helpers[4] = write;
@@ -122,10 +125,16 @@ fn both_access_directions_must_belong_to_the_same_single_payload_tag() {
                 ..original.clone()
             },
         );
-        assert_eq!(reserve(&defs, &layout, &mut bodies, &[], 128, 512), 0);
+        assert_eq!(
+            reserve(&defs, &mut layout, &[], &mut bodies, &[], 128, 512),
+            0
+        );
     }
     defs.storage.insert("Offer".into(), original);
-    assert_eq!(reserve(&defs, &layout, &mut bodies, &[], 128, 512), 48);
+    assert_eq!(
+        reserve(&defs, &mut layout, &[], &mut bodies, &[], 128, 512),
+        48
+    );
     assert_eq!(slots(&bodies[0]), [128, 136, 144]);
     assert_eq!(slots(&bodies[1]), [152, 160, 168]);
     assert!(bodies[2..].iter().all(|body| slots(body).is_empty()));
@@ -150,7 +159,10 @@ fn only_the_tag_vector_and_qualifying_record_pairs_get_slots() {
     ] {
         layout.helpers[1] = other;
         let (_, mut adapters) = plan();
-        assert_eq!(reserve(&defs, &layout, &mut adapters, &[], 64, 256), 48);
+        assert_eq!(
+            reserve(&defs, &mut layout, &[], &mut adapters, &[], 64, 256),
+            48
+        );
         assert!(slots(&adapters[1]).is_empty());
         assert_eq!(slots(&adapters[2]), [88, 96, 104]);
     }
@@ -160,26 +172,35 @@ fn only_the_tag_vector_and_qualifying_record_pairs_get_slots() {
         Data::TupleStruct(vec![("0".into(), Ty::Address), ("1".into(), Ty::Address)]),
     );
     defs.types.remove("Order");
-    assert_eq!(reserve(&defs, &layout, &mut bodies, &[], 64, 256), 24);
+    assert_eq!(
+        reserve(&defs, &mut layout, &[], &mut bodies, &[], 64, 256),
+        24
+    );
     assert!(bodies[1..].iter().all(|body| slots(body).is_empty()));
 }
 
 #[test]
 fn reservations_skip_observers_relocations_and_partial_slots() {
     let defs = registry();
-    let (layout, mut bodies) = plan();
+    let (mut layout, mut bodies) = plan();
     let mut spaces = [linear::Space::default(), linear::Space::default()];
     spaces[1].observes_handles = true;
-    assert_eq!(reserve(&defs, &layout, &mut bodies, &spaces, 128, 512), 0);
+    assert_eq!(
+        reserve(&defs, &mut layout, &[], &mut bodies, &spaces, 128, 512),
+        0
+    );
     spaces[1].observes_handles = false;
     bodies[0].checks.push((2, 1));
     bodies[1].dynamic.push(0);
-    assert_eq!(reserve(&defs, &layout, &mut bodies, &spaces, 128, 512), 24);
+    assert_eq!(
+        reserve(&defs, &mut layout, &[], &mut bodies, &spaces, 128, 512),
+        24
+    );
     assert!(slots(&bodies[0]).is_empty() && slots(&bodies[1]).is_empty());
     assert_eq!(slots(&bodies[2]), [128, 136, 144]);
     for free in [0, 23, 24, 47, 48, 72] {
         let (_, mut bodies) = plan();
-        let used = reserve(&defs, &layout, &mut bodies, &[], 128, 65536 - free);
+        let used = reserve(&defs, &mut layout, &[], &mut bodies, &[], 128, 65536 - free);
         assert_eq!(used, free / 24 * 24);
         for (i, body) in bodies.iter().enumerate() {
             assert_eq!(!slots(body).is_empty(), i * 24 < used);
@@ -188,12 +209,155 @@ fn reservations_skip_observers_relocations_and_partial_slots() {
 }
 
 #[test]
+fn bulk_constructors_read_their_own_cache_pair_unless_fields_are_reordered() {
+    let defs = registry();
+    for map in [
+        "map_new_from_linear_memory",
+        "sparse_map_new_from_linear_memory",
+    ] {
+        let (mut layout, mut bodies) = plan();
+        layout.helpers[2] = Helper::Typed(Call {
+            op: Op::Pack(vec!["spender".into(), "owner".into()]),
+            ..record("Order")
+        });
+        let mut pool = Pool::default();
+        for (index, adapter) in bodies.iter_mut().take(3).enumerate() {
+            let helper = layout.helpers[index].clone();
+            let mut body = Body::new(&mut pool, &mut layout, &defs, 2);
+            match helper {
+                Helper::Vector(n) => body.new_vector(n),
+                Helper::Typed(call) => body.adapter(&call),
+                _ => unreachable!(),
+            }
+            *adapter = body.finish(2);
+        }
+        // The dense import may already have been redirected to sparse.
+        assert_eq!(
+            pool.hosts,
+            ["vec_new_from_linear_memory", "map_new_from_linear_memory"]
+        );
+        pool.hosts[1] = map;
+        let K(keys) = bodies[1].ops[6] else {
+            unreachable!()
+        };
+        let start = pool.data.len().next_multiple_of(8);
+        assert_eq!(
+            reserve(
+                &defs,
+                &mut layout,
+                &pool.hosts,
+                &mut bodies,
+                &[],
+                start,
+                512
+            ),
+            72
+        );
+        for (id, body) in bodies[..2].iter().enumerate() {
+            let base = start + 24 * id;
+            let at = base as u64;
+            assert_eq!(slots(body), [at, at + 8, at + 16]);
+            assert!(matches!(body.ops.as_slice(),
+                [.., K(pos), K(n), I::Call(host), I::I64Store(_), I::End, P(0), I::I64Load(_)]
+                    if *pos == u32val(base) && *n == u32val(2) && *host == id as u32));
+        }
+        assert!(matches!(bodies[1].ops.as_slice(),
+            [.., K(table), K(_), K(_), I::Call(1), I::I64Store(_), I::End, P(0), I::I64Load(_)]
+                if *table == keys));
+        assert!(matches!(bodies[2].ops.as_slice(),
+            [.., P(0), G(1), I::I64Store(_), P(8), G(0), I::I64Store(_), K(table), K(pos), K(_),
+             I::Call(1), I::I64Store(_), I::End, P(0), I::I64Load(_)]
+                if *table == keys && *pos == u32val(0)));
+    }
+}
+
+#[test]
+fn malformed_layouts_or_other_host_calls_keep_the_original_stores() {
+    let helper = Helper::Typed(record("Offer"));
+    let defs = registry();
+    let mut pool = Pool::default();
+    let mut layout = Layout::default();
+    let mut body = Body::new(&mut pool, &mut layout, &defs, 2);
+    body.adapter(&record("Offer"));
+    let original = body.finish(2).ops;
+    let mut valid = original.clone();
+    reuse_pair(&helper, &pool.hosts, &mut valid, 128, 152);
+    assert!(matches!(valid.as_slice(), [K(_),K(pos),K(_),I::Call(0)] if *pos == u32val(152)));
+    let src = pool.scratch.start;
+    pool.hosts.push("sparse_map_unpack_to_linear_memory");
+    for (index, replacement) in [
+        (0, P(1)),
+        (0, P(120)),
+        (1, G(1)),
+        (
+            2,
+            I::I64Store(w::MemArg {
+                offset: 8,
+                align: 3,
+                memory_index: 0,
+            }),
+        ),
+        (3, P(src as i32)),
+        (
+            5,
+            I::I64Store(w::MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 1,
+            }),
+        ),
+        (6, K(u32val(0) + 1)),
+        (6, K(u32val(src + 8))),
+        (6, K(u32val(120))),
+        (7, K(u32val(src + 8))),
+        (8, K(u32val(1))),
+        (9, I::Call(1)),
+    ] {
+        let mut ops = original.clone();
+        ops[index] = replacement;
+        reuse_pair(&helper, &pool.hosts, &mut ops, 128, 152);
+        assert_eq!(ops.len(), original.len(), "mutated op {index}");
+    }
+    for base in [src, 129] {
+        let mut ops = original.clone();
+        reuse_pair(&helper, &pool.hosts, &mut ops, 128, base);
+        assert_eq!(ops.len(), original.len());
+    }
+}
+
+#[test]
 fn emitted_cache_reuses_only_the_last_full_pair_in_the_same_constructor() {
-    let (layout, mut bodies) = plan();
+    for deferred in [false, true] {
+        exercise_cache(deferred);
+    }
+}
+
+fn exercise_cache(deferred: bool) {
+    let (mut layout, mut bodies) = plan();
+    if deferred {
+        layout.page_views.insert(Ty::Named("Record".into()));
+    }
     assert_eq!(
-        reserve(&registry(), &layout, &mut bodies, &[], 128, 512),
-        72
+        reserve(&registry(), &mut layout, &[], &mut bodies, &[], 128, 512),
+        if deferred { 48 } else { 72 }
     );
+    assert_eq!(layout.key_globals, deferred);
+    let mut globals = w::GlobalSection::new();
+    if deferred {
+        assert_eq!(layout.globals, [0, 0, 0]);
+        assert!(slots(&bodies[0]).is_empty());
+        remember_short(&mut bodies[0]);
+        for &word in &layout.globals {
+            globals.global(
+                w::GlobalType {
+                    val_type: I64,
+                    mutable: true,
+                    shared: false,
+                },
+                &w::ConstExpr::i64_const(word),
+            );
+        }
+    }
     let mut types = w::TypeSection::new();
     types.ty().function([I64, I64], [I64]);
     let mut imports = w::ImportSection::new();
@@ -219,6 +383,7 @@ fn emitted_cache_reuses_only_the_last_full_pair_in_the_same_constructor() {
         .section(&imports)
         .section(&functions)
         .section(&memory)
+        .section(&globals)
         .section(&exports)
         .section(&code);
     let engine = Engine::default();
@@ -265,4 +430,14 @@ fn emitted_cache_reuses_only_the_last_full_pair_in_the_same_constructor() {
         store.data(),
         &[(0, 0), (77, 77), (77, 77), (high, 77), (high, 76), (77, 77)]
     );
+    // A different frame must never observe the first instance's handle.
+    let other = linker.instantiate_and_start(&mut store, &module).unwrap();
+    let second = other
+        .get_typed_func::<(i64, i64), i64>(&store, "tag")
+        .unwrap();
+    assert_ne!(second.call(&mut store, (0, 0)).unwrap(), cold);
+    let high_tag = second.call(&mut store, (high, 0)).unwrap();
+    assert_eq!(second.call(&mut store, (high, 0)).unwrap(), high_tag);
+    assert_ne!(second.call(&mut store, (high, high)).unwrap(), high_tag);
+    assert_eq!(&store.data()[6..], &[(0, 0), (high, 0), (high, high)]);
 }

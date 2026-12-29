@@ -2,6 +2,13 @@
 //! large-integer path, muxed addresses and constant strings. Share the
 //! four XDR byte operations across these fixed layouts. Small integers
 //! and ordinary addresses retain their existing direct paths.
+mod numeric;
+mod wide;
+mod writes;
+pub(super) use numeric::eligible as numeric_eligible;
+pub(super) use wide::eligible as wide_eligible;
+pub(super) use writes::Writes;
+
 use super::*;
 use adapters::u32val;
 use stellar_xdr::{Limits, ScAddressType, ScVal, ScValType, WriteXdr};
@@ -10,8 +17,10 @@ use I::{I32Const as P, I64Const as K, LocalGet as G, LocalSet as S};
 // Store one muxed ScVal or a scalar at 0..48 and the most recent muxed
 // handle and id at 48..64. Two (handle, big-endian i128) slots follow.
 const FIRST: usize = 64;
-const SECOND: usize = FIRST + 24;
-pub(super) const BUFFER: usize = SECOND + 24;
+pub(super) const READ_BUFFER: usize = 2 * 24;
+pub(super) const WIDE_BUFFER: usize = 2 * 40;
+pub(super) const WIDE_SHARED_BUFFER: usize = FIRST + WIDE_BUFFER;
+pub(super) const BUFFER: usize = FIRST + READ_BUFFER;
 
 const REPLACED: [&str; 6] = [
     "obj_from_i128_pieces",
@@ -95,9 +104,9 @@ fn at(offset: u64) -> w::MemArg {
 }
 
 impl Body<'_> {
-    fn copy_xdr(&mut self, source: usize, dest: usize, len: usize) {
+    fn copy_xdr(&mut self, source: usize, dest: usize, len: I<'static>) {
         self.host("serialize_to_bytes");
-        self.ops(&[K(u32val(source)), K(u32val(dest)), K(u32val(len))]);
+        self.ops(&[K(u32val(source)), K(u32val(dest)), len]);
         self.host("bytes_copy_to_linear_memory");
         self.ops(&[I::Drop]);
     }
@@ -142,12 +151,17 @@ impl Body<'_> {
         self.ops(&[G(slot), K(32), I::I64Rotl]);
     }
 
-    pub(super) fn read_i128_limb(&mut self, part: usize) {
+    fn cached_payload(&mut self, base: usize, length: I<'static>) {
         // Most comparisons and arithmetic alternate between two objects.
         // Their full handle words identify immutable values in this frame.
-        // Zero cannot be a valid i128 object. Keep both limbs on each miss.
-        let first = P(FIRST as i32);
-        let second = P(SECOND as i32);
+        // Zero cannot be a valid object. Copy the full payload on each miss.
+        let first = P(base as i32);
+        let stride = if self.imports.wide_reads {
+            WIDE_BUFFER / 2
+        } else {
+            READ_BUFFER / 2
+        };
+        let second = P((base + stride) as i32);
         self.ops(&[
             second.clone(),
             I::I64Load(at(0)),
@@ -162,7 +176,7 @@ impl Body<'_> {
             I::If(Block::Empty),
             second,
             first.clone(),
-            P(24),
+            P(stride as i32),
             I::MemoryCopy {
                 src_mem: 0,
                 dst_mem: 0,
@@ -172,25 +186,18 @@ impl Body<'_> {
             I::I64Store(at(0)),
             G(0),
         ]);
-        self.copy_xdr(4, FIRST + 8, 16);
-        self.ops(&[
-            I::End,
-            first,
-            I::End,
-            I::I64Load(at(if part == 0 { 16 } else { 8 })),
-            S(0),
-        ]);
+        self.copy_xdr(4, base + 8, length);
+        self.ops(&[I::End, first, I::End]);
+    }
+
+    pub(super) fn read_i128_limb(&mut self, part: usize) {
+        self.cached_payload(FIRST, K(u32val(16)));
+        self.ops(&[I::I64Load(at(if part == 0 { 16 } else { 8 })), S(0)]);
         self.big_endian(0);
     }
 
     pub(super) fn write_i128(&mut self) {
-        self.discriminant(0, ScValType::I128 as i32);
-        for (slot, pos) in [(1, 4), (0, 12)] {
-            self.ops(&[P(pos)]);
-            self.big_endian(slot);
-            self.ops(&[I::I64Store(at(0))]);
-        }
-        self.read_xdr(0, 20);
+        self.write_number(&Ty::I128);
     }
 
     pub(super) fn muxed_id(&mut self) {
@@ -208,7 +215,7 @@ impl Body<'_> {
             I::Else,
             G(0),
         ]);
-        self.copy_xdr(4, 0, 12);
+        self.copy_xdr(4, 0, K(u32val(12)));
         self.ops(&[
             I::End,
             P(4),
@@ -233,7 +240,7 @@ impl Body<'_> {
     }
 
     pub(super) fn muxed_address(&mut self) {
-        self.copy_xdr(0, 0, 48);
+        self.copy_xdr(0, 0, K(u32val(48)));
         self.ops(&[
             P(48),
             G(0),

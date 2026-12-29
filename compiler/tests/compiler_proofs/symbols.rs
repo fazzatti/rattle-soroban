@@ -100,6 +100,7 @@ fn disagreement(bytes: &[u8]) -> Bool {
         replies: &replies,
         events: vec![],
         memory: module.initial.clone(),
+        registers: vec![],
         too_long: vec![],
         host_copy: Some((1, &input)),
     };
@@ -270,27 +271,27 @@ fn approval(bytes: &[u8]) -> Approval {
     let n = uval(&u32v(text.len() as u32));
     let replies = [
         Reply {
-            import: 3,
+            import: 2,
             word: data.clone(),
             trap: allocate.clone(),
         },
         Reply {
-            import: 7,
+            import: 6,
             word: n.clone(),
             trap: length.clone(),
         },
         Reply {
-            import: 6,
+            import: 5,
             word: word(2),
             trap: copy.clone(),
         },
         Reply {
-            import: 11,
+            import: 10,
             word: sym.clone(),
             trap: create.clone(),
         },
         Reply {
-            import: 29,
+            import: 26,
             word: result.clone(),
             trap: pack.clone(),
         },
@@ -299,6 +300,7 @@ fn approval(bytes: &[u8]) -> Approval {
         replies: &replies,
         events: vec![],
         memory: module.initial.clone(),
+        registers: vec![],
         too_long: vec![],
         host_copy: Some((2, &text)),
     };
@@ -401,24 +403,24 @@ fn replay_approval(bytes: &[u8], input: u64) -> bool {
                         (raw(i) >> 32) as usize
                     };
                     let response = match id {
-                        3 | 11 => {
+                        2 | 10 => {
                             let start = number(0);
                             assert_eq!(&memory.data(&caller)[start..start + number(1)], BAD);
-                            if id == 11 {
+                            if id == 10 {
                                 return Err(wasmi::Error::new("invalid symbol"));
                             }
                             DATA
                         }
-                        7 => {
+                        6 => {
                             assert_eq!(raw(0), DATA);
                             ((BAD.len() as u64) << 32) | 4
                         }
-                        6 => {
+                        5 => {
                             assert_eq!((raw(0), number(1), number(3)), (DATA, 0, BAD.len()));
                             memory.write(&mut caller, number(2), BAD).unwrap();
                             2
                         }
-                        29 => {
+                        26 => {
                             assert_eq!(number(1), 2);
                             let mut tuple = [0; 16];
                             memory.read(&caller, number(0), &mut tuple).unwrap();
@@ -442,12 +444,12 @@ fn replay_approval(bytes: &[u8], input: u64) -> bool {
     match run.call(&mut store, input as i64) {
         Ok(handle) => {
             assert_eq!(handle as u64, RESULT);
-            assert_eq!(store.data(), &[3, 29]);
+            assert_eq!(store.data(), &[2, 26]);
             true
         }
         Err(e) => {
             assert!(e.to_string().contains("invalid symbol"), "{e}");
-            assert_eq!(store.data(), &[3, 7, 6, 11]);
+            assert_eq!(store.data(), &[2, 6, 5, 10]);
             false
         }
     }

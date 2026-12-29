@@ -174,6 +174,18 @@ impl Scope<'_> {
         ) {
             ret = Ty::BytesN(32);
         }
+        // A caller-supplied SDK object is not a private buffer. In
+        // particular, a VecObject can be a tuple on either side of the
+        // call. Its high word names an object, never an array length.
+        // Keep raw edits and reads on their exact host error paths.
+        // Raw linear-memory imports have their own page barriers.
+        let op = if matches!(id, "map_new" | "map_put")
+            || (id.starts_with("vec_") || id.starts_with("bytes_")) && !id.contains("linear_memory")
+        {
+            Op::ExplicitHost(id.into())
+        } else {
+            Op::Host(id.into())
+        };
         // A raw getter returns a Val on the wire. Preserve the declared
         // element type or emit a checked downcast for a dynamic collection.
         // A caller's return annotation alone is not evidence of its tag.
@@ -186,17 +198,14 @@ impl Scope<'_> {
         if let Some(element) = element {
             let ty = *element.clone();
             let downcast = ty == Ty::Val && ret != Ty::Val;
-            let value = host_expr(id, values, ty);
+            let value = Expr::call(op, values, ty);
             return Ok(if downcast {
                 Expr::call(Op::Convert, vec![value], ret)
             } else {
                 value
             });
         }
-        if matches!(id, "vec_new" | "bytes_new") {
-            return Ok(Expr::call(Op::ExplicitConstructor(id.into()), values, ret));
-        }
-        Ok(host_expr(id, values, ret))
+        Ok(Expr::call(op, values, ret))
     }
 
     fn error(&self, e: &E) -> Res<Op> {
@@ -1500,7 +1509,14 @@ impl Scope<'_> {
             let byte = inputs.pop().unwrap();
             inputs.push(byte.expect(&U32)?);
         }
-        let result = host_expr(host, inputs, ret);
+        // A bad SDK index must still report the host object error even
+        // when the receiver was constructed from a private array. The
+        // compiler's checked reads of its own buffers use Op::Host.
+        let result = if matches!(host, "vec_get" | "bytes_get") {
+            Expr::call(Op::ExplicitHost(host.into()), inputs, ret)
+        } else {
+            host_expr(host, inputs, ret)
+        };
         if matches!(host, "bytes_get" | "bytes_front" | "bytes_back") {
             Ok(self.byte_item(result))
         } else {

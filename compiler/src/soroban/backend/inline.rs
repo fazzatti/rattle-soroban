@@ -1,6 +1,6 @@
-//! Inline an adapter that consumes its parameters in stack order and never
-//! refers to a local again. Keep the body when it would cost more as text
-//! or as a parsed Soroban module. Run after redirects and code sharing.
+//! Inline adapters after redirects and code sharing. Check stack order and
+//! local lifetimes before replacing a call. The memory profile also allows
+//! a bounded increase in code size to remove repeated adapter functions.
 use super::*;
 use w::Encode;
 

@@ -13,7 +13,6 @@ pub(super) fn guest(bytes: &[u8]) -> Module<'_> {
             ("b", "j", 2), // symbol_new_from_linear_memory
             ("m", "b", 3), // sparse_map_new_from_linear_memory
             ("x", "1", 2), // contract_event
-            ("m", "_", 0), // map_new
             ("m", "0", 3), // map_put
             ("m", "9", 3), // map_new_from_linear_memory
             ("a", "0", 1), // require_auth
@@ -47,13 +46,13 @@ fn violation(module: &Module<'_>, event: Publication) -> Bool {
     let mut replies = vec![];
     if event.auth.is_some() {
         replies.push(Reply {
-            import: 6,
+            import: 5,
             word: word(2),
             trap: auth.clone(),
         });
     }
     replies.push(Reply {
-        import: 7,
+        import: 6,
         word: handle.clone(),
         trap: allocate.clone(),
     });

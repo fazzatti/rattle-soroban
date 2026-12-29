@@ -203,7 +203,7 @@ QUICKSTART_PORT=18000 PREFLIGHT_PORT=18004 PARITY="$small" CAPTURE="$out" \
 ```
 
 Run the offline audit and summary again with the new `out`. Compare
-the matched method identities before comparing means. Keep each
+the matched method identities before comparing resource totals. Keep each
 stack configuration separate. When finished with this disposable
 network, stop only the container ID saved above.
 

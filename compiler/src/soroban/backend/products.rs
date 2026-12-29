@@ -1,6 +1,7 @@
 //! Keep intermediate products in Wasm words. Round-trip through the host
 //! only for the operands and final result of each Rust primitive operation.
 use super::*;
+mod bounded;
 mod carry;
 use I::{I64Const as K, LocalGet as G, LocalSet as S};
 
@@ -200,7 +201,7 @@ impl Body<'_> {
     }
 
     // For signed results 2^127 is representable only with a negative sign.
-    fn restore_sign(&mut self, parts: Limbs, negative: u32) {
+    pub(super) fn restore_sign(&mut self, parts: Limbs, negative: u32) {
         let [lo, hi] = parts;
         self.ops(&[
             G(hi),

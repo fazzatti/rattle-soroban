@@ -62,6 +62,7 @@ check that the compiler rejects both test functions.
 | Which compiler pieces have independent proofs? | [Wasm kernel proofs](tests/compiler_proofs/) | The evaluator checks results and traps for arbitrary input words to emitted kernels, including [all 200 production forwarding adapters](tests/compiler_proofs/host_abi.rs). Host calls have explicit responses and failure paths. Their implementations remain external. |
 | Does a port behave like the Rust implementation? | [Paired Rust and Rattle guests](tests/parity/) | The suite compares the ABI, direct calls and transaction simulation, including errors, nested input changes, ledger access, authorization, events, rollback and resource use. |
 | What does a port cost? | [Local resource measurements](tests/parity/#read-resource-measurements) | Paired workloads compare 43 resource and fee fields, including local SDK fees, direct and simulated CPU, memory and ledger traffic. The [offline report](tests/parity/resources/) also shows Wasm sections and host costs by method. Live fees depend on network state. |
+| Which methods dominate resource use? | [Measured RPC counters](tests/parity/resources/rpc/) and [resource objectives](soroban.md#resource-objectives) | Rank by each method’s share of total Rust instructions or summed peak bytes. Compare matched calls on the same state. Keep initial deployments, initialized calls, expected errors and applied transactions separate. |
 | Can I hold tokens until a deadline? | [Timed pickup](../examples/pickup/) | Signed deposit, claim or refund, and rollback after a failed token transfer. Requires exact token transfers and persistent receipt storage. |
 | Can I migrate an existing SDK example? | [40 pinned Stellar examples](tests/parity/#compare-stellars-own-examples) | Compare each mechanical migration against the original. Nineteen ports verify with generated [proof rules](README.md#review-suggested-sdk-rules) covering 63 entry points. The other 21 use [reviewed rules](tests/parity/stellar/rules/) for 61 entry points. Both proof stages must accept the same 40 modules exercised by the host. A [separate SDK project](tests/parity/#rust-dependency-example) demonstrates a third-party dependency and two calls above the standard CPU budget. |
 | Can the SDK build use a local library and a Wasm import? | [Stellar workspace](tests/parity/#sdk-workspace-with-an-imported-contract) | Build the prerequisite first. The explicit `build-sdk --unverified` command selects each package and checks the optimized module against its reference. |
@@ -331,6 +332,25 @@ error word. In the memory plan a missing required field can produce
 an object lookup diagnostic. SDK callers still see a failed conversion
 and the public recovery behavior is checked by the
 [malformed storage tests](tests/host/tests/sep41/metadata.rs).
+
+A typed SDK call such as `items.last_unchecked()` can reuse an imported
+indexed getter. An empty vector or byte string still fails with
+`Object/IndexBounds`. The diagnostic may identify the indexed operation.
+Explicit host calls such as `host::vec_back(items)` retain the named
+import. The SDK's `Vec::get_unchecked` and `Bytes::get_unchecked` still
+use host indexing when the collection comes from a private array.
+This preserves the host error for a bad index. A direct Rust array
+lookup can instead check the bounds in Wasm. See the
+[endpoint tests](tests/internal/endpoints.rs) and
+[host failure checks](tests/typed/conversions/linear.rs).
+
+When calling the host directly, a tuple argument or result uses a
+Soroban vector handle. For example, `host::vec_len((1u32, 2u32))`
+returns `2` regardless of which objects already exist. The compiler
+keeps the host adapter for direct vector and byte operations, even
+when the same method also works with a local array. The
+[tuple and byte tests](tests/typed/conversions/tuple_regression.rs)
+exercise both optimization goals and malformed inputs.
 
 | Stellar article | Coverage | What works and where the boundary is |
 | --- | --- | --- |

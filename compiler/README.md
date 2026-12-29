@@ -149,11 +149,13 @@ checkout instead of any earlier installation.
 
 ### Choose a resource objective
 
-Typed Soroban builds default to `--optimize-for cpu`. The compiler tries
-to reduce recurring host calls and imports. For contracts with several
-storage getters, `--optimize-for memory` can avoid allocating a 64 KiB
-guest page on some calls. Short keys and checked map reads can then
-require more host dispatch. Compare both objectives on your own workload.
+Typed Soroban builds default to `--optimize-for cpu`. Both objectives
+can keep small private records, collections and byte edits inside Wasm.
+The CPU plan favors fewer host calls. With `--optimize-for memory`, the
+compiler can delay the first 64 KiB page until a method or branch needs
+it. Some contracts can run entirely without that page. Short keys and
+checked map reads can then require more host calls. Compare the RPC
+instruction and memory counters for both builds on the same inputs.
 
 ```sh
 mkdir -p target/token
@@ -957,6 +959,21 @@ high words require a second, unsigned comparison of the low words.
 Import savings apply to every invocation, while the cost of accessing
 large numbers depends on the values and the number of comparisons.
 Measure both for the intended workload.
+
+For SDK `I256` and `U256`, the compiler tries small tagged operands before
+calling the host. The [vault](../examples/vault/vault.rt) widens two
+bounded amounts for multiplication. When the compiler can establish the
+range of every factor, it can compute the four product limbs in Wasm and
+drop the multiplication import. A caller-supplied wide operand can keep
+that import. See the [proof assumptions](tests/compiler_proofs/README.md#wide-sdk-values).
+
+Use the [RPC comparison](tests/parity/resources/rpc/) to check both
+objectives against identical inputs. For CPU, compare the sums of the
+reported instructions. For memory, compare the sums of the per-call
+peaks. A method using ten times as many Rust instructions has ten times
+the weight in the CPU result. Report initialization and error cases
+separately. A simulation's instruction allowance and fee bid cannot tell
+you how many instructions the contract used.
 
 The [tuple adapter](src/soroban/backend/arithmetic_tuple.rs) recognizes
 consecutive primitive operations on identical local operands. It keeps

@@ -22,7 +22,7 @@ These measurements describe the code, interfaces and execution paths tested.
 | Compare independent applications | `OZ_SOURCE=/path/to/stellar-contracts make test-openzeppelin` | The RWA, vault and collectible match the pinned OpenZeppelin contracts on the [direct comparisons](#contracts-implemented-in-rattle). |
 | Check generated clients | `OZ_WASM=/path/to/wasm make test-openzeppelin-clients` | Generated Rattle clients call all 60 original modules and preserve their interfaces. |
 | Exercise the CLI plugin | `make test-plugin` | Stellar finds `stellar-rattle` and runs the project, migration and verification commands. |
-| Check installation and documentation | `make test-release` | Python 3 checks install links, example commands, [RPC report averages](parity/resources/rpc/test_summary.py) and [prover recovery](prover_bootstrap.py). Shell tests simulate downloads and reject missing or altered files. |
+| Check installation and documentation | `make test-release` | Python 3 checks install links, example commands, [RPC resource totals](parity/resources/rpc/test_summary.py) and [prover recovery](prover_bootstrap.py). Shell tests simulate downloads and reject missing or altered files. |
 | Check the standalone package | `make package` | A clean home directory can build, reject, replay and generate a client using the single executable. |
 
 ## Batch a change
@@ -369,14 +369,14 @@ migrated sources contribute no additional proof claims.
 
 Use the [RPC comparison](parity/resources/rpc/) after the SDK and host
 checks. It uses a dedicated standalone network, local setup transactions
-and unsigned invocation simulations. Its offline audit and equal-weight
+and unsigned invocation simulations. Its offline audit and resource-weighted
 report read the recorded RPC responses. Keep the ledger settings and
 compiler digest with the results.
 
 To check simulated memory and CPU on protocol 30, follow the
 [Colibri Rust Quickstart comparison](parity/resources/rpc/colibri/).
 It pairs each response with the stock RPC, checks the ledger headers
-and keeps applied setup diagnostics out of the invocation averages.
+and keeps applied setup diagnostics out of the invocation totals.
 The Rust network test is opt-in and outside compiler coverage.
 
 ## Compiler coverage
@@ -443,6 +443,30 @@ and run a verified build for each. The [numeric fixtures](fixtures/legacy/)
 preserve the original language and an upgrade path for the counter.
 
 ## Check optimized operations
+
+Use `cargo test --locked --lib soroban::backend::` for the planner and
+emitter regressions. These include [private words](internal/packed.rs),
+[ordered maps and sets](internal/ordered.rs), [terminal byte results](internal/terminal_bytes.rs),
+[direct and fallible collection reads](internal/endpoints.rs) and
+[page allocation](internal/page.rs). Each test runs on local data.
+Run `cargo test --locked --test typed tuple_regression` to exercise
+[raw host calls](typed/conversions/tuple_regression.rs) with different
+object table positions under both objectives. The length stays fixed,
+invalid tuple shapes fail before edits and an empty byte pop retains
+the host bounds error. Run `cargo test --locked --test sdk_syntax signed::`
+to check the corresponding SDK getter in the signed account proofs.
+Use the [RPC harness](parity/resources/rpc/) to measure the transaction
+resources for unchanged SDK inputs on a configured network.
+
+The [indexed key tests](internal/indexed_pairs.rs) cover collisions and
+failed construction. The [storage tests](internal/established.rs) keep
+TTL updates in order. [Map views](internal/page_views.rs) check required
+members even when an accessor returns just one field. The [vector edit
+tests](internal/vector_edits.rs) cover invalid replacement indices,
+appends, cold constructors, repeated paths and direct host calls.
+The [product matrix](internal/product_words.rs) runs the bounded signed
+multiplier on the Wasm engine. See [wide SDK proofs](compiler_proofs/README.md#wide-sdk-values)
+for the separate symbolic checks and their assumptions.
 
 Run `make prove-core` for the [independent Wasm checks](compiler_proofs/).
 The [word tests](compiler_proofs/adapters/word.rs) check clamping at

@@ -79,7 +79,7 @@ fn isolated(
         }
         Step::Call(c) => match &c.op {
             Op::Arithmetic(id) => matches!(id.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">="),
-            Op::Host(id) => matches!(id.as_str(), "vec_len" | "vec_del"),
+            Op::Host(id) | Op::ExplicitHost(id) => matches!(id.as_str(), "vec_len" | "vec_del"),
             Op::External(Invocation {
                 fallible: true,
                 method: Some(_),

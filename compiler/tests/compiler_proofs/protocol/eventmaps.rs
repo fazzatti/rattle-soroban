@@ -6,7 +6,7 @@ use crate::events::{guest, symbol, SOURCE};
 fn put(t: &mut Trace, map: BV, key: &str, value: &BV, enabled: Bool) -> BV {
     let next = BV::new_const(format!("map_{}", t.replies.len()), 32).concat(u32v(76));
     let args = Arguments::Words(vec![map.clone(), symbol(key), value.clone()]);
-    let written = t.request(&enabled, 4, args, next);
+    let written = t.request(&enabled, 3, args, next);
     enabled.ite(&written, &map)
 }
 
@@ -20,9 +20,9 @@ fn publish(bytes: &[u8], sparse: bool) -> Claim {
         let topic = t.allocate(0, Arguments::Symbol("default_map"), 74);
         ("automatic", topic, 1)
     } else {
-        ("dense", symbol("dense_map"), 5)
+        ("dense", symbol("dense_map"), 4)
     };
-    let topics = t.vector(7, &[topic]);
+    let topics = t.vector(6, &[topic]);
     // The two constructors require all keys in the same sorted order.
     // The host drops Void entries only for the sparse import.
     let data = t.record(
@@ -37,7 +37,9 @@ fn publish(bytes: &[u8], sparse: bool) -> Claim {
 
     // Event::data() uses declaration order. In the sparse case each
     // skipped write must leave the previous handle in place.
-    let empty = t.object(3, &[], 76);
+    // Check both addresses and the element count. Only the empty ranges
+    // at zero are valid even when the VM starts with no linear memory.
+    let empty = t.object(4, &[number(0), number(0), number(0)], 76);
     let always = Bool::from_bool(true);
     let output = if sparse {
         let first = put(&mut t, empty, "id", id, always);
@@ -82,7 +84,7 @@ fn topics_without_a_payload_publish_and_return_void() {
     let mut t = Trace::new();
     let id = raw("id");
     t.require(tag(&id, 4));
-    let topics = t.vector(7, &[symbol("heartbeat"), id.clone()]);
+    let topics = t.vector(6, &[symbol("heartbeat"), id.clone()]);
     t.call(2, &[topics, word(2)], word(2));
     t.finish(&guest(&bytes), "beat", &[id], word(2))
         .prove("eventmaps.beat");
@@ -150,13 +152,13 @@ fn swapping_two_values_only_in_the_published_dense_map_has_a_witness() {
             .unwrap();
         if !ops
             .iter()
-            .any(|(op, _)| matches!(op, Operator::Call { function_index: 5 }))
+            .any(|(op, _)| matches!(op, Operator::Call { function_index: 4 }))
         {
             continue;
         }
         // The constructor can be a separate helper or an inline frame.
         // Derive the slots from the actual value buffer supplied to import
-        // 5 instead of assuming the helper's original argument numbers.
+        // 4 instead of assuming the helper's original argument numbers.
         let mut stores = Vec::new();
         for window in ops.windows(3) {
             match window {
@@ -164,8 +166,12 @@ fn swapping_two_values_only_in_the_published_dense_map_has_a_witness() {
                 {
                     stores.push((*value as u32 as u64 + memarg.offset, *local_index, pos + 1));
                 }
-                [(Operator::I64Const { value: base }, _), (Operator::I64Const { value: count }, _), (Operator::Call { function_index: 5 }, _)] =>
+                [(Operator::I64Const { value: base }, _), (Operator::I64Const { value: count }, _), (Operator::Call { function_index: 4 }, _)] =>
                 {
+                    if *count == 4 {
+                        assert_eq!(*base, 4);
+                        continue;
+                    }
                     assert_eq!(*count, (3 << 32) | 4);
                     assert_eq!(*base as u32, 4);
                     for i in 0..3 {

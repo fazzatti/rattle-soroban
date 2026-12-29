@@ -66,7 +66,7 @@ fn prelude(code: &[Step]) -> bool {
             matches!(
                 c.op,
                 Op::Field(_) | Op::Arithmetic(_) | Op::Failure | Op::Literal(_)
-            ) || matches!(&c.op, Op::Host(id) if id == "vec_len")
+            ) || matches!(&c.op, Op::Host(id) | Op::ExplicitHost(id) if id == "vec_len")
         }
         _ => false,
     })

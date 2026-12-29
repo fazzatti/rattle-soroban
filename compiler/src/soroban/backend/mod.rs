@@ -4,6 +4,8 @@
 mod adapters;
 mod arithmetic_tuple;
 mod bits;
+mod bounded_product;
+mod boxed_literals;
 mod compact;
 mod contract_errors;
 mod division;
@@ -24,12 +26,15 @@ mod page;
 mod page_views;
 mod products;
 mod records;
+mod search;
 mod sentinels;
+mod symbol_slots;
 mod symbols;
 mod tagged;
 mod trim;
 mod unicode;
 mod val;
+mod wide_immediates;
 mod words;
 mod xdr;
 
@@ -42,6 +47,10 @@ use wasm_encoder::{self as w, BlockType as Block, Instruction as I, ValType::I64
 #[derive(Default)]
 struct Pool {
     shared_codec: bool,
+    numeric_reads: bool,
+    wide_reads: bool,
+    writes: xdr::Writes,
+    symbols: BTreeSet<(i64, i64)>,
     hosts: Vec<&'static str>,
     data: Vec<u8>,
     scratch: std::ops::Range<usize>,
@@ -211,36 +220,51 @@ impl<'a> Body<'a> {
 #[derive(Clone, PartialEq)]
 enum Helper {
     Typed(Call),
+    // Closed private values can carry two scalar payloads in one word.
+    Packed(Call),
     Buffer(Call),
     // The first argument already carries the canonical tagged vector.
     Keyed(Call),
+    Prepend(Call),
+    Scale(Call, u32),
+    BoundedProduct(Call),
     Endian(Box<endian::Pair>),
     ArithmeticTuple(Box<arithmetic_tuple::Tuple>),
     Headroom(Box<headroom::Check>),
+    Ceiling(Box<headroom::Ceiling>),
+    Search(Box<search::Search>),
     Window(Box<linear::writebacks::Writeback>),
     Word(Ty, usize),
+    NumericRead,
     Pack(Ty),
     Div128(Ty),
     MulHigh,
     Vector(usize),
     ArrayInput,
+    ScratchRead,
     Page,
 }
 
 impl Helper {
     fn argc(&self) -> usize {
         match self {
-            Self::Typed(c) | Self::Keyed(c) => c.args.len(),
+            Self::Typed(c)
+            | Self::Packed(c)
+            | Self::Keyed(c)
+            | Self::Prepend(c)
+            | Self::BoundedProduct(c)
+            | Self::Scale(c, _) => c.args.len(),
             Self::Buffer(c) => c.args.len() + usize::from(linear::allocates(c)),
             Self::Endian(pair) => 1 + usize::from(pair.writes()),
             Self::Window(_) => 5,
-            Self::Word(..) => 1,
-            Self::Div128(_) => 3,
+            Self::Word(..) | Self::Ceiling(_) => 1,
+            Self::Div128(_) | Self::NumericRead => 3,
             Self::Vector(n) => *n,
             Self::ArrayInput | Self::MulHigh => 2,
+            Self::ScratchRead => 1,
             Self::Page => 0,
             Self::ArithmeticTuple(tuple) => 2 + usize::from(tuple.distance().is_some()),
-            Self::Headroom(_) => 2,
+            Self::Headroom(_) | Self::Search(_) => 2,
             Self::Pack(ty) => (ty.integer().unwrap().0 / 64) as usize,
         }
     }
@@ -383,6 +407,7 @@ fn allocates(space: &linear::Space, code: &Code) -> bool {
 #[derive(Default)]
 struct Layout {
     helpers: Vec<Helper>,
+    memory_goal: bool,
     page_views: BTreeSet<Ty>,
     event_maps: BTreeSet<usize>,
     errors: contract_errors::Plan,
@@ -397,6 +422,18 @@ struct Layout {
     accepted: BTreeMap<usize, usize>,
     bindings: Vec<Binding>,
     templates: Vec<inline::Template>,
+    // A deferred tagged key can be shared before memory exists.
+    // Private mutable words precede all immutable constants.
+    key_globals: bool,
+    // Before page selection, retain the bulk pair without its memory cache.
+    key_bulk: Option<Vec<I<'static>>>,
+    // (private enum descriptor, first mutable global), one per constructor.
+    enum_slots: Vec<(i64, u32)>,
+    // Conversion results carry their status directly. Only a projected
+    // payload needs a full word, including a failed raw Val conversion.
+    result_slots: BTreeMap<Ty, Option<u32>>,
+    word_sites: Option<page::Sites>,
+    mutable_globals: usize,
     globals: Vec<i64>,
     predicates: BTreeMap<usize, inline::Predicate>,
     retained: Vec<usize>,
@@ -422,14 +459,17 @@ impl Layout {
         }
     }
 
-    fn collect(&mut self, code: &Code, space: &linear::Space) {
+    fn collect(&mut self, code: &Code, space: &linear::Space) -> bool {
         let mut at = space.inputs.len();
-        self.collect_at(code, space, &mut at);
+        self.collect_at(code, space, &mut at)
     }
 
     // Consume the ordered allocation plan just as lowering will. Helper
     // use counts are physical (one per instruction, not per iteration).
-    fn collect_at(&mut self, code: &Code, space: &linear::Space, at: &mut usize) {
+    // Return true for a direct method load, bypassing all adapters. Every
+    // branch must still be collected even after finding the first load.
+    fn collect_at(&mut self, code: &Code, space: &linear::Space, at: &mut usize) -> bool {
+        let mut direct_load = false;
         let mut steps = code.iter();
         while let Some(step) = steps.next() {
             let here = &code[code.len() - steps.len() - 1..];
@@ -456,6 +496,17 @@ impl Layout {
                         steps = here[headroom::WIDTH..].iter();
                         continue;
                     }
+                    if let Some(test) = headroom::ceiling(here, space) {
+                        let id = self.intern(Helper::Ceiling(test)) as usize;
+                        self.direct.insert(id);
+                        steps = here[headroom::CEILING_WIDTH..].iter();
+                        continue;
+                    }
+                    if let Some(search) = search::detect(here, space) {
+                        self.intern(Helper::Search(search));
+                        steps = here[search::WIDTH..].iter();
+                        continue;
+                    }
                     if let Some(tuple) =
                         arithmetic_tuple::detect(&code[..code.len() - here.len()], here, space)
                     {
@@ -469,6 +520,9 @@ impl Layout {
                         // Stores carry a hidden pointer. Only reads may
                         // be placed in the caller's ordinary local frame.
                         if write {
+                            if let Some(sites) = &mut self.word_sites {
+                                sites.record(id, space, *at);
+                            }
                             *at += 1;
                         } else {
                             self.direct.insert(id);
@@ -487,10 +541,11 @@ impl Layout {
                         .literal_read(code[..code.len() - here.len()].last(), c, next)
                         .is_some()
                     {
+                        direct_load = true;
                         steps.next();
                         continue;
                     }
-                    let id = self.intern(space.helper(c)) as usize;
+                    let id = self.intern(space.helper_at(c, here.len() == 1)) as usize;
                     self.direct.insert(id);
                     if matches!(c.op, Op::Wrap | Op::Unwrap) {
                         if let Some(Step::Call(previous)) = code[..code.len() - here.len()].last() {
@@ -502,24 +557,34 @@ impl Layout {
                     } else if discarded_assertion(steps.as_slice()) {
                         self.predicates.entry(id).or_default().assertions += 1;
                     }
-                    *at += usize::from(space.reserves(c));
+                    if space.reserves(c) {
+                        if let Some(sites) = &mut self.word_sites {
+                            sites.record(id, space, *at);
+                        }
+                        *at += 1;
+                    }
                 }
-                Step::Block(body) => self.collect_at(body, space, at),
+                Step::Block(body) => direct_load |= self.collect_at(body, space, at),
                 Step::Bounded(a, b, n) => {
                     if let Some(window) = space.window(*at, a, b, *n) {
-                        self.collect_at(a, space, at);
+                        let before = *at;
+                        direct_load |= self.collect_at(a, space, at);
                         if let Some((_, id)) = self.guard_comparison(a, space) {
                             self.predicates.entry(id).or_default().uses += 1;
                         }
-                        self.collect_at(b, space, at);
+                        direct_load |= self.collect_at(b, space, at);
                         *at += window.extra;
+                        // Repeated writes can have a different address on each trip.
+                        if *at != before {
+                            self.word_sites = None;
+                        }
                     } else {
-                        self.collect_at(&unroll(a, b, *n), space, at);
+                        direct_load |= self.collect_at(&unroll(a, b, *n), space, at);
                     }
                 }
                 Step::If(a, b) | Step::While(a, b) => {
-                    self.collect_at(a, space, at);
-                    self.collect_at(b, space, at);
+                    direct_load |= self.collect_at(a, space, at);
+                    direct_load |= self.collect_at(b, space, at);
                     if matches!(step, Step::If(..)) {
                         self.accepted_reads(&code[..code.len() - steps.len() - 1], a, b, space);
                     }
@@ -527,6 +592,7 @@ impl Layout {
                 _ => {}
             }
         }
+        direct_load
     }
 
     // Only the final typed comparison in a compact guard has this
@@ -548,8 +614,11 @@ impl Layout {
         };
         // A folded bound owns this comparison even if another use of
         // the same operator has a standalone adapter elsewhere.
-        if test.len() >= headroom::WIDTH
-            && headroom::detect(&test[test.len() - headroom::WIDTH..], space).is_some()
+        if (test.len() >= headroom::WIDTH
+            && headroom::detect(&test[test.len() - headroom::WIDTH..], space).is_some())
+            || (test.len() >= headroom::CEILING_WIDTH
+                && headroom::ceiling(&test[test.len() - headroom::CEILING_WIDTH..], space)
+                    .is_some())
         {
             return None;
         }
@@ -782,6 +851,22 @@ impl Layout {
                         steps = here[headroom::WIDTH..].iter();
                         continue;
                     }
+                    if let Some(test) = headroom::ceiling(here, space) {
+                        let helper = Helper::Ceiling(test);
+                        let id = self.helpers.iter().position(|h| h == &helper).unwrap();
+                        self.emit_adapter(body, labels, id, None);
+                        steps = here[headroom::CEILING_WIDTH..].iter();
+                        continue;
+                    }
+                    if let Some(search) = search::detect(here, space) {
+                        labels.reads.take(search.slot);
+                        labels.reads.take(search.slot);
+                        let helper = Helper::Search(search);
+                        let id = self.helpers.iter().position(|h| h == &helper).unwrap();
+                        self.emit_adapter(body, labels, id, None);
+                        steps = here[search::WIDTH..].iter();
+                        continue;
+                    }
                     if let Some(tuple) =
                         arithmetic_tuple::detect(&code[..code.len() - here.len()], here, space)
                     {
@@ -807,7 +892,10 @@ impl Layout {
                         let write = pair.writes();
                         (Helper::Endian(pair), write)
                     } else {
-                        (space.helper(c), space.reserves(c))
+                        (
+                            space.helper_at(c, depth == 0 && here.len() == 1),
+                            space.reserves(c),
+                        )
                     };
                     let id = self.helpers.iter().position(|h| h == &helper).unwrap();
                     if matches!(c.op, Op::Wrap | Op::Unwrap)
@@ -1045,45 +1133,102 @@ impl Layout {
 }
 
 fn encode(program: &Program) -> Res<(Vec<u8>, Layout)> {
-    encode_with(program, false, BTreeSet::new())
+    encode_with(program, Codec::Direct, BTreeSet::new())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Codec {
+    Direct,
+    Shared,
+    SharedSymbols,
+    NumericReads,
+    WideReads,
+    WideShared(xdr::Writes),
 }
 
 fn encode_with(
     program: &Program,
-    shared_codec: bool,
+    codec: Codec,
     page_views: BTreeSet<Ty>,
 ) -> Res<(Vec<u8>, Layout)> {
     let mut spaces = linear::Space::plans(program);
     linear::Space::prepare_writebacks(program, &mut spaces);
     linear::Space::plan_records(program, &mut spaces);
+    linear::Space::plan_packed(program, &mut spaces);
+    linear::Space::plan_prepend(program, &mut spaces);
+    linear::Space::plan_scales(program, &mut spaces);
+    // Only the second pass with the shared signed writer has everything
+    // needed for a complete double-width product. Keep synthesized calls
+    // on their original SDK adapters, even for the same typed signature.
+    if matches!(codec, Codec::WideShared(w) if w.number(&Ty::I256))
+        && bounded_product::eligible(program, &spaces)
+    {
+        for space in &mut spaces {
+            space.bounded_product = true;
+        }
+    }
+    let memory_goal = program.defs.optimization == crate::OptimizationGoal::Memory;
     let mut layout = Layout {
+        memory_goal,
         page_views,
         errors: contract_errors::Plan::new(program, &spaces).unwrap_or_default(),
         endian: endian::Plan::new(program, &spaces),
         ..Layout::default()
     };
-    let mut roots = Vec::new();
-    for (f, space) in program.methods.iter().zip(&spaces) {
-        let before = (!layout.page_views.is_empty()).then(|| layout.uses.clone());
+    if memory_goal && layout.page_views.is_empty() {
+        layout.register_enums(&program.defs, &mut spaces);
+        layout.register_results(program, &mut spaces);
+        layout.word_sites = page::Sites::new(&spaces);
+    }
+    let mut dependencies = Vec::new();
+    // Even a single public method with a dynamic vector edit would be
+    // too frequent below four methods. Page planning needs every root.
+    let track = memory_goal || program.methods.len() >= 4;
+    for (f, space) in program.methods.iter().zip(&mut spaces) {
+        space.search_slots = Reads::search_slots(f, program.defs.functions[&f.name].args.len())?;
+        let before = track.then(|| layout.uses.clone());
         if !space.inputs.is_empty() {
             layout.intern(Helper::ArrayInput);
         }
-        layout.collect(&f.code, space);
+        let direct_load = layout.collect(&f.code, space);
         if let Some(counts) = before {
-            roots.push(page::Dependencies::of(f, &layout.uses, &counts));
+            dependencies.push(page::Dependencies::of(
+                f,
+                &layout.uses,
+                &counts,
+                direct_load,
+            ));
         }
     }
+    let roots = if memory_goal {
+        dependencies.as_slice()
+    } else {
+        &[]
+    };
     let mut pool = Pool {
-        shared_codec,
-        data: if shared_codec {
-            vec![0; xdr::BUFFER]
-        } else {
-            Vec::new()
+        shared_codec: matches!(codec, Codec::Shared | Codec::SharedSymbols),
+        numeric_reads: matches!(
+            codec,
+            Codec::NumericReads | Codec::WideReads | Codec::WideShared(_)
+        ),
+        wide_reads: matches!(codec, Codec::WideReads | Codec::WideShared(_)),
+        writes: match codec {
+            Codec::SharedSymbols => xdr::Writes::SYMBOLS,
+            Codec::WideShared(plan) => plan,
+            _ => xdr::Writes::default(),
+        },
+        data: match codec {
+            Codec::Direct => Vec::new(),
+            Codec::Shared | Codec::SharedSymbols => vec![0; xdr::BUFFER],
+            Codec::NumericReads => vec![0; xdr::READ_BUFFER],
+            Codec::WideReads => vec![0; xdr::WIDE_BUFFER],
+            Codec::WideShared(_) => vec![0; xdr::WIDE_SHARED_BUFFER],
         },
         ..Pool::default()
     };
     let mut adapters = Vec::new();
-    let initializer = (!layout.page_views.is_empty()).then(|| layout.intern(Helper::Page));
+    let mut initializer = (codec == Codec::NumericReads || !layout.page_views.is_empty())
+        .then(|| layout.intern(Helper::Page));
     let mut orders = Vec::new();
     let mut signs = Vec::new();
     while let Some(c) = layout.helpers.get(adapters.len()).cloned() {
@@ -1114,13 +1259,23 @@ fn encode_with(
                 );
                 body.adapter(call);
             }
+            Helper::Packed(call) => body.packed(call)?,
             Helper::Buffer(call) => body.buffer(call)?,
             Helper::Keyed(call) => body.prepared_key(call)?,
+            Helper::Prepend(call) => body.prepend_bytes(call)?,
+            Helper::Scale(call, divisor) => body.scaled(call, *divisor),
+            Helper::BoundedProduct(_) => {
+                body.wide_immediate("*", &Ty::I256, true);
+                body.bounded_i256_product();
+            }
             Helper::Endian(pair) => body.byte_codec(pair.codec(), true),
             Helper::ArithmeticTuple(tuple) => body.arithmetic_tuple(tuple),
             Helper::Headroom(_) => body.checked_headroom(),
+            Helper::Ceiling(test) => body.checked_ceiling(test),
+            Helper::Search(search) => body.binary_search(search),
             Helper::Window(_) => body.write_window(),
             Helper::Word(ty, part) => body.unpack_word(ty, *part),
+            Helper::NumericRead => body.numeric_read(),
             Helper::Pack(ty) => body.pack_words(ty),
             Helper::Div128(ty) => body.divide128(ty),
             Helper::MulHigh => {
@@ -1129,8 +1284,8 @@ fn encode_with(
             }
             Helper::Vector(n) => body.new_vector(*n),
             Helper::ArrayInput => body.copy_input(),
-            // Static bytes are final only after every adapter has emitted.
-            Helper::Page => {}
+            // Memory plans are finalized only after all adapters exist.
+            Helper::Page | Helper::ScratchRead => {}
         }
         adapters.push(body.finish(argc));
     }
@@ -1158,13 +1313,29 @@ fn encode_with(
         body.adapter(&call);
         adapters[id] = body.finish(1);
     }
+    pool.fold_union_length(program, &mut layout, &mut adapters, &spaces);
     // Independent methods share the same private area. Plans that pass
     // a private descriptor already include disjoint space for their leaves.
     let start = pool.data.len().next_multiple_of(8);
     let total = start + spaces.iter().map(linear::Space::bytes).max().unwrap_or(0);
-    if !shared_codec && initializer.is_none() {
+    // Verify the final literal pool including deduplication and alignment.
+    // Keep the ordinary codec when another symbol constructor remains,
+    // or when the extra XDR would prevent a deferred page.
+    if total > 1024
+        || (pool.writes.symbols && pool.hosts.contains(&"symbol_new_from_linear_memory"))
+    {
+        let fallback = match codec {
+            Codec::SharedSymbols => Some(Codec::Shared),
+            Codec::WideShared(_) => Some(Codec::WideReads),
+            _ => None,
+        };
+        if let Some(codec) = fallback {
+            return encode_with(program, codec, layout.page_views);
+        }
+    }
+    if codec == Codec::Direct && initializer.is_none() {
         let share = xdr::eligible(&pool, &layout, &adapters, &spaces, total);
-        let views = if program.defs.optimization == crate::OptimizationGoal::Memory
+        let views = if memory_goal
             && !spaces.iter().any(|s| s.observes_handles)
             && !program
                 .methods
@@ -1175,22 +1346,99 @@ fn encode_with(
         } else {
             BTreeSet::new()
         };
-        if share || !views.is_empty() {
-            return encode_with(program, share, views);
+        let selected = if share {
+            if pool.hosts.contains(&"symbol_new_from_linear_memory") {
+                Codec::SharedSymbols
+            } else {
+                Codec::Shared
+            }
+        } else if views.is_empty()
+            && !roots.iter().any(|root| root.direct_load)
+            && xdr::wide_eligible(program, &pool, &layout, &adapters, &spaces, total)
+        {
+            xdr::Writes::plan(&pool, &layout, &adapters).map_or(Codec::WideReads, Codec::WideShared)
+        } else if memory_goal
+            && views.is_empty()
+            && !roots.iter().any(|root| root.direct_load)
+            && xdr::numeric_eligible(program, &pool, &layout, &adapters, &spaces, total, roots)
+        {
+            Codec::NumericReads
+        } else {
+            Codec::Direct
+        };
+        if selected != Codec::Direct || !views.is_empty() {
+            return encode_with(program, selected, views);
         }
     }
+    pool.merge_signed_difference(program, &layout, &mut adapters);
+    pool.merge_endpoints(&layout, &mut adapters);
     pool.merge_record_constructors(program, &layout, &mut adapters);
     pool.merge_empty(&layout, &mut adapters);
-    let cached = key_cache::reserve(&program.defs, &layout, &mut adapters, &spaces, start, total);
+    let joined = pool.merge_string_append(program, &mut layout, &mut adapters, &spaces, total);
+    let cached = key_cache::optimize(
+        program,
+        &mut layout,
+        &mut pool,
+        &mut adapters,
+        &spaces,
+        start,
+        total,
+    );
     let (start, total) = (start + cached, total + cached);
+    let symbols = symbol_slots::reserve(&pool, &layout, &mut adapters, &spaces, start, total);
+    let (start, total) = (start + symbols, total + symbols);
+    if let Some(id) = joined {
+        adapters[id].resolve_string_append(total);
+    }
     tagged::refine(program, &layout, &mut adapters);
-    let warm = initializer
-        .map(|init| page::install(&mut pool, &mut layout, &mut adapters, init, &roots))
-        .unwrap_or_default();
+    let mut deferred = initializer.is_some();
+    let warm = if let Some(init) = initializer {
+        page::install(&mut pool, &mut layout, &mut adapters, init, roots)
+    } else if memory_goal {
+        page::private_words(&pool, &mut layout, &mut adapters, roots, total);
+        if let Some(plan) = page::mixed(
+            program,
+            &pool,
+            &mut layout,
+            &mut adapters,
+            roots,
+            total,
+            &spaces,
+        )
+        .or_else(|| page::select(program, &pool, &layout, &adapters, roots, total, &spaces))
+        {
+            plan.apply(&mut pool, &mut layout, &mut adapters);
+            let warm = plan.warm;
+            deferred = true;
+            if !warm.is_empty() || page::has_guard(&pool, &layout, &adapters) {
+                let id = layout.intern(Helper::Page);
+                let mut uses = warm.len();
+                for (helper, body) in layout.helpers.iter().zip(&mut adapters) {
+                    if let Some(at) = page::wide_guard(&pool, helper, body) {
+                        page::guard(body, at, id);
+                        uses += 1;
+                    }
+                }
+                layout.uses[id as usize] = uses;
+                adapters.push(page::initialize(&pool.data));
+                initializer = Some(id);
+            }
+            pool.data.clear();
+            warm
+        } else {
+            BTreeSet::new()
+        }
+    } else {
+        BTreeSet::new()
+    };
+    pool.merge_vector_edits(program, &layout, &mut adapters, &spaces, &dependencies);
+    boxed_literals::install(&pool, &mut layout, &mut adapters, &spaces);
     layout.imports = pool.hosts.len() as u32;
     layout.prepare_predicates(&adapters);
     layout.sentinels(&adapters);
     let groups = methods::Group::plan(program, &mut layout, &adapters);
+    // Only the literal encoding pass below may append immutable globals.
+    layout.mutable_globals = layout.globals.len();
     let mut bodies = layout.compact(&adapters, total.next_multiple_of(8))?;
     let page_target = page::target(&layout, initializer)?;
     let mut types = w::TypeSection::new();
@@ -1267,7 +1515,7 @@ fn encode_with(
     let mut exports = methods.write(&mut layout, &adapters, signature, &mut fns, &mut bodies);
     let mut memory = w::MemorySection::new();
     memory.memory(w::MemoryType {
-        minimum: if initializer.is_some() {
+        minimum: if deferred {
             0
         } else {
             (total as u64).div_ceil(65536).max(1)
@@ -1286,12 +1534,12 @@ fn encode_with(
     module.section(&fns).section(&memory);
     if !layout.globals.is_empty() {
         let mut globals = w::GlobalSection::new();
-        let ty = w::GlobalType {
-            val_type: I64,
-            mutable: false,
-            shared: false,
-        };
-        for &value in &layout.globals {
+        for (index, &value) in layout.globals.iter().enumerate() {
+            let ty = w::GlobalType {
+                val_type: I64,
+                mutable: index < layout.mutable_globals,
+                shared: false,
+            };
             globals.global(ty, &w::ConstExpr::i64_const(value));
         }
         module.section(&globals);

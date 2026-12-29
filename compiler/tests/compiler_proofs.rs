@@ -7,6 +7,8 @@
 mod arrays;
 #[path = "compiler_proofs/borrows.rs"]
 mod borrows;
+#[path = "compiler_proofs/boundaries.rs"]
+mod boundaries;
 #[path = "compiler_proofs/clients.rs"]
 mod clients;
 #[path = "compiler_proofs/contract_error.rs"]
@@ -37,6 +39,8 @@ mod narrow;
 mod ordering;
 #[path = "compiler_proofs/pace.rs"]
 mod pace;
+#[path = "compiler_proofs/private_values.rs"]
+mod private_values;
 #[path = "compiler_proofs/protocol.rs"]
 mod protocol;
 #[path = "compiler_proofs/range_sum.rs"]
@@ -45,6 +49,8 @@ mod range_sum;
 mod record_views;
 #[path = "compiler_proofs/sdk_order.rs"]
 mod sdk_order;
+#[path = "compiler_proofs/search.rs"]
+mod search;
 #[path = "compiler_proofs/sentinels.rs"]
 mod sentinels;
 #[path = "compiler_proofs/specialization.rs"]
@@ -98,23 +104,33 @@ fn artifact(source: &str) -> Vec<u8> {
     module.wasm
 }
 
+fn memory_artifact(source: &str) -> Vec<u8> {
+    let build = |verify| {
+        rattle_soroban::compile_for(source, verify, rattle_soroban::OptimizationGoal::Memory)
+            .unwrap()
+            .wasm
+    };
+    let bytes = build(true);
+    assert_eq!(bytes, build(false));
+    bytes
+}
+
 // Pin the complete import table shared by proofs of the paired extensions guest.
 fn extensions_module(bytes: &[u8]) -> Module<'_> {
     Module::with_imports(
         bytes,
         &[
             ("x", "5", 1), // 0: fail_with_error
-            ("m", "_", 0),
             ("m", "0", 3),
-            ("b", "3", 2), // 3: bytes_new_from_linear_memory
+            ("b", "3", 2), // 2: bytes_new_from_linear_memory
             ("b", "f", 3),
             ("v", "1", 2),
-            ("b", "1", 4), // 6: bytes_copy_to_linear_memory
-            ("b", "8", 1), // 7: bytes_len
+            ("b", "1", 4), // 5: bytes_copy_to_linear_memory
+            ("b", "8", 1), // 6: bytes_len
             ("b", "o", 1),
             ("b", "0", 1),
             ("v", "3", 1),
-            ("b", "j", 2), // 11: symbol_new_from_linear_memory
+            ("b", "j", 2), // 10: symbol_new_from_linear_memory
             ("m", "b", 3),
             ("x", "1", 2),
             ("p", "_", 1),
@@ -124,15 +140,13 @@ fn extensions_module(bytes: &[u8]) -> Module<'_> {
             ("p", "2", 1),
             ("d", "0", 3),
             ("x", "0", 2),
-            ("v", "8", 1),
             ("v", "5", 1),
             ("m", "4", 2),
             ("m", "1", 2),
-            ("b", "6", 2),
             ("b", "_", 1),
             ("v", "h", 3),
             ("d", "_", 3),
-            ("v", "g", 2), // 29: vec_new_from_linear_memory
+            ("v", "g", 2), // 26: vec_new_from_linear_memory
             ("i", "0", 1),
         ],
     )

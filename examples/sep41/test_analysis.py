@@ -77,17 +77,17 @@ class AnalysisTest(unittest.TestCase):
         self.assertEqual(totals["invoke_time_nsecs"]["rustTotal"], 100 * 2**53 + 550)
         cpu = totals["cpu_insn"]
         self.assertEqual((cpu["rustMean"], cpu["rattleMean"]), (250, 205))
-        self.assertEqual((cpu["changePct"], cpu["meanMethodChangePct"]), (-18, -30))
+        self.assertEqual((cpu["changePct"], cpu["deltaPerCall"]), (-18, -45))
         self.assertEqual(totals["budgetInstructions"]["changePct"], 0)
         memory = totals["mem_byte"]
         self.assertEqual([memory[k] for k in ("lower", "equal", "higher")], [50, 10, 40])
         self.assertEqual([memory[k] for k in ("deltaMin", "deltaMedian", "deltaMax")], [-5, -0.5, 4])
         reads = totals["read_entry"]
-        self.assertEqual([reads[k] for k in ("changePct", "meanMethodChangePct")], [0, -50])
+        self.assertEqual([reads[k] for k in ("changePct", "deltaPerCall")], [0, 0])
         self.assertEqual([reads[k] for k in ("positiveRustMethods", "zeroToZeroMethods",
                                              "zeroToPositiveMethods")], [1, 8, 1])
         self.assertIsNone(totals["ledger_read_byte"]["changePct"])
-        self.assertIsNone(totals["ledger_read_byte"]["meanMethodChangePct"])
+        self.assertEqual(totals["ledger_read_byte"]["deltaPerCall"], 0)
 
         with (self.root / "summary.csv").open(newline="", encoding="utf-8") as f:
             stats = {(r["method"], r["metric"]): r for r in csv.DictReader(f)}

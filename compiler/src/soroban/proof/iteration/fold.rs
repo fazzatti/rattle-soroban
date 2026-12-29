@@ -28,7 +28,7 @@ pub(in crate::soroban::proof) fn opaque(c: &Call) -> bool {
 fn local(c: &Call) -> bool {
     use Ty::*;
     match &c.op {
-        Op::Host(id) => matches!(
+        Op::Host(id) | Op::ExplicitHost(id) => matches!(
             (id.as_str(), c.args.as_slice(), &c.ret),
             ("bytes_slice", [Bytes | BytesN(_), U32, U32], Bytes)
                 | ("bytes_append", [Bytes, Bytes], Bytes)

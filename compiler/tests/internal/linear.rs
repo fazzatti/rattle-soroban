@@ -304,8 +304,13 @@ fn sdk_handles_repeated_conversions_and_early_returns_keep_host_outputs() {
 
 #[test]
 fn local_writes_do_not_enable_other_host_calls_aliases_or_unbounded_loops() {
+    let mut read = program("let row=[n,4u32];row[1]");
+    assert!(planned(&read).enabled);
+    let wasm = emit(&read).unwrap();
+    let before = read.methods[0].code.clone();
+    lift::decode(&mut read, &wasm).unwrap();
+    assert_eq!(read.methods[0].code, before);
     for body in [
-        "let row=[n,4u32];row[1]",
         "let mut row=[n,4u32];row[0]=n;row[1]+env::get_ledger_sequence()",
         "let mut row=[n,4u32];while row[0]>0{row[0]-=1;}row[1]",
     ] {
@@ -334,7 +339,7 @@ fn local_writes_do_not_enable_other_host_calls_aliases_or_unbounded_loops() {
 
 #[test]
 fn paired_partition_search_and_copy_examples_use_private_views_without_exporting_them() {
-    for (source, selected, external) in [
+    for (source, selected, output) in [
         (
             include_str!("../parity/pivots/contract.rt"),
             &["buckets", "closed"][..],
@@ -343,37 +348,27 @@ fn paired_partition_search_and_copy_examples_use_private_views_without_exporting
         (
             include_str!("../parity/ranking/contract.rt"),
             &["locate", "trace", "sort", "descending", "tickets", "edit"][..],
-            &[][..],
+            &["sort", "descending", "tickets", "edit"][..],
         ),
         (
             include_str!("../parity/slices/contract.rt"),
-            &["adjust", "swap", "edges", "shift", "mark"][..],
-            &["rotate", "exchange", "replace"][..],
+            &[
+                "adjust", "swap", "edges", "shift", "mark", "rotate", "exchange", "replace",
+            ][..],
+            &["shift", "mark", "rotate", "exchange", "replace"][..],
         ),
     ] {
         let p = crate::soroban::build(source).unwrap();
         let spaces = Space::plans(&p);
-        for name in selected.iter().chain(external) {
+        for name in selected {
             let (f, space) = p
                 .methods
                 .iter()
                 .zip(&spaces)
                 .find(|(m, _)| m.name == *name)
                 .unwrap();
-            assert_eq!(
-                space.enabled,
-                selected.contains(name),
-                "{name}: {:?}",
-                f.locals
-            );
-            assert_eq!(
-                space.output.is_some(),
-                matches!(
-                    *name,
-                    "shift" | "mark" | "sort" | "descending" | "tickets" | "edit"
-                ),
-                "{name}"
-            );
+            assert!(space.enabled, "{name}: {:?}", f.locals);
+            assert_eq!(space.output.is_some(), output.contains(name), "{name}");
         }
     }
 }

@@ -91,6 +91,7 @@ impl Body<'_> {
         tag: u32,
         len: u32,
         cases: &BTreeMap<String, Vec<Ty>>,
+        view: Option<u32>,
     ) {
         // The host has already resolved the original sorted names. Merge
         // only complete, aligned blocks with exactly the same field types.
@@ -131,7 +132,7 @@ impl Body<'_> {
                     self.ops(&[G(len), K(u32val(i + 1)), I::I64LeU]);
                     self.trap_if();
                 }
-                self.vector_member(id, i + 1, ty);
+                self.vector_member(id, i + 1, ty, view);
             }
             self.ops(&[I::Br(1), I::End]);
             first += width;
@@ -139,9 +140,13 @@ impl Body<'_> {
         self.ops(&[I::Unreachable, I::End]);
     }
 
-    fn vector_member(&mut self, id: u32, index: usize, ty: &Ty) {
+    fn vector_member(&mut self, id: u32, index: usize, ty: &Ty, view: Option<u32>) {
         self.ops(&[G(id), K(u32val(index))]);
         self.host("vec_get");
+        if let (Some(ptr), Ty::Named(_)) = (view, ty) {
+            self.unpack_payload(ptr, ty);
+            return;
+        }
         self.check_member(ty);
         if self.probe {
             return;
@@ -169,6 +174,24 @@ impl Body<'_> {
     }
 
     pub(super) fn unpack_view(&mut self, id: u32, ptr: u32, ty: &Ty) {
+        if let Ty::Tuple(fields) = ty {
+            // The host checks the exact vector length before writing any
+            // field. Unpack to the distinct slot of this physical read,
+            // then validate even fields that no caller ever projects.
+            self.ops(&[
+                G(id),
+                G(ptr),
+                K(32),
+                I::I64Shl,
+                K(4),
+                I::I64Or,
+                K(u32val(fields.len())),
+            ]);
+            self.host("vec_unpack_to_linear_memory");
+            assert!(self.check_in_place(Destination::Private(ptr), fields.iter(), false));
+            self.ops(&[G(ptr)]);
+            return;
+        }
         if self.layout.page_views.contains(ty) {
             self.checked_map_view(id, ty);
             return;

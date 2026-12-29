@@ -5,6 +5,43 @@ toolchain and Z3. This suite uses closed Wasm kernels and scripted imports witho
 network access or a running Soroban host. It also runs in `make test` and
 `make coverage`.
 
+## Private values
+
+The [private value checks](private_values.rs) compare compiled record
+projections and boxed enum branches against bit-vector expressions.
+The [array checks](arrays.rs) separately prove the import-free path
+and the vector-backed path for direct indexing and optional reads.
+They redirect the second store to the first slot in each layout and
+require the solver to find an input that exposes the wrong result.
+The [client checks](clients.rs) model the two invocation imports and
+test successful, failed and malformed replies. The interpreter checks
+the exact mutable global prefix and import signatures for these
+zero-page kernels. Conditional writes retain the old word on an
+untaken branch. A changed lane shift and a redirected global write
+must each yield a counterexample.
+
+These proofs cover the indicated kernels under their stated import
+models. Separate Wasm execution tests cover the indexed scratch reader,
+and the SDK host tests check behavior across real ABI boundaries.
+
+## SDK vector search
+
+The [search proof](search.rs) checks the emitted search kernel over arbitrary
+argument words, both search outcomes, every 32-bit index and a possible host
+trap. It checks the single host request and compares the resulting tagged
+index with an independent expression. Shifting the index one bit less must
+give a counterexample. The host supplies a search result under its documented
+ABI. The proof does not model the host's comparison algorithm.
+
+## ASCII string boundaries
+
+The [boundary proof](boundaries.rs) runs the emitted Wasm for an eight-byte
+ASCII literal with a symbolic 64-bit argument. A malformed `u32` must trap.
+Valid indices from zero through eight must return true, including the end
+of the string. All larger indices must return false. Changing the comparison
+to exclude the end must produce a counterexample. This proof covers the
+specialized literal. Multibyte strings use the general UTF-8 implementation.
+
 ## Checked signed arithmetic
 
 The [signed headroom proof](wide/headroom.rs) compares the compiled
@@ -22,6 +59,27 @@ the two signed extremes. Independent XDR encoders and decoders supply
 the host values. These tests also exercise muxed IDs before and after
 address resolution. The solver checks the indicated arithmetic kernels.
 It makes no claim about the host implementation or a resource bound.
+
+## Wide SDK values
+
+The [immediate checks](wide/immediates256.rs) compare the emitted
+`I256` and `U256` operations with wide mathematical results and check
+the arguments sent to the SDK fallback. The [ceiling checks](wide/ceiling.rs)
+cover comparison against the maximum signed amount, including failure
+order. Negative controls must exhibit a counterexample.
+
+The [scale checks](wide/scale.rs) cover all unsigned 32-bit amounts and
+rates for a divisor of 10,000. For arbitrary signed 128-bit amounts they
+cover rates 1, 256, 65,536 and 2^31 with a divisor of 256. These are
+specific families of inputs.
+
+The [bounded product checks](wide/product_bounded.rs) inspect the emitted
+fallback. They check operand routing, propagation of carries and signed
+limbs, assuming the input magnitude bounds, successful word decoding
+and packing, and the existing upper-half multiplication primitive.
+Each low and high pair represents one abstract 128-bit product. The
+[range tests](../internal/bounded_product.rs) and [execution tests](../internal/product_words.rs)
+check the selection logic and concrete products separately.
 
 ## Private SDK conversions
 
@@ -609,6 +667,12 @@ deployment, replacement and executable reference operations. For
 `bootstrap`, the constructor vector must contain exactly the supplied
 administrator. For `create_many`, the deployment request must forward
 the supplied vector handle. The proof leaves its contents opaque.
+
+For `bind`, the guest creates a reference map and immediately reads its
+owner and tag. The proof checks the exact keys and values submitted to
+the host, proves that both fallback lookups are unreachable and requires
+the original words in the deployment and tag requests. Replacing the
+cached owner load with the adjacent tag load yields a counterexample.
 
 `install` and `upgrade` check the executable vector shape and the
 `ExternalRef` and `Wasm` names in guest memory. The host supplies a

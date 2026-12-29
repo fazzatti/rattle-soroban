@@ -596,12 +596,16 @@ fn terminal_byte_conversion_crosses_the_sdk_boundary_only_once() {
         count("let t=s.to_uppercase();Bytes::from_slice(&e,t.as_bytes())"),
         1
     );
-    // An early return or two indistinguishable conversions must leave
-    // all the values as host objects for the entire method.
+    // The early return can bypass the terminal view and needs actual objects.
     assert!(
         count("if s.is_empty(){return Bytes::new(&e);} Bytes::from_slice(&e,s.as_bytes())") > 1
     );
-    assert!(count("let t=s.to_uppercase();let _=Bytes::from_slice(&e,t.as_bytes()).len(); Bytes::from_slice(&e,t.as_bytes())")>1);
+    // A nonterminal view can read the private length without compacting
+    // the buffer. Only the final view crosses the SDK boundary.
+    assert_eq!(
+        count("let t=s.to_uppercase();let _=Bytes::from_slice(&e,t.as_bytes()).len(); Bytes::from_slice(&e,t.as_bytes())"),
+        1
+    );
 }
 
 #[test]

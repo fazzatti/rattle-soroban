@@ -1,10 +1,77 @@
-//! Lower x <= i128::MAX - y without constructing a boxed maximum or
-//! remainder. The left operand is already on the stack. Only a local read
-//! may stand between the literal and the two exact primitive operations.
+//! Check immediate inputs against i128::MAX without constructing a boxed
+//! maximum. The left operand is already on the stack. In x <= MAX - y
+//! only a local read may stand between the literal and the two operations.
 use super::*;
 use I::{I64Const as K, LocalGet as G};
 
 pub(super) const WIDTH: usize = 4;
+pub(super) const CEILING_WIDTH: usize = 2;
+
+fn maximum(limit: &Call) -> bool {
+    limit.ret == Ty::I128
+        && limit.args.is_empty()
+        && matches!(&limit.op, Op::Literal(n) if n.parse::<i128>().ok() == Some(i128::MAX))
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Ceiling {
+    limit: Call,
+    compare: Call,
+}
+
+pub(super) fn ceiling(code: &[Step], space: &linear::Space) -> Option<Box<Ceiling>> {
+    let [Step::Call(limit), Step::Call(compare), ..] = code else {
+        return None;
+    };
+    if space.observes_handles
+        || !maximum(limit)
+        || compare.args != [Ty::I128, Ty::I128]
+        || compare.ret != Ty::Bool
+        || !matches!(&compare.op, Op::Arithmetic(op) if matches!(op.as_str(), "<" | "=="))
+        || !matches!(space.helper(limit), Helper::Typed(_))
+        || !matches!(space.helper(compare), Helper::Typed(_))
+    {
+        return None;
+    }
+    Some(Box::new(Ceiling {
+        limit: limit.clone(),
+        compare: compare.clone(),
+    }))
+}
+
+impl Ceiling {
+    pub(super) fn restore(&self, code: &mut Code, address: bool, predicate: bool) -> Res<&Call> {
+        if address || predicate {
+            return Err("incorrect signed maximum comparison site".into());
+        }
+        code.push(Step::Call(self.limit.clone()));
+        Ok(&self.compare)
+    }
+}
+
+impl Body<'_> {
+    pub(super) fn checked_ceiling(&mut self, test: &Ceiling) {
+        // Every signed 56-bit payload is strictly below i128::MAX.
+        // Inspect the entire immediate tag. Keep the exact two original
+        // operations in the other arm, including object validation, the
+        // literal cache and comparison by value across distinct handles.
+        let less = matches!(&test.compare.op, Op::Arithmetic(op) if op == "<");
+        self.ops(&[
+            G(0),
+            K(255),
+            I::I64And,
+            K(Ty::I128.tag().unwrap()),
+            I::I64Eq,
+            I::If(Block::Result(I64)),
+            K(i64::from(less)),
+            I::Else,
+            G(0),
+        ]);
+        self.helper(&test.limit);
+        self.helper(&test.compare);
+        self.ops(&[I::End]);
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Check {
@@ -19,9 +86,7 @@ pub(super) fn detect(code: &[Step], space: &linear::Space) -> Option<(Box<Check>
         return None;
     };
     if space.observes_handles
-        || limit.ret != Ty::I128
-        || !limit.args.is_empty()
-        || !matches!(&limit.op, Op::Literal(n) if n.parse::<i128>().ok() == Some(i128::MAX))
+        || !maximum(limit)
         || subtract.ret != Ty::I128
         || subtract.args != [Ty::I128, Ty::I128]
         || !matches!(&subtract.op, Op::Arithmetic(op) if op == "-")
@@ -60,7 +125,7 @@ impl Check {
 
 impl Body<'_> {
     pub(super) fn checked_headroom(&mut self) {
-        if self.imports.shared_codec {
+        if self.imports.shared_codec || self.imports.wide_reads {
             // For immediate x,y the bound is always satisfied unless
             // subtraction itself overflows. That happens for every y < 0.
             self.immediate_pair();
@@ -109,3 +174,7 @@ impl Body<'_> {
 #[cfg(test)]
 #[path = "../../../tests/internal/headroom.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../tests/internal/ceiling.rs"]
+mod ceiling_tests;

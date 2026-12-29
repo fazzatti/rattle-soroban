@@ -66,6 +66,21 @@ impl Body<'_> {
         self.ops(&[I::Else, G(0)]);
         if self.imports.shared_codec && *ty == Ty::I128 {
             self.read_i128_limb(part);
+        } else if (self.imports.numeric_reads
+            && matches!(ty, Ty::I64 | Ty::U64 | Ty::I128 | Ty::U128))
+            || (self.imports.wide_reads && matches!(ty, Ty::I256 | Ty::U256))
+        {
+            // A generic serializer accepts more tags than a typed accessor.
+            // Require the complete object half-word just as in check().
+            let object = ty.tag().unwrap() + 58;
+            self.ops(&[I::I32WrapI64, I::I32Const(object as i32), I::I32Ne]);
+            self.trap_if();
+            // XDR writes the high limb first. Keep the chosen size and
+            // offset private to the closed, typed decoder.
+            let bytes = ty.integer().unwrap().0 as usize / 8;
+            let offset = bytes - (part + 1) * 8;
+            self.ops(&[G(0), K(adapters::u32val(bytes)), K(offset as i64)]);
+            self.invoke(Helper::NumericRead);
         } else {
             self.host(accessors(ty).unwrap().1[part]);
         }
@@ -115,6 +130,8 @@ impl Body<'_> {
         ]);
         if self.imports.shared_codec && *ty == Ty::I128 {
             self.write_i128();
+        } else if self.imports.writes.number(ty) {
+            self.write_number(ty);
         } else {
             for i in (0..bits / 64).rev() {
                 self.ops(&[G(i)]);
@@ -584,7 +601,7 @@ impl Body<'_> {
             "max" => ">",
             _ => op,
         };
-        if self.imports.shared_codec && *ty == Ty::I128 && !select {
+        if (self.imports.shared_codec || self.imports.wide_reads) && *ty == Ty::I128 && !select {
             self.immediate_pair();
             self.ops(&[
                 G(0),

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "record_arguments.rs"]
+mod record_arguments;
+
 fn program(source: &str) -> Program {
     let mut p = crate::soroban::build(source).unwrap();
     frontend::constants::simplify(&mut p);

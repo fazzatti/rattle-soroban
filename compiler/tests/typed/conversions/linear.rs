@@ -4,6 +4,9 @@
 use soroban_env_common::Tag;
 use wasmi::{Caller, Engine, Linker, Module, Store};
 
+#[path = "tuple_regression.rs"]
+mod tuple_regression;
+
 fn compile(source: &str) -> Vec<u8> {
     crate::compile_unverified(&crate::contract(source))
         .unwrap_or_else(|e| panic!("{source}\n{e}"))

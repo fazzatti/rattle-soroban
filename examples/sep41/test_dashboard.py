@@ -156,6 +156,8 @@ class DashboardTest(unittest.TestCase):
         data = self.paired_fixture()
         page, download = self.render_paired(data)
         self.assertEqual(len(download.splitlines()), 225)
+        self.assertIn(b"Largest share of Rust usage", page)
+        self.assertNotIn(b"Mean method change", page)
         source = {row["hash"]: row["metrics"] for rows in data.values() for row in rows}
         for row in csv.DictReader(download.decode().splitlines()):
             actual = source[row["transactionHash"]]
@@ -168,6 +170,11 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual([m["key"] for m in run["metrics"] if "fee" in m["key"].lower()],
                              ["resourceFeeExRent"])
             self.assertEqual(len(run["contracts"]), 2)
+            for metric in run["metrics"]:
+                self.assertNotIn("mean", metric)
+                for side in ("rust", "rattle"):
+                    self.assertEqual(int(metric["total"][side]),
+                                     sum(int(m[side]) for m in metric["methods"]))
             total = run["metrics"][0]["total"]
             adjustment = 4 if 1 in rounds else 0
             self.assertEqual(int(total["rattle"]), 150 * len(rounds) - adjustment)

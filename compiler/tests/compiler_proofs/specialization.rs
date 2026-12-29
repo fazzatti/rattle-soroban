@@ -369,8 +369,7 @@ fn local_fieldless_discriminants_match_and_cast_without_host_calls() {
 #[test]
 fn local_enum_projection_checks_the_tag_before_reading_its_declared_field() {
     use wasm::Reply;
-    let bytes = artifact(
-        r#"#![no_std]
+    let source = r#"#![no_std]
         use soroban_sdk::{contract, contractimpl};
         enum Choice { None, Pair{first:u32,second:u32} }
         #[contract]pub struct Test;
@@ -379,11 +378,27 @@ fn local_enum_projection_checks_the_tag_before_reading_its_declared_field() {
                 let v=Choice::Pair{second:b,first:a};
                 match v {Choice::Pair{second,..}=>second, _=>0}
             }
-        }"#,
-    );
-    let module = Module::with_imports(&bytes, &[("v", "1", 2), ("v", "g", 2)]);
+        }"#;
     let [a, b] = ["first", "second"].map(|id| BV::new_const(id, 64));
     let valid = Bool::and(&[a.extract(31, 0).eq(u32v(4)), b.extract(31, 0).eq(u32v(4))]);
+    let args = [a.clone(), b.clone()];
+    check(&artifact(source), "select", &args, b.clone(), valid.clone());
+    let registers = memory_artifact(source);
+    unsat(
+        "private enum register projection",
+        inequivalence(
+            Module::registers(&registers, &[], 3).run("select", &args),
+            Outcome {
+                word: b.clone(),
+                trap: valid.not(),
+            },
+        ),
+    );
+
+    // An optional value in the same component preserves the SDK path.
+    // Check its host-supplied discriminant independently of the local case.
+    let bytes = artifact(&source.replace("let v=", "let a=Some(a).unwrap(); let v="));
+    let module = Module::with_imports(&bytes, &[("v", "1", 2), ("v", "g", 2)]);
     let [create, discriminant, field] =
         ["creation fails", "tag fails", "field fails"].map(Bool::new_const);
     let row = BV::new_const("row", 32).concat(u32v(75));

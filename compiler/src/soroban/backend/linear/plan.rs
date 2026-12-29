@@ -35,6 +35,12 @@ fn words(t: &Ty) -> Option<usize> {
         Ty::HeapVec(t) | Ty::HeapDeque(t) | Ty::HeapList(t) | Ty::BinaryHeap(t) if scalar(t) => {
             Some(u32::MAX as usize)
         }
+        // A nonempty fixed byte row has a known extent when read back.
+        // The outer buffer holds immutable descriptors. Neither the rows
+        // nor their containing vector can enter a public argument/result.
+        Ty::HeapVec(t) if matches!(&**t, Ty::Array(b, 1..=8192) if **b == Ty::U8) => {
+            Some(u32::MAX as usize)
+        }
         Ty::OwnedText => Some(u32::MAX as usize),
         Ty::Text(n) => Some(*n as usize),
         Ty::Utf8Chunk(_) | Ty::Utf8Error => Some(2),
@@ -42,6 +48,7 @@ fn words(t: &Ty) -> Option<usize> {
         Ty::Tuple(items) if items.iter().all(|t| words(t).is_some()) => Some(items.len()),
         Ty::Option(t) => words(t),
         Ty::LocalOption(t) => words(t).map(|_| 2),
+        Ty::LocalResult(a, b) if matches!((&**a, &**b), (Ty::Void, Ty::OpaqueError)) => Some(2),
         Ty::LocalResult(a, b) => words(a).and_then(|_| words(b)).map(|_| 2),
         _ => None,
     }
@@ -66,7 +73,7 @@ fn terminal_bytes(code: &Code) -> Option<Call> {
         return None;
     };
     match (&c.op, c.args.as_slice(), &c.ret) {
-        (Op::Representation, [Ty::Slice(t, _)], Ty::Bytes) if **t == Ty::U8 => Some(c.clone()),
+        _ if terminal::view(c) && !terminal::nested(before, c) => Some(c.clone()),
         (Op::Convert, [Ty::BytesN(n)], Ty::Bytes)
             if matches!(before.last(), Some(Step::Call(view))
             if view.op == Op::Representation && view.ret == Ty::BytesN(*n)
@@ -113,12 +120,15 @@ fn scalar_leaf(code: &Code) -> bool {
 
 struct Bounds<'a> {
     program: &'a Program,
+    trees: bool,
     space: Space,
     exits: Vec<usize>,
     worthwhile: bool,
     fixed_write: bool,
+    local_read: bool,
     growing: bool,
     regular: bool,
+    small_expansion: bool,
     byte_edit: bool,
     stored: Vec<usize>,
     saw_output: bool,
@@ -126,20 +136,20 @@ struct Bounds<'a> {
 
 impl Bounds<'_> {
     fn fixed_output(&self) -> bool {
-        matches!(&self.space.output, Some(c) if c.op == Op::Convert)
+        matches!(&self.space.output, Some(c) if c.op == Op::Convert || matches!(c.ret,Ty::BytesN(_)))
     }
 
     fn size(&mut self, c: &Call, args: &[usize]) -> Option<usize> {
         // SDK objects on the operand stack are private backing stores.
         // A final byte or vector view can be copied to a real SDK object.
-        // Every other helper with that signature must stay a view, so
-        // a repeated site disables this optimization for the method.
-        if self.space.output.as_ref() == Some(c) {
+        // A repeated signature disqualifies the method unless the
+        // constructor is selected by its unique position at the exit.
+        if self.space.output.as_ref() == Some(c) && !terminal::view(c) {
             if self.saw_output {
                 return None;
             }
             self.saw_output = true;
-            if matches!(c.ret, Ty::Vec(_) | Ty::Tuple(_)) {
+            if matches!(c.ret, Ty::Vec(_) | Ty::Tuple(_)) && !terminal::tuple(c) {
                 return Some(0);
             }
             if let [Ty::BytesN(n)] = c.args.as_slice() {
@@ -162,24 +172,39 @@ impl Bounds<'_> {
                 0
             }
             Op::Host(id) => match id.as_str() {
+                name if self.trees && name.starts_with("map_") => {
+                    self.growing = true;
+                    ordered::size(name, c, args)?
+                }
                 "vec_slice" | "bytes_slice" => {
                     self.worthwhile = true;
                     args[0]
                 }
-                "vec_get" | "bytes_get" => typed()?,
+                "vec_get" | "bytes_get" => {
+                    // The whole method must first pass the closed buffer
+                    // check. A local scalar array then needs neither an
+                    // SDK allocation nor an imported getter on each read.
+                    self.local_read |= id == "vec_get"
+                        && !self.space.offsets.is_empty()
+                        && matches!(&c.args[0], Ty::Array(t, _) | Ty::Vec(t) if scalar(t));
+                    typed()?
+                }
                 "vec_new" | "bytes_new" | "bytes_len" | "vec_len" => 0,
                 "bytes_put" | "vec_put" => args[0],
                 "bytes_push" | "vec_push_back" | "bytes_insert" | "vec_insert" => {
                     args[0].checked_add(1)?
                 }
                 // An empty deletion traps before writing either run.
-                "bytes_del" | "vec_del" => args[0].saturating_sub(1),
+                "bytes_del" | "vec_del" | "bytes_pop" | "vec_pop_back" | "vec_pop_front" => {
+                    args[0].saturating_sub(1)
+                }
                 "bytes_append" | "vec_append" => args[0].checked_add(args[1])?,
                 _ => return None,
             },
             // Character, numeric and error newtypes carry a single
             // word. Reinterpreting that word creates no new owner.
             Op::Representation if scalar(&c.args[0]) && scalar(&c.ret) => 0,
+            Op::Representation if self.trees && ordered::view(c) => args[0],
             Op::FreshVector | Op::FreshBytes => args[0],
             Op::Representation if private(&c.args[0]) && private(&c.ret) => {
                 self.growing |= matches!(
@@ -196,6 +221,11 @@ impl Bounds<'_> {
                     Ty::Bytes | Ty::BytesN(_) | Ty::Vec(_) => args[0],
                     t => words(t)?.min(args[0]),
                 }
+            }
+            // One fresh interval suffices. The host copies each byte
+            // sequence synchronously before we materialize the next.
+            Op::Pack(_) if terminal::tuple(c) && self.space.output.as_ref() == Some(c) => {
+                args.iter().max()?.div_ceil(8)
             }
             Op::Pack(fields) if fields.is_empty() => {
                 // Keep checked conversion payloads and private arrays of
@@ -255,7 +285,12 @@ impl Bounds<'_> {
         for (at, step) in code.iter().enumerate() {
             let n = match step {
                 Step::Get(i) => {
-                    let declared = words(locals.get(*i as usize)?)?;
+                    let ty = locals.get(*i as usize)?;
+                    let declared = if self.trees && ordered::tree(ty) {
+                        u32::MAX as usize
+                    } else {
+                        words(ty)?
+                    };
                     if declared == u32::MAX as usize {
                         self.stored[*i as usize]
                     } else {
@@ -287,6 +322,9 @@ impl Bounds<'_> {
                     0
                 }
                 Step::Call(c) => {
+                    if self.trees && !ordered::closed(c, &code[at + 1..]) {
+                        return None;
+                    }
                     self.fixed_write |= array_write(c, code.get(at + 1));
                     let start = stack.len().checked_sub(c.args.len())?;
                     let n = self.size(c, &stack[start..])?;
@@ -299,7 +337,10 @@ impl Bounds<'_> {
                     if self.growing && *limit >= 2 {
                         self.space.pad_growth(at, test, body);
                     }
-                    self.regular &= self.space.window(at, test, body, *limit).is_some();
+                    if self.space.window(at, test, body, *limit).is_none() {
+                        self.regular = false;
+                        self.small_expansion &= *limit <= 4;
+                    }
                     result
                 }
                 Step::Block(inner) => {
@@ -344,18 +385,31 @@ impl Space {
 
     fn with_pair(program: &Program, m: &Method, pair: Option<Ty>) -> Self {
         let sig = &program.defs.functions[&m.name];
-        let output = if sig.public && sig.ret == Ty::Bytes {
-            terminal_bytes(&m.code)
+        let output = if sig.public && matches!(sig.ret, Ty::Bytes | Ty::BytesN(_)) {
+            terminal_bytes(&m.code).filter(|c| c.ret == sig.ret)
         } else {
-            output::vector(m, sig).map(|v| v.result.clone())
+            match m.code.last() {
+                Some(Step::Call(c)) if sig.public && sig.ret == c.ret && terminal::tuple(c) => {
+                    Some(c.clone())
+                }
+                _ => output::vector(m, sig)
+                    .map(|v| v.result.clone())
+                    .or_else(|| output::pair(m, sig).cloned()),
+            }
         };
+        let trees = sig.public
+            && m.locals.iter().any(ordered::tree)
+            && sig.args.iter().all(|(_, t)| scalar(t));
         if output.is_none() && (private(&sig.ret) || words(&sig.ret).is_none())
-            || m.locals.iter().any(|t| words(t).is_none())
+            || m.locals
+                .iter()
+                .any(|t| !(trees && ordered::tree(t)) && words(t).is_none())
         {
             return Self::default();
         }
         let mut plan = Bounds {
             program,
+            trees,
             space: Space {
                 enabled: true,
                 output,
@@ -365,8 +419,10 @@ impl Space {
             exits: Vec::new(),
             worthwhile: false,
             fixed_write: false,
+            local_read: false,
             growing: false,
             regular: true,
+            small_expansion: true,
             byte_edit: false,
             stored: vec![0; m.locals.len()],
             saw_output: false,
@@ -404,11 +460,25 @@ impl Space {
         }
         // Select fixed-array writes only if all allocating loops can
         // share their instructions without sharing their storage slots.
-        let useful = if plan.fixed_output() {
+        let useful = if plan.fixed_output()
+            || plan.space.output.as_ref().is_some_and(|c| {
+                matches!(c.args.first(), Some(Ty::HeapVec(_))) || terminal::tuple(c)
+            }) {
             // Returning an unchanged literal already costs one SDK call.
             plan.byte_edit && plan.regular
         } else {
-            plan.worthwhile || (plan.fixed_write || plan.growing) && plan.regular
+            // Tiny nested loops can also edit an auxiliary buffer alongside
+            // the fixed row. Retain the original unrolled disjoint slots
+            // when there are at most four trips and 128 words in total.
+            plan.worthwhile
+                || plan.regular
+                    && (plan.fixed_write
+                        || plan.growing
+                        || plan.local_read && !fixed::handles_reads(program, m))
+                || plan.small_expansion
+                    && plan.fixed_write
+                    && plan.growing
+                    && plan.space.bytes <= 1024
         };
         if useful {
             plan.space.snapshots = fixed::snapshots(m);

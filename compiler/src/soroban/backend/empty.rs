@@ -1,6 +1,10 @@
 //! Share existing bulk constructors for empty SDK values and equivalent
 //! typed maps. Each invocation still produces one fresh object. Explicit
 //! host operations retain their named imports, including ABI catalogues.
+mod endpoints;
+mod signed_difference;
+mod vector_edits;
+
 use super::*;
 
 // Sparse and dense map construction agree for sorted, unique SDK field
@@ -146,12 +150,26 @@ impl Pool {
         for (single, bulk) in [
             ("vec_new", "vec_new_from_linear_memory"),
             ("bytes_new", "bytes_new_from_linear_memory"),
+            ("map_new", "map_new_from_linear_memory"),
         ] {
             let Some(src) = self.hosts.iter().position(|name| *name == single) else {
                 continue;
             };
-            if !layout.helpers.iter().any(|h|matches!(h,Helper::Typed(Call {op:Op::ExplicitConstructor(id), ..}) if id==single)) {
-                redirects[src]=self.hosts.iter().position(|name|*name==bulk);
+            if layout.helpers.iter().any(|h| {
+                matches!(
+                    h, Helper::Typed(Call {op: Op::ExplicitHost(id), ..}) if id == single
+                )
+            }) {
+                continue;
+            }
+            redirects[src] = self.hosts.iter().position(|name| *name == bulk);
+            // At count zero neither table has entries. Sparse omission
+            // and key ordering cannot affect this one fresh, empty map.
+            if single == "map_new" && redirects[src].is_none() {
+                redirects[src] = self
+                    .hosts
+                    .iter()
+                    .position(|name| *name == "sparse_map_new_from_linear_memory");
             }
         }
         if redirects.iter().all(Option::is_none) {
@@ -160,7 +178,12 @@ impl Pool {
         self.redirect(adapters, &redirects, true);
     }
 
-    fn redirect(&mut self, adapters: &mut [Adapter], redirects: &[Option<usize>], empty: bool) {
+    pub(super) fn redirect(
+        &mut self,
+        adapters: &mut [Adapter],
+        redirects: &[Option<usize>],
+        empty: bool,
+    ) {
         // Assign final import numbers before resolving any forward edges.
         let mut positions = vec![0; self.hosts.len()];
         let mut kept = Vec::new();
@@ -187,11 +210,14 @@ impl Pool {
                 } else if let I::Call(id) = &mut op {
                     let old = *id as usize;
                     if let Some(to) = redirects[old] {
-                        // Tagged u32 offsets and lengths, both zero. The
-                        // module always has a memory and no byte is read.
+                        // A map takes two offsets and a length, a vector
+                        // or bytes one offset and a length. At zero no
+                        // key, value or data byte is read.
                         if empty {
                             let zero = I::I64Const(adapters::u32val(0));
-                            body.ops.extend([zero.clone(), zero]);
+                            let target = self.hosts[positions[to] as usize];
+                            let argc = host::get(target).unwrap().3.len();
+                            body.ops.extend(std::iter::repeat_n(zero, argc));
                         }
                         *id = positions[to];
                     } else {
@@ -203,3 +229,7 @@ impl Pool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/internal/empty_maps.rs"]
+mod map_tests;

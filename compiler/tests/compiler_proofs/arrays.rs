@@ -1,5 +1,5 @@
-//! Independent host script for a two-element array. Observe the memory at
-//! vec_new_from_linear_memory, then every index, handle, write and trap.
+//! Check direct array reads against their value semantics. On the host path
+//! observe the packed memory, then every index, handle, write and trap.
 use super::*;
 use wasm::{Event, Reply};
 use z3::ast::Ast;
@@ -38,6 +38,34 @@ fn packed(e: &Event, valid: &Bool, a: &BV, b: &BV) -> Bool {
         differs(e, valid, &[pack(0), pack(2)]),
         Bool::and(&[valid.clone(), contents]),
     ])
+}
+
+// A private function taking only scalar arguments cannot use its caller's
+// scratch space. This keeps the original two-call host path observable.
+fn via_helper(result: &str, expr: &str) -> Vec<u8> {
+    artifact(&format!(
+        r#"#![dialect(Rust)]
+#![soroban]
+fn read(a:u32,b:u32,i:u32)->{result} {{ {expr} }}
+#[contract] pub fn run(a:u32,b:u32,i:u32)->{result} reads {{}} {{ read(a,b,i) }}"#
+    ))
+}
+
+fn local_obligation(bytes: &[u8], fallible: bool) -> Bool {
+    let [a, b, i] = ["a", "b", "i"].map(|n| BV::new_const(n, 64));
+    let valid = Bool::and(&[tagged(&a), tagged(&b), tagged(&i)]);
+    let index = i.extract(63, 32);
+    let inside = index.bvult(u32v(2));
+    let item = index.eq(u32v(0)).ite(&a, &b);
+    let expected = Outcome {
+        word: inside.ite(&item, &word(2)),
+        trap: if fallible {
+            valid.not()
+        } else {
+            Bool::and(&[valid, inside]).not()
+        },
+    };
+    inequivalence(Module::parse(bytes).run("run", &[a, b, i]), expected)
 }
 
 fn read_obligation(bytes: &[u8], fallible: bool) -> Bool {
@@ -94,7 +122,9 @@ fn fixed_array_lookup_either_traps_or_returns_none_at_the_boundary() {
         ("[a,b].get(i as usize).copied()", "Option<u32>", true),
     ] {
         let bytes = compile("a:u32,b:u32,i:u32", result, expr);
-        unsat(expr, read_obligation(&bytes, fallible));
+        unsat(expr, local_obligation(&bytes, fallible));
+        let host = via_helper(result, expr);
+        unsat(expr, read_obligation(&host, fallible));
     }
 }
 
@@ -183,7 +213,7 @@ fn adjust(a:u32,b:u32,i:u32,v:u32)->u32 {{ {body} }}
 
 #[test]
 fn overlapping_array_stores_must_have_a_counterexample() {
-    let mut bytes = compile("a:u32,b:u32,i:u32", "u32", "[a,b][i as usize]");
+    let mut bytes = via_helper("u32", "[a,b][i as usize]");
     // i32.const 8, local.get 1, i64.store. Move the second word to 0.
     let marker = [0x41, 8, 0x20, 1, 0x37];
     let sites = bytes
@@ -195,6 +225,37 @@ fn overlapping_array_stores_must_have_a_counterexample() {
     bytes[sites[0] + 1] = 0;
     let solver = solver_for(read_obligation(&bytes, false));
     assert_eq!(solver.check(), SatResult::Sat);
+}
+
+#[test]
+fn overlapping_private_array_stores_must_have_a_counterexample() {
+    use wasmparser::{Operator, Parser, Payload};
+    let mut bytes = compile("a:u32,b:u32,i:u32", "u32", "[a,b][i as usize]");
+    let mut sites = Vec::new();
+    for item in Parser::new(0).parse_all(&bytes) {
+        if let Payload::CodeSectionEntry(body) = item.unwrap() {
+            for op in body
+                .get_operators_reader()
+                .unwrap()
+                .into_iter_with_offsets()
+            {
+                if let (Operator::I64Store { memarg }, at) = op.unwrap() {
+                    if memarg.offset == 8 {
+                        sites.push(at);
+                    }
+                }
+            }
+        }
+    }
+    // i64.store, alignment, offset. Redirect the second word to slot zero.
+    assert_eq!(sites.len(), 1);
+    let offset = sites[0] + 2;
+    assert_eq!(bytes[offset], 8);
+    bytes[offset] = 0;
+    assert_eq!(
+        solver_for(local_obligation(&bytes, false)).check(),
+        SatResult::Sat
+    );
 }
 
 fn multiplicity(data: &[BV], x: &BV) -> BV {

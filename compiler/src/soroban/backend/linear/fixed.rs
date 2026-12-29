@@ -129,7 +129,9 @@ impl Frame {
                     && ordinary(out)
                     && !buffered(c)
                     && match op {
-                        Op::Host(name) => self.root && name == "require_auth",
+                        Op::Host(name) | Op::ExplicitHost(name) => {
+                            self.root && name == "require_auth"
+                        }
                         Op::Storage(..) | Op::Event(_) => self.root,
                         Op::Render(_) | Op::External(_) | Op::Wire(_) => false,
                         _ => true,
@@ -275,6 +277,12 @@ impl Frame {
         f.space.fixed = true;
         Some(f.space)
     }
+}
+
+// Preserve the specialized array layout when it already handles repeated
+// reads. This avoids copying sorted rows through the general buffer plan.
+pub(super) fn handles_reads(p: &Program, m: &Method) -> bool {
+    Frame::inspect(p, m, false).is_some()
 }
 
 // An immutable local initialized by a vector pack has the exact declared

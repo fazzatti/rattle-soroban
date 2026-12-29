@@ -77,10 +77,10 @@ pub(super) fn eligible(layout: &Layout, defs: &Defs) -> BTreeSet<Ty> {
 }
 
 impl Body<'_> {
-    fn short_map_get(&mut self, id: u32, key: &str) {
+    fn short_map_call(&mut self, id: u32, key: &str, op: &str) {
         let symbol = Symbol::try_from_small_str(key).unwrap();
         self.ops(&[G(id), K(symbol.to_val().get_payload() as i64)]);
-        self.host("map_get");
+        self.host(op);
     }
 
     pub(super) fn checked_map_view(&mut self, id: u32, ty: &Ty) {
@@ -91,10 +91,14 @@ impl Body<'_> {
         self.ops(&[G(id), K(zero), K(zero), K(zero)]);
         self.host("sparse_map_unpack_to_linear_memory");
         self.ops(&[I::Drop]);
-        // A missing required field now traps in map_get. Like a rejected
-        // Void, this is a recoverable non-contract failure under try_call.
+        // A missing required field would decode as Void and trap in its
+        // tag check. Trap in the guest before map_get can raise a different
+        // host error. Check in field order, including unprojected members.
         for (key, member) in fields(self.defs, ty).unwrap() {
-            self.short_map_get(id, key);
+            self.short_map_call(id, key, "map_has");
+            self.ops(&[I::I64Eqz]);
+            self.trap_if();
+            self.short_map_call(id, key, "map_get");
             self.check_member(member);
             self.ops(&[I::Drop]);
         }
@@ -102,7 +106,8 @@ impl Body<'_> {
     }
 
     pub(super) fn map_view_field(&mut self, key: &str) {
-        self.short_map_get(0, key);
+        // The validated map is immutable. Presence was proved at the read.
+        self.short_map_call(0, key, "map_get");
     }
 }
 
