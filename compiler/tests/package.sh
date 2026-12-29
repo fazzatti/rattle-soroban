@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 if [[ $(uname -s) != Darwin ]] || ! cp -c target/dist/rattle-soroban "$work/"; then
     cp target/dist/rattle-soroban "$work/"
 fi
-cp examples/contract.mk "$work/"
+cp examples/contract.mk examples/build.sh "$work/"
 mkdir "$work/example"
 cp examples/verified-counter/{Makefile,counter.rt} "$work/example/"
 cp examples/vault/vault.rt "$work/example/"
