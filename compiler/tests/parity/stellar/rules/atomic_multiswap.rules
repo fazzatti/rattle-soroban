@@ -1,0 +1,23 @@
+fn multi_swap
+reads {}
+calls {
+    for i in 0..swaps_a.len() {
+        #[consume_on_success]
+        for j in 0..swaps_b.len() {
+            if swaps_a.get_unchecked(i).amount >= swaps_b.get_unchecked(j).min_recv
+                && swaps_a.get_unchecked(i).min_recv <= swaps_b.get_unchecked(j).amount
+            {
+                atomic_swap::Client::new(&env, &swap_contract).try_swap(
+                    &swaps_a.get_unchecked(i).address,
+                    &swaps_b.get_unchecked(j).address,
+                    &token_a,
+                    &token_b,
+                    &swaps_a.get_unchecked(i).amount,
+                    &swaps_a.get_unchecked(i).min_recv,
+                    &swaps_b.get_unchecked(j).amount,
+                    &swaps_b.get_unchecked(j).min_recv,
+                )
+            }
+        }
+    }
+}

@@ -373,3 +373,22 @@ fn a_zero_filled_value_survives_repeated_tuple_packing() {
     let next = env.invoke_contract::<(u32, BytesN<4>)>(&id, &method, (42u32,).into_val(&env));
     assert_eq!(next, (42u32, BytesN::from_array(&env, &[0; 4])));
 }
+
+#[path = "values/borrowed_store.rs"]
+mod borrowed_store;
+#[path = "values/byte_store.rs"]
+mod byte_store;
+#[path = "values/heap_slice.rs"]
+mod heap_slice;
+#[path = "values/inferred.rs"]
+mod inferred;
+#[path = "values/inferred_get.rs"]
+mod inferred_get;
+#[path = "values/optional_inputs.rs"]
+mod optional_inputs;
+#[path = "values/roster.rs"]
+mod roster;
+#[path = "values/tuple_args.rs"]
+mod tuple_args;
+#[path = "values/wire.rs"]
+mod wire;

@@ -7,6 +7,16 @@ pub struct Lists;
 
 #[contractimpl]
 impl Lists {
+    pub fn rest(data: Vec<u32>, start: u32, end: u32) -> Vec<u32>
+        reads { }
+        requires { start <= end && end < data.len() }
+        ensures { result.len() == end - start }
+    {
+        let mut page = start..=end;
+        let _ = page.next();
+        data.slice(page)
+    }
+
     pub fn ends(items: Vec<u32>) -> (Option<u32>, Vec<u32>, Option<u32>, Vec<u32>)
         reads { }
         ensures { result.0 == items.first() }
@@ -84,7 +94,7 @@ impl Lists {
         let c = Vec::from_iter(&e, [n, 3u32]);
         a.append(&b);
         a.append(&c);
-        a.extend_from_array([4u32]);
+        a.extend_from_array::<1>([4u32]);
         a.extend_from_slice(&[n]);
         a
     }
@@ -124,5 +134,45 @@ impl Lists {
         assert!(pages.len() <= 4);
         #[bounded(4)]
         pages.concat()
+    }
+
+    pub fn tickets(e: Env, n: u32) -> (Vec<u32>, Vec<u32>)
+        reads { }
+        ensures { result.0.len() == 3 && result.1.len() == 7 }
+        ensures { result.1.get_unchecked(3) == n && result.1.get_unchecked(6) == 0 }
+    {
+        let mut queue = Vec::from_iter(&e, 1u32..=3);
+        let original = queue.clone();
+        Extend::extend(&mut queue, [n, n]);
+        queue.extend((0u32..3).rev().filter(|i| *i != 1));
+        (original, queue)
+    }
+
+    pub fn merge(primary: Vec<u32>, extra: Vec<u32>) -> (Vec<u32>, Vec<u32>)
+        reads { }
+        traps_if { extra.len() > 4 }
+        ensures { result.0.len() == primary.len() + extra.len() }
+        ensures { result.1 == extra }
+        ensures { extra.is_empty() || result.0.last() == extra.last() }
+    {
+        assert!(extra.len() <= 4);
+        let mut queue = primary;
+        #[bounded(4)]
+        queue.extend(&extra);
+        (queue, extra)
+    }
+
+    pub fn newest(e: Env, pages: Vec<Vec<u32>>) -> Vec<Vec<u32>>
+        reads { }
+        requires { pages.len() <= 3 && pages.try_get(0).is_ok() &&
+            pages.try_get(1).is_ok() && pages.try_get(2).is_ok() }
+        traps_if { pages.len() > 3 || pages.try_get(0).is_err() ||
+            pages.try_get(1).is_err() || pages.try_get(2).is_err() }
+        ensures { result.len() == pages.len() }
+        ensures { pages.is_empty() || result.first_unchecked() == pages.last_unchecked() }
+    {
+        assert!(pages.len() <= 3);
+        #[bounded(3)]
+        Vec::from_iter(&e, pages.iter().rev())
     }
 }

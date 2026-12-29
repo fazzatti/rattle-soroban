@@ -1,0 +1,16 @@
+[package]
+name = "reference-schemas"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true, features = ["alloc"] }
+
+# This witness compares explicit unit against no return type in SDK XDR.
+[lints.clippy]
+unused_unit = "allow"

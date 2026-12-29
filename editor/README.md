@@ -163,8 +163,17 @@ The extension uses declarations in the current file and the
 [Rattle Soroban dialect](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/soroban.md).
 It follows types through collection lookups, aliases, pattern bindings,
 storage and contract calls. Incomplete expressions can limit type inference.
+When a receiver is ambiguous, hover lists matching declarations or library
+references. Check the owner before choosing a method. The editor does not
+run local macros to discover generated names.
 
 The bundled reference follows [Soroban Rust SDK 30.1.0](https://docs.rs/soroban-sdk/30.1.0/soroban_sdk/).
+To try a generated SDK method, open the [specification example](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/specs/contract.rt)
+and hover over `TokenFnSpec::spec_xdr_balance()`. Its return type is
+`[u8; 200]`. These bytes describe the interface. Reading them invokes no
+token and changes no ledger entries. Press **F12** on `spec_xdr_balance`
+to open the underlying `balance` declaration in the bundled Rust source.
+
 Methods without Rust documentation have short editor explanations. Hover
 links open the full reference online, including APIs outside the supported
 dialect. Rust primitives, Rattle shorthand and proof clauses have inline
@@ -173,6 +182,14 @@ help. The extension leaves your project's `.rs` files to your Rust tools.
 ## Check a proof
 
 Live checks report the first syntax or type error in the current buffer.
+They do not open neighboring Wasm files. In the [file import example](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/files/contract.rt),
+the editor places an informational message on `contractimport!` when
+it needs the external interface for `use rates::{Args, Client, Quote}`.
+Save the file alongside `rates.wasm` and run **Rattle: Verify Current
+Contract** with compiler 0.3.0 or later. The compiler checks the dependency
+and its digest before resolving the generated types. Live editing alone
+does not validate the import or the rest of that contract.
+
 A well-typed method can still violate its specification. For example,
 this method promises to return the sum of two values and returns only
 the first one.

@@ -1,7 +1,8 @@
 //! Starter specifications for narrow, recognizable SDK idioms. Unknown
 //! statements or effects leave a TODO and require an explicit human rule.
+pub(super) mod sdk;
 use quote::ToTokens;
-use syn::{punctuated::Punctuated, Expr as E, ImplItemFn, Pat, Stmt, Token};
+use syn::{punctuated::Punctuated, Block, Expr as E, Pat, Stmt, Token};
 
 fn bare(mut e: &E) -> &E {
     if let E::Reference(r) = e {
@@ -155,8 +156,13 @@ fn increment(stmts: &[Stmt], handle: &Handle) -> Option<Vec<String>> {
     ])
 }
 
-pub(super) fn suggest(f: &ImplItemFn) -> Option<Vec<String>> {
-    let mut stmts = f.block.stmts.as_slice();
+pub(super) fn suggest(block: &Block) -> Option<Vec<String>> {
+    let mut stmts = block.stmts.as_slice();
+    // Empty SDK hooks have no effects. Keep their signature intact, since
+    // the Soroban spec distinguishes an omitted return from `-> ()`.
+    if stmts.is_empty() || matches!(stmts, [Stmt::Expr(E::Tuple(t), _)] if t.elems.is_empty()) {
+        return Some(vec!["reads {}".into()]);
+    }
     let mut handle = None;
     if let [Stmt::Local(first), rest @ ..] = stmts {
         let (name, value) = binding(first)?;

@@ -2,6 +2,10 @@
 //! Cargo, changing the input, clobbering files, or guessing an unsupported API.
 #[path = "support/directory.rs"]
 mod case;
+#[path = "migration/sdk_rules.rs"]
+mod sdk_rules;
+#[path = "migration/values.rs"]
+mod values;
 use case::{Case, CLI};
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
@@ -86,6 +90,66 @@ fn one_rust_file_keeps_docs_and_skips_test_only_modules() {
 }
 
 #[test]
+fn raw_keyword_exports_keep_their_rust_tokens_and_receive_rules_by_wire_name() {
+    let c = Case::new();
+    let src = r#"#![no_std]
+use soroban_sdk::{contract, contractimpl};
+#[contract] pub struct Quotes;
+#[contractimpl] impl Quotes { pub fn r#match(r#type: u32) -> u32 { r#type } }"#;
+    project(&c.0, "quotes", src);
+    let out = run(&c, &[], true);
+    assert!(!out.contains("Add verification rules"), "{out}");
+    let rt = fs::read_to_string(c.0.join("rattle/quotes.rt")).unwrap();
+    assert!(rt.contains("ensures { result == r#type }"), "{rt}");
+    let module = compile(&rt, true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+    assert_eq!(module.wasm, compile_unverified(src).unwrap().wasm);
+}
+
+#[test]
+fn sdk_spec_ambiguities_stop_migration_before_writing_source() {
+    let c = Case::new();
+    let src = r#"#![no_std]
+use soroban_sdk::{contract, contractimpl, Error};
+type Reply = Option<Result<(), Error>>;
+#[contract] pub struct Hooks;
+#[contractimpl] impl Hooks { pub fn read() -> Reply { None } }"#;
+    project(&c.0, "hooks", src);
+    let out = run(&c, &[], false);
+    assert!(out.contains("indistinguishable from None"), "{out}");
+    assert!(!c.0.join("rattle").exists());
+    assert_eq!(fs::read_to_string(c.0.join("src/lib.rs")).unwrap(), src);
+}
+
+#[test]
+fn migrated_unit_outputs_preserve_the_sdk_spec_and_verify_as_empty_hooks() {
+    let c = Case::new();
+    let src = r#"#![no_std]
+use soroban_sdk::{contract, contractimpl, Env};
+#[contract]
+pub struct Hooks;
+#[contractimpl]
+impl Hooks {
+    pub fn implicit(_e: Env) {}
+    #[allow(clippy::unused_unit)]
+    pub fn explicit() -> () {}
+    pub fn literal() -> () { () }
+}"#;
+    project(&c.0, "hooks", src);
+    let out = run(&c, &[], true);
+    assert!(!out.contains("Add verification rules"), "{out}");
+    let rt = fs::read_to_string(c.0.join("rattle/hooks.rt")).unwrap();
+    assert_eq!(rt.matches("reads {}").count(), 3, "{rt}");
+    assert!(!rt.contains("clippy"));
+    let module = compile(&rt, true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+    let api = rattle_soroban::interface(&module.wasm, "Api").unwrap();
+    assert!(api.source.contains("fn implicit();"));
+    assert!(api.source.contains("fn explicit() -> ();"));
+    assert!(api.source.contains("fn literal() -> ();"));
+}
+
+#[test]
 fn a_counter_preserves_the_key_and_gets_read_and_write_rules() {
     let c = Case::new();
     project(&c.0, "example-counter", COUNTER);
@@ -106,6 +170,38 @@ fn a_counter_preserves_the_key_and_gets_read_and_write_rules() {
     verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
     assert_eq!(fs::read_to_string(c.0.join("src/lib.rs")).unwrap(), COUNTER);
     assert!(!c.0.join("target").exists());
+}
+
+#[test]
+fn local_macros_can_generate_an_entire_sdk_contract_during_migration() {
+    let c = Case::new();
+    let source = r#"#![no_std]
+use soroban_sdk::{contract, contractimpl};
+macro_rules! fees {
+    ($name:ident, $price:literal) => {
+        #[contract]
+        pub struct $name;
+        #[contractimpl]
+        impl $name {
+            pub fn price() -> u32 { $price }
+        }
+    }
+}
+fees!(Fees, 9);
+"#;
+    project(&c.0, "fees", source);
+    let report = run(&c, &[], true);
+    assert!(
+        report.contains("Add verification rules for price"),
+        "{report}"
+    );
+    let rt = fs::read_to_string(c.0.join("rattle/fees.rt")).unwrap();
+    assert!(rt.contains("fees!(Fees, 9);") && rt.contains("macro_rules! fees"));
+    assert_eq!(
+        compile_unverified(&rt).unwrap().wasm,
+        compile_unverified(source).unwrap().wasm
+    );
+    assert_eq!(fs::read_to_string(c.0.join("src/lib.rs")).unwrap(), source);
 }
 
 #[test]
@@ -209,8 +305,10 @@ fn an_external_production_module_called_test_is_not_lost() {
     let c = Case::new();
     project(&c.0, "demo", &format!("{HELLO}\nmod test;"));
     fs::write(c.0.join("src/test.rs"), "pub const MAX:u32=5;").unwrap();
-    assert!(run(&c, &[], false).contains("production module test"));
-    assert!(!c.0.join("rattle").exists());
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/demo.rt")).unwrap();
+    assert!(text.contains("mod test {") && text.contains("pub const MAX:u32=5;"));
+    compile(&text, true).unwrap();
 }
 
 #[test]
@@ -221,10 +319,12 @@ fn a_missing_test_module_is_not_assumed_to_be_optional() {
 }
 
 #[test]
-fn an_inline_production_module_is_reported() {
+fn an_inline_production_module_is_preserved() {
     let c = Case::new();
     project(&c.0, "demo", &format!("{HELLO}\nmod test {{}}"));
-    assert!(run(&c, &[], false).contains("production module test"));
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/demo.rt")).unwrap();
+    assert!(text.contains("mod test {}"));
 }
 
 #[test]
@@ -446,6 +546,19 @@ fn private_helpers_do_not_get_export_rules() {
 }
 
 #[test]
+fn inherent_methods_cannot_capture_an_export_rule() {
+    let c = Case::new();
+    let method = "struct Value(u32); impl Value { pub fn hello(&self)->u32 {self.0} }";
+    let src = HELLO.replace("#[contract]", &format!("{method}\n#[contract]"));
+    project(&c.0, "example", &src);
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/example.rt")).unwrap();
+    assert!(text.contains(method), "{text}");
+    assert_eq!(text.matches("reads {}").count(), 1, "{text}");
+    compile(&text, true).unwrap();
+}
+
+#[test]
 fn a_non_contract_impl_is_not_turned_into_an_export() {
     let c = Case::new();
     project(
@@ -578,3 +691,245 @@ fn lint_allowances_do_not_become_specification_attributes() {
     assert!(text.contains("Greet the caller"));
     assert!(compile(&text, true).is_ok());
 }
+
+#[test]
+fn lint_levels_are_removed_after_cfg_selection_across_module_boundaries() {
+    let c = Case::new();
+    let source = HELLO
+        .replace("#![no_std]", "#![no_std]\n#![forbid(unsafe_code)]")
+        .replace(
+            "#[contract]",
+            r#"#[cfg_attr(not(test), warn(missing_docs), doc = "Lookup contract.")]
+mod remote;
+#[contract]"#,
+        )
+        .replace("pub fn hello", "#[deny(unused_must_use)] pub fn hello");
+    project(&c.0, "demo", &source);
+    let body = r#"//! External service used by clients.
+#![allow(dead_code)]
+use soroban_sdk::{contractclient, Env};
+#[expect(unused)]
+#[contractclient(name = "Other")]
+pub trait Api {
+    #[allow(clippy::too_many_arguments)]
+    fn lookup(env: Env, key: u32) -> u32;
+}
+#[cfg(test)]
+#[warn(missing_docs)]
+mod deliberately_absent;
+"#;
+    fs::write(c.0.join("src/remote.rs"), body).unwrap();
+    run(&c, &[], true);
+    let output = fs::read_to_string(c.0.join("rattle/demo.rt")).unwrap();
+    for unexpected in [
+        "forbid(",
+        "deny(",
+        "warn(",
+        "allow(",
+        "expect(",
+        "deliberately_absent",
+    ] {
+        assert!(!output.contains(unexpected), "{output}");
+    }
+    for expected in [
+        "Lookup contract.",
+        "External service",
+        "Greet the caller",
+        "contractclient",
+        "fn lookup",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let plain = compile_unverified(HELLO).unwrap().wasm;
+    assert_eq!(compile_unverified(&output).unwrap().wasm, plain);
+    assert_eq!(fs::read_to_string(c.0.join("src/lib.rs")).unwrap(), source);
+    assert_eq!(fs::read_to_string(c.0.join("src/remote.rs")).unwrap(), body);
+}
+
+#[test]
+fn production_modules_become_a_reviewable_standalone_contract() {
+    let c = Case::new();
+    project(
+        &c.0,
+        "fees",
+        r#"#![no_std]
+use soroban_sdk::{contract, Env};
+mod model;
+mod policy;
+#[contract] pub struct Fees;
+"#,
+    );
+    fs::create_dir_all(c.0.join("src/model")).unwrap();
+    fs::write(
+        c.0.join("src/model.rs"),
+        "//! Price lookup.\npub(crate) mod limits;",
+    )
+    .unwrap();
+    fs::write(
+        c.0.join("src/model/limits.rs"),
+        "/// Whole units.\npub const FLOOR:u32=8;",
+    )
+    .unwrap();
+    fs::create_dir_all(c.0.join("src/policy")).unwrap();
+    fs::write(
+        c.0.join("src/policy/mod.rs"),
+        r#"
+        use soroban_sdk::contractimpl;
+        use super::{Fees,Env};
+        use crate::model::limits::FLOOR as MIN;
+        #[contractimpl]
+        impl Fees {
+            /// Lower limit.
+            pub fn minimum(_:Env)->u32 { MIN }
+        }
+        #[cfg(test)] mod missing;
+    "#,
+    )
+    .unwrap();
+    fs::write(c.0.join("build.rs"), "compile_error!(\"must not run\");").unwrap();
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/fees.rt")).unwrap();
+    assert!(
+        text.contains("Whole units.")
+            && text.contains("Price lookup.")
+            && text.contains("Lower limit.")
+    );
+    assert!(!text.contains("missing") && !c.0.join("target").exists());
+    assert!(text.contains("ensures { result == MIN }"), "{text}");
+    let module = compile(&text, true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(c.0.join("src/model.rs")).unwrap(),
+        "//! Price lookup.\npub(crate) mod limits;"
+    );
+}
+
+#[test]
+fn local_trait_defaults_and_receivers_do_not_capture_sdk_clauses() {
+    let c = Case::new();
+    project(
+        &c.0,
+        "fees",
+        r#"#![no_std]
+        use soroban_sdk::{contract,contracttrait,contractimpl};
+        struct Reserve(u32);
+        trait Internal {
+            fn remaining(&self)->u32;
+            fn limit()->u32 { 3 }
+        }
+        impl Internal for Reserve {
+            fn remaining(&self)->u32 { self.0 }
+        }
+        #[contract] pub struct Fees;
+        #[contracttrait] pub trait Published {
+            fn limit()->u32 { 10 }
+        }
+        #[contractimpl(contracttrait)] impl Published for Fees {}
+        #[contractimpl] impl Fees {
+            pub fn remaining()->u32 { 7 }
+        }"#,
+    );
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/fees.rt")).unwrap();
+    assert_eq!(text.matches("ensures {").count(), 2, "{text}");
+    assert!(text.contains("result == 10") && text.contains("result == 7"));
+    assert!(text.contains("fn limit()->u32 { 3 }"));
+    assert!(text.contains("fn remaining(&self)->u32 { self.0 }"));
+    let module = compile(&text, true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+}
+
+#[test]
+fn migrations_handle_implementation_overrides_and_inherited_defaults_once() {
+    let c = Case::new();
+    project(
+        &c.0,
+        "fees",
+        r#"#![no_std]
+        use soroban_sdk::{contract,contracttrait,contractimpl};
+        #[contract] pub struct Fees;
+        #[contracttrait]
+        pub trait Base {
+            fn variable()->u32;
+            fn fixed()->u32 { 3 }
+            fn other()->u32 { 99 }
+        }
+        #[contractimpl(contracttrait)]
+        impl Base for Fees {
+            fn variable()->u32 { 1 }
+            fn other()->u32 { 2 }
+        }"#,
+    );
+    run(&c, &[], true);
+    let text = fs::read_to_string(c.0.join("rattle/fees.rt")).unwrap();
+    assert_eq!(text.matches("ensures {").count(), 3);
+    assert!(text.contains("result == 3") && !text.contains("result == 99"));
+    let module = compile(&text, true).unwrap();
+    verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
+}
+
+#[test]
+fn external_modules_must_have_one_local_regular_source() {
+    for case in [
+        "missing",
+        "ambiguous",
+        "external",
+        "redirect",
+        "path",
+        "test_only",
+    ] {
+        let c = Case::new();
+        let suffix = if case == "path" {
+            "#[path=\"../no.rs\"] mod math;"
+        } else {
+            "mod math;"
+        };
+        project(&c.0, "demo", &format!("{HELLO}\n{suffix}"));
+        let entry = c.0.join("src/math.rs");
+        let expected = match case {
+            "ambiguous" => {
+                fs::create_dir(c.0.join("src/math")).unwrap();
+                fs::write(c.0.join("src/math/mod.rs"), "").unwrap();
+                fs::write(&entry, "").unwrap();
+                "exactly one production module"
+            }
+            "external" => {
+                fs::write(c.0.join("other.rs"), "").unwrap();
+                symlink("../other.rs", &entry).unwrap();
+                "regular file under"
+            }
+            "redirect" => {
+                symlink("lib.rs", &entry).unwrap();
+                "redirected module"
+            }
+            "path" => "Unsupported production module",
+            "test_only" => {
+                fs::write(c.0.join("src/lib.rs"), "#![cfg(test)]").unwrap();
+                "test-only crate"
+            }
+            _ => "exactly one production module",
+        };
+        let report = run(&c, &[], false);
+        assert!(report.contains(expected), "{case}: {report}");
+        assert!(!c.0.join("rattle").exists());
+    }
+}
+
+#[test]
+fn migrating_an_account_visits_associated_types_and_the_reserved_export() {
+    let c = Case::new();
+    project(&c.0, "account", include_str!("parity/account/lib.rs"));
+    run(&c, &[], true);
+    let rt = fs::read_to_string(c.0.join("rattle/account.rt")).unwrap();
+    assert!(rt.contains("type Signature") && rt.contains("fn __check_auth"));
+    compile_unverified(&rt).unwrap();
+}
+
+#[path = "migration/imports.rs"]
+mod imports;
+
+#[path = "migration/dependencies.rs"]
+mod dependencies;
+
+#[path = "migration/features.rs"]
+mod features;

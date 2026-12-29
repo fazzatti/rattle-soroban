@@ -1,0 +1,71 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contracterror, contractevent, contractimpl, Address, Env};
+
+#[contracterror]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum PaceError {
+    ZeroTime = 1,
+    NoImprovement = 2,
+}
+
+#[contractevent(topics = ["best"], data_format = "single-value")]
+pub struct Improved {
+    #[topic]
+    pub runner: Address,
+    pub millis: u32,
+}
+
+#[contract]
+pub struct Pace;
+
+#[contractimpl]
+impl Pace {
+    /// Return the middle value, counting repeated lap times separately.
+    pub fn middle(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32
+        reads { }
+        ensures { ((result <= a) as u32) + ((result <= b) as u32) + ((result <= c) as u32) + ((result <= d) as u32) + ((result <= e) as u32) >= 3 }
+        ensures { ((result >= a) as u32) + ((result >= b) as u32) + ((result >= c) as u32) + ((result >= d) as u32) + ((result >= e) as u32) >= 3 }
+    {
+        // Drop the lowest and highest of the first four, then insert e.
+        let x = a.min(b).max(c.min(d));
+        let y = a.max(b).min(c.max(d));
+        x.min(y).max(e.min(x.max(y)))
+    }
+
+    /// Save five nonzero laps only if their median is a new personal best.
+    pub fn record(env: Env, runner: Address, a: u32, b: u32, c: u32, d: u32, e: u32) -> Result<u32, PaceError>
+        requires_auth { runner }
+        reads { persistent[runner] }
+        modifies { persistent[runner] }
+        traps_if { a == 0 || b == 0 || c == 0 || d == 0 || e == 0 }
+        ensures { persistent[runner] == Some(result.unwrap()) }
+        ensures { result.unwrap() > 0 }
+        ensures { old(persistent[runner]).is_none() || result.unwrap() < old(persistent[runner]).unwrap() }
+        emits { Improved(runner, result.unwrap()) }
+    {
+        runner.require_auth();
+        if a == 0 || b == 0 || c == 0 || d == 0 || e == 0 {
+            return Err(PaceError::ZeroTime);
+        }
+        let millis = Self::middle(a, b, c, d, e);
+        let store = env.storage().persistent();
+        let previous: Option<u32> = store.get(&runner);
+        if previous.is_some_and(|best| millis >= best) {
+            return Err(PaceError::NoImprovement);
+        }
+        store.set(&runner, &millis);
+        Improved { runner, millis }.publish(&env);
+        Ok(millis)
+    }
+
+    /// Read the runner's fastest recorded five-lap median, in milliseconds.
+    pub fn best(env: Env, runner: Address) -> Option<u32>
+        reads { persistent[runner] }
+        ensures { result == persistent[runner] }
+    {
+        env.storage().persistent().get(&runner)
+    }
+}

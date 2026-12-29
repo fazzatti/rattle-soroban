@@ -5,12 +5,20 @@ use crate::sdk;
 pub type Help = (&'static str, &'static str, &'static str);
 
 pub const INNER: &[Help] = &[
+    ("crate_name", "#![crate_name = \"…\"]", "Set the crate name used by generated code."),
     ("dialect", "#![dialect(Rust)]", "Select Rattle’s Rust syntax for this source file. Pair it with `#![soroban]` for SDK-style contracts."),
     ("soroban", "#![soroban]", "Enable the typed Soroban contract dialect and its verification clauses."),
     ("no_std", "#![no_std]", "Use the compact header for the Soroban dialect. The contract has no Rust standard library or operating system."),
 ];
 
 pub const ATTRIBUTES: &[Help] = &[
+    ("expect", "#[expect(lint)]", "Mark a lint that this Rust item intentionally triggers."),
+    ("data", "#[data]", "Serialize this field with the non-indexed event payload."),
+    ("consume_on_success", "#[consume_on_success]", "In a calls clause, consume a matching candidate only after the attempted call succeeds."),
+    ("contractargs", "#[contractargs(name = \"Args\")]", "Generate argument builders for the declared contract methods."),
+    ("contracttrait", "#[contracttrait]", "Declare a shared contract interface and generate its client, argument builders and specification."),
+    ("contractspecfn", "#[contractspecfn(name = \"Spec\")]", "Generate functions returning the encoded specification for each entry point."),
+    ("deprecated", "#[deprecated]", "Mark a declaration as deprecated. Prefer the documented replacement."),
     ("contract", "#[contract]", "Declare the unit struct that represents the contract. Put public entry points in a `#[contractimpl]` block."),
     ("contractimpl", "#[contractimpl]", "Expose the public methods of this implementation as Soroban entry points. The optional first `Env` parameter stays out of the public interface."),
     ("contracttype", "#[contracttype]", "Describe a record, tuple struct or enum that the contract can encode as a Soroban value."),
@@ -31,6 +39,20 @@ pub const ATTRIBUTES: &[Help] = &[
 ];
 
 pub const KEYWORDS: &[Help] = &[
+    ("break", "break", "Exit the enclosing loop immediately. A loop expression can also return a value with break."),
+    ("continue", "continue", "Skip the rest of this iteration and proceed to the next iteration of the loop."),
+    ("loop", "loop { … }", "Repeat the body until control leaves the loop, for example with break or return."),
+    ("ref", "ref name", "Borrow the matched value instead of moving it into this pattern binding."),
+    ("move", "move |args| expression", "Capture referenced local values by value in this closure."),
+    ("where", "where T: Trait", "Specify bounds that concrete generic arguments must satisfy."),
+    ("dyn", "dyn Trait", "Use a trait object, such as the erased value in Box<dyn Any>."),
+    ("mod", "mod name { … }", "Declare a module that groups items under a shared path."),
+    ("crate", "crate::item", "Refer to the root of this crate. In extern crate, introduce a crate by name."),
+    ("extern", "extern crate alloc;", "Bring an external crate into scope, for example the supported alloc collections."),
+    ("self", "self", "The receiver of this method, or the current module in an import path."),
+    ("super", "super::item", "Refer to an item in the parent module."),
+    ("Self", "Self", "The implementing type in a trait or implementation, or the enclosing type in a definition."),
+    ("macro_rules", "macro_rules! name { … }", "Define a local macro with pattern-based expansion rules."),
     ("conditions", "conditions name(value: T) { … }", "Name a file-local group of proof clauses. Use `apply { name(argument) }` between a method signature and its body."),
     ("pub", "pub", "Make this item public. Public methods in the contract implementation become entry points."),
     ("fn", "fn name(args) -> T", "Declare a function. Verification clauses go after its signature and before its body."),
@@ -55,6 +77,11 @@ pub const KEYWORDS: &[Help] = &[
 ];
 
 pub const MACROS: &[Help] = &[
+    ("concat", "concat!(literals…)", "Join literal arguments into one static string."),
+    ("panic_error", "panic_error!(env, error)", "Abort with a Soroban error. Current contracts can use panic_with_error!."),
+    ("assert_in_contract", "assert_in_contract!(env)", "Check that execution is inside a contract invocation."),
+    ("format", "format!(template, …)", "Format the supplied arguments into an owned string."),
+    ("stringify", "stringify!(tokens)", "Turn the input tokens into a string literal without evaluating them."),
     ("symbol_short", "symbol_short!(literal) -> Symbol", "Create a symbol from a literal of up to nine characters. Use `Symbol::new` for longer names."),
     ("symbol", "symbol!(literal) -> Symbol", "Rattle shorthand for a literal Soroban symbol."),
     ("assert_with_error", "assert_with_error!(env, condition, error)", "Fail with the supplied contract error if the condition is false. The check runs in release builds."),
@@ -100,6 +127,13 @@ pub const DERIVES: &[Help] = &[
 ];
 
 pub const TRAITS: &[Help] = &[
+    ("TryInto", "trait TryInto<T>", "Convert into T, returning a Result that can carry a conversion error."),
+    ("Add", "trait Add<Rhs = Self>", "Define addition of two values. Its Output type is the type of their sum."),
+    ("Output", "type Output", "The associated result type of an operation."),
+    ("Extend", "trait Extend<A>", "Extend a collection from an iterator over A."),
+    ("Fn", "trait Fn<Args>", "A callable that can be invoked through a shared reference."),
+    ("FnMut", "trait FnMut<Args>", "A callable that may update captured state through a mutable reference."),
+    ("FnOnce", "trait FnOnce<Args>", "A callable that can consume captured values when invoked."),
     ("TryFromVal", "trait TryFromVal<E, V>", "Convert a host value to a type that can report a conversion failure."),
     ("UnwrapOptimized", "trait UnwrapOptimized", "Extract a present or successful result with unwrap_optimized. Absence or an error traps."),
     ("IntoVal", "trait IntoVal<E, V>", "Convert a value to its Soroban representation in an environment with `value.into_val(&env)`."),
@@ -131,9 +165,12 @@ pub fn type_help(name: &str) -> Option<String> {
         "Option" => ("enum Option<T>", "An optional value. `Some(value)` carries a value and `None` represents absence.", "option/enum.Option.html"),
         "Result" => ("enum Result<T, E>", "A fallible value. `Ok(value)` carries success and `Err(error)` carries the error.", "result/enum.Result.html"),
         "bool" => ("bool", "A boolean value, either `true` or `false`.", "primitive.bool.html"),
+        "char" => ("char", "A Unicode scalar value. A char may occupy several bytes in UTF-8.", "primitive.char.html"),
+        "str" => ("str", "A UTF-8 string slice. Its length and slice boundaries are measured in bytes.", "primitive.str.html"),
+        "usize" => ("usize", "An unsigned pointer-sized integer for lengths and indices. It is 32 bits on wasm32.", "primitive.usize.html"),
         "u8" => ("u8", "An unsigned 8-bit byte. Use it in byte operations and casts. It is not a standalone Soroban interface type.", "primitive.u8.html"),
         "Error" => return Some(describe("soroban_sdk::Error", "A Soroban host or contract error. Qualify the SDK path when a contract also declares an enum named `Error`.")),
-        _ if sdk::primitive(ty) => {
+        _ if sdk::primitive(ty) || matches!(ty, "i8" | "u16" | "i16") => {
             let sign = if ty.starts_with('u') { "unsigned" } else { "signed" };
             return Some(format!("{}\n\n[Rust reference](https://doc.rust-lang.org/core/primitive.{ty}.html)",
                 describe(ty, &format!("A{} {sign} {}-bit integer. Ordinary arithmetic in Rattle traps on overflow. Use checked operations to handle it explicitly.", if sign == "unsigned" { "n" } else { "" }, &ty[1..]))));
@@ -166,10 +203,14 @@ pub fn constant(ty: &str, name: &str) -> Option<String> {
         };
         return Some(format!("const {name}: {ty} = {value}"));
     }
-    if !sdk::primitive(ty) {
+    if !sdk::primitive(ty) && !matches!(ty, "u8" | "i8" | "u16" | "i16" | "usize") {
         return None;
     }
-    let bits = ty[1..].parse::<u32>().unwrap();
+    let bits = if ty == "usize" {
+        32
+    } else {
+        ty[1..].parse::<u32>().unwrap()
+    };
     let signed = ty.starts_with('i');
     let bound = u128::MAX >> (128 - bits + u32::from(signed));
     let value = match name {
@@ -186,6 +227,7 @@ pub fn options(owner: &str) -> &'static [Help] {
     match owner {
         "contractevent"=>&[
             ("topics","topics = [\"…\"]","Choose the fixed symbols that precede the event’s indexed fields."),
+            ("sparse","sparse = \"false\"","Control whether empty values are omitted from a map-form event payload."),
             ("data_format","data_format = \"…\"","Select `map`, `vec` or `single-value`. Single-value events need exactly one non-topic field."),
         ],
         "contractclient"=>&[
@@ -202,7 +244,7 @@ pub fn options(owner: &str) -> &'static [Help] {
 pub fn attribute_owner(s: &crate::source::Source, open: usize) -> &str {
     if open >= 2 && s.word(open) == "(" && s.word(open - 1) == "!" {
         s.word(open - 2)
-    } else if open >= 2 && s.word(open) == "(" && s.word(open - 2) == "[" {
+    } else if open >= 2 && s.word(open) == "(" && s.parent(open).is_some_and(|p| s.word(p) == "[") {
         s.word(open - 1)
     } else {
         ""

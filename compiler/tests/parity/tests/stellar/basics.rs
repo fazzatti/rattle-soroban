@@ -84,10 +84,12 @@ fn counters_are_scoped_to_the_authorizing_user() {
 }
 
 #[test]
-fn extending_all_domains_preserves_the_signed_storage_values() {
-    let p = Pair::new("ttl");
-    p.returns("setup", (), ());
-    p.returns("extend_persistent", (), ());
-    p.returns("extend_instance", (), ());
-    p.returns("extend_temporary", (), ());
+fn allocated_sequence_uses_a_growing_vector_of_local_words() {
+    let p = Pair::new("alloc");
+    // Include a large vector and both sides of the first checked
+    // overflow under the same ordinary host limits as every other call.
+    for count in [0u32, 1, 2, 5, 17, 64, 4_096, 92_681, 92_682] {
+        p.returns("sum", (count,), (0..count).sum::<u32>());
+    }
+    p.rejects("sum", (92_683u32,));
 }

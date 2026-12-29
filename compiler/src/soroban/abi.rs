@@ -2,103 +2,6 @@
 use super::*;
 use stellar_xdr::*;
 
-fn entry<'a>(key: &str, data: &'a Data, defs: &'a Defs) -> ScSpecEntry {
-    let doc = defs.docs.get(key).cloned().unwrap_or_default();
-    let child = |id: &str| {
-        defs.docs
-            .get(&format!("{key}.{id}"))
-            .cloned()
-            .unwrap_or_default()
-    };
-    // Declaration order is visible to SDK clients, even though matching
-    // an enum by tag does not depend on it.
-    let variants = |fallback: Vec<&'a String>| {
-        defs.variant_order
-            .get(key)
-            .map(|v| v.iter().collect())
-            .unwrap_or(fallback)
-    };
-    let name = key.try_into().unwrap();
-    match data {
-        Data::Struct(fields) | Data::TupleStruct(fields) => {
-            ScSpecEntry::UdtStructV0(ScSpecUdtStructV0 {
-                name,
-                doc,
-                fields: fields
-                    .iter()
-                    .map(|(id, ty)| ScSpecUdtStructFieldV0 {
-                        name: id.as_str().try_into().unwrap(),
-                        doc: child(id),
-                        type_: ty.xdr(),
-                    })
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .unwrap(),
-                ..Default::default()
-            })
-        }
-        Data::Enum(codes, false) => ScSpecEntry::UdtEnumV0(ScSpecUdtEnumV0 {
-            name,
-            doc,
-            cases: variants(codes.keys().collect())
-                .into_iter()
-                .map(|id| ScSpecUdtEnumCaseV0 {
-                    name: id.as_str().try_into().unwrap(),
-                    doc: child(id),
-                    value: codes[id],
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            ..Default::default()
-        }),
-        Data::Enum(codes, true) => ScSpecEntry::UdtErrorEnumV0(ScSpecUdtErrorEnumV0 {
-            name,
-            doc,
-            cases: variants(codes.keys().collect())
-                .into_iter()
-                .map(|id| ScSpecUdtErrorEnumCaseV0 {
-                    name: id.as_str().try_into().unwrap(),
-                    doc: child(id),
-                    value: codes[id],
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            ..Default::default()
-        }),
-        Data::Union(cases) => ScSpecEntry::UdtUnionV0(ScSpecUdtUnionV0 {
-            name,
-            doc,
-            cases: variants(cases.keys().collect())
-                .into_iter()
-                .map(|id| {
-                    let ty = &cases[id];
-                    let doc = child(id);
-                    let name = id.as_str().try_into().unwrap();
-                    if ty.is_empty() {
-                        ScSpecUdtUnionCaseV0::VoidV0(ScSpecUdtUnionCaseVoidV0 { name, doc })
-                    } else {
-                        ScSpecUdtUnionCaseV0::TupleV0(ScSpecUdtUnionCaseTupleV0 {
-                            name,
-                            doc,
-                            type_: ty
-                                .iter()
-                                .map(Ty::xdr)
-                                .collect::<Vec<_>>()
-                                .try_into()
-                                .unwrap(),
-                        })
-                    }
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            ..Default::default()
-        }),
-    }
-}
-
 pub fn encode(program: &Program) -> Vec<u8> {
     let methods = program
         .methods
@@ -114,71 +17,20 @@ pub(super) fn specification<'a>(
     let mut entries: Vec<_> = defs
         .types
         .iter()
-        .filter(|(k, _)| !defs.hidden.contains(*k))
-        .map(|(k, d)| entry(k, d, defs))
+        .filter(|(k, _)| !defs.hidden.contains(*k) && !defs.names.local_records.contains(*k))
+        .map(|(k, d)| schema::entry(k, d, defs))
         .collect();
     for (id, e) in &defs.events {
         if defs.hidden.contains(id) {
             continue;
         }
-        entries.push(ScSpecEntry::EventV0(ScSpecEventV0 {
-            name: id.as_str().try_into().unwrap(),
-            doc: defs.docs.get(id).cloned().unwrap_or_default(),
-            prefix_topics: e
-                .prefixes
-                .iter()
-                .map(|p| ScSymbol(p.as_str().try_into().unwrap()))
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            params: e
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(i, (n, t))| ScSpecEventParamV0 {
-                    name: n.as_str().try_into().unwrap(),
-                    doc: defs
-                        .docs
-                        .get(&format!("{id}.{n}"))
-                        .cloned()
-                        .unwrap_or_default(),
-                    type_: t.xdr(),
-                    location: if e.topics.contains(&i) {
-                        ScSpecEventParamLocationV0::TopicList
-                    } else {
-                        ScSpecEventParamLocationV0::Data
-                    },
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            data_format: e.format,
-            ..Default::default()
-        }));
+        entries.push(schema::event(id, e, defs));
     }
     for (name, s) in methods {
         if !s.public {
             continue;
         }
-        entries.push(ScSpecEntry::FunctionV0(ScSpecFunctionV0 {
-            doc: defs.docs.get(name).cloned().unwrap_or_default(),
-            name: ScSymbol(name.try_into().unwrap()),
-            inputs: s
-                .inputs(defs.contract.is_some())
-                .map(|(id, ty)| ScSpecFunctionInputV0 {
-                    name: id.try_into().unwrap(),
-                    type_: ty.xdr(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap(),
-            outputs: if s.ret == Ty::Void {
-                Default::default()
-            } else {
-                vec![s.ret.xdr()].try_into().unwrap()
-            },
-        }));
+        entries.push(schema::function(name, s, defs));
     }
     entries
         .iter()
@@ -187,12 +39,16 @@ pub(super) fn specification<'a>(
 }
 
 pub(super) fn metadata(defs: &Defs) -> Vec<u8> {
-    defs.metadata
-        .iter()
+    // The build entries have a fixed order. Source entries follow in key
+    // order regardless of how their modules and declarations were arranged.
+    let source = defs.metadata.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+    BUILD_METADATA
+        .into_iter()
+        .chain(source)
         .flat_map(|(key, val)| {
             ScMetaEntry::ScMetaV0(ScMetaV0 {
-                key: key.as_str().try_into().unwrap(),
-                val: val.as_str().try_into().unwrap(),
+                key: key.try_into().unwrap(),
+                val: val.try_into().unwrap(),
             })
             .to_xdr(Limits::none())
             .unwrap()
@@ -220,13 +76,16 @@ pub(super) fn select_exports(defs: &mut Defs, methods: &[Method]) {
         for step in code {
             match step {
                 Step::Invoke(f) => work.push(f.clone()),
-                Step::If(a, b) | Step::While(a, b) => {
+                Step::Block(body) => scan(body, work),
+                Step::If(a, b) | Step::While(a, b) | Step::Bounded(a, b, _) => {
                     scan(a, work);
                     scan(b, work);
                 }
                 Step::Call(c) => match &c.op {
                     Op::Event(id) | Op::Guard(_, Some(id)) => work.push(id.clone()),
-                    Op::Failure => visit(&c.args[0], work),
+                    // A private Result::Err carries data inside the guest.
+                    // Only an exported signature or a reachable panic path
+                    // marks its error type for the SDK contract spec.
                     _ => {}
                 },
                 _ => {}

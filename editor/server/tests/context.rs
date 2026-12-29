@@ -112,13 +112,17 @@ fn sdk_attributes_match_the_soroban_parser() {
     let values = complete("#[|]");
     let names = labels(&values);
     assert!(names.contains(&"contractinterface") && names.contains(&"contractimpl"));
-    assert!(!names.contains(&"contracttrait") && !names.contains(&"contractargs"));
+    assert!(names.contains(&"contracttrait") && names.contains(&"contractargs"));
+    assert!(!names.contains(&"crate_name"));
 }
 
 #[test]
 fn inner_attributes_include_the_dialect() {
     let values = complete("#![|]");
-    assert_eq!(labels(&values), ["dialect(Rust)", "no_std", "soroban"]);
+    assert_eq!(
+        labels(&values),
+        ["crate_name", "dialect(Rust)", "no_std", "soroban"]
+    );
 }
 
 #[test]

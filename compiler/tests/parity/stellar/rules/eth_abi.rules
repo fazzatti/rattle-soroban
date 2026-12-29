@@ -1,0 +1,4 @@
+fn exec
+reads {}
+traps_if { input.len() < 96 || input.len() > 128 }
+ensures { result.is_ok() && result.unwrap().len() == 64 }

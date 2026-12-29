@@ -192,7 +192,7 @@ fn separate_rules_are_required_for_the_entry_path() {
 fn generation_error(body: &str) -> String {
     compile(&contract(body), true)
         .err()
-        .expect("unsound loop accepted")
+        .unwrap_or_else(|| panic!("unsound loop accepted: {body}"))
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn an_entry_return_cannot_bypass_the_loop() {
 }
 
 #[test]
-fn an_iterator_cannot_stand_in_for_an_indexed_item_loop() {
+fn the_iterator_item_cannot_shadow_the_rule_index() {
     let err = diagnostic(
         r#"#[contract] pub fn visit(xs:Vec<u32>)
             reads {}
@@ -263,5 +263,189 @@ fn a_fixed_range_cannot_prove_all_elements_of_an_arbitrary_vector() {
             reads { for i in 0..xs.len() {} }
         { for i in 0..3 {} }"#,
     );
+    assert!(err.contains("0..items.len()"), "{err}");
+}
+
+#[test]
+fn a_local_exit_cannot_hide_an_item_dependency() {
+    let body = ADD
+        .replace("admin.require_auth();", "admin.require_auth(); let k=1u32;")
+        .replace(
+            "let who =",
+            "let _ = Some(i).map(|j| { if j==k { return j; } 0u32 }); let who =",
+        );
+    let err = generation_error(&body);
+    assert!(err.contains("carry local state"), "{err}");
+}
+
+const REGISTRATION: &str = r#"
+use soroban_sdk::{contract, contractimpl, contracttype, Env, Vec, BytesN};
+
+#[contracttype]
+enum Key { Signer(BytesN<32>) }
+
+#[contract]
+pub struct Registry;
+
+#[contractimpl]
+impl Registry {
+    pub fn __constructor(env: Env, signers: Vec<BytesN<32>>)
+        reads {}
+        modifies { for i in 0..signers.len() { instance[Key::Signer(signers.get_unchecked(i))] } }
+        ensures { for i in 0..signers.len() { instance[Key::Signer(signers.get_unchecked(i))].is_some() } }
+    {
+        for signer in signers.iter() {
+            env.storage().instance().set(&Key::Signer(signer), &());
+        }
+    }
+}
+"#;
+
+#[test]
+fn sdk_iterator_proves_an_arbitrary_unit_registration_without_changing_wasm() {
+    let source = contract(REGISTRATION);
+    let compiled = compile(&source, true).unwrap();
+    let checks = compiled.checks.unwrap();
+    assert!(
+        checks.rattle_source.contains("each_frame___constructor("),
+        "{}",
+        checks.rattle_source
+    );
+    verify(&compiled.wasm, &checks.contracts, None).unwrap();
+    let guest = REGISTRATION
+        .lines()
+        .filter(|line| {
+            !["reads", "modifies", "ensures"]
+                .iter()
+                .any(|rule| line.trim_start().starts_with(rule))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        compiled.wasm,
+        compile_unverified(&contract(&guest)).unwrap().wasm
+    );
+}
+
+#[test]
+fn writing_an_extra_signer_violates_the_arbitrary_item_frame() {
+    let err = proof_error(&REGISTRATION.replace(
+        "env.storage().instance().set(",
+        "env.storage().instance().set(&Key::Signer(signers.get_unchecked(0)), &());
+         env.storage().instance().set(",
+    ));
+    assert!(
+        err.contains("Iteration") && err.contains("modifies"),
+        "{err}"
+    );
+}
+
+fn each_account() -> String {
+    ADD.replace(
+        "for i in 0..accounts.len() {\n        let who = accounts.get_unchecked(i);",
+        "for who in accounts.iter() {",
+    )
+}
+
+#[test]
+fn the_entry_and_step_are_independent_even_with_scratch_locals_and_repeated_keys() {
+    let body = each_account()
+        .replace(
+            "admin.require_auth();",
+            "let owner = admin.clone(); owner.require_auth();",
+        )
+        .replace(
+            "Count.set(who, Count.get_or(who,0) + 1);",
+            "let before = Count.get_or(who,0); Count.set(who, before + 1);",
+        );
+    let proof = model(&body);
+    assert!(
+        proof.contains("frame_add") && proof.contains("each_claim_add_0"),
+        "{proof}"
+    );
+    let err = proof_error(&body.replace("owner.require_auth();", ""));
+    assert!(err.contains("requires_auth"), "{err}");
+    for invalid in [
+        body.replace("before + 1", "before + 2"),
+        body.replace("old(Count[accounts[i]]) + 1", "1"),
+    ] {
+        let err = proof_error(&invalid);
+        assert!(
+            err.contains("ensures") && err.contains("Iteration"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn the_item_must_come_from_an_unmodified_vector_argument() {
+    let body = REGISTRATION.replace("signers: Vec<BytesN<32>>", "mut signers: Vec<BytesN<32>>");
+    for invalid in [
+        body.replace("for signer in", "signers.pop_back(); for signer in"),
+        body.replace(
+            "for signer in",
+            "let xs = &mut signers; xs.pop_back(); for signer in",
+        ),
+        body.replace(
+            "env.storage()",
+            "signers.push_back(signer.clone()); env.storage()",
+        ),
+        body.replace("env.storage()", "signers = signers.clone(); env.storage()"),
+    ] {
+        let err = generation_error(&invalid);
+        assert!(err.contains("reassign inputs"), "{err}");
+    }
+    let shadowed = each_account()
+        .replace(
+            "accounts: Vec<Address>",
+            "accounts: Vec<Address>, other: Vec<Address>",
+        )
+        .replace(
+            "admin.require_auth();",
+            "admin.require_auth(); let accounts = other;",
+        );
+    let err = generation_error(&shadowed);
+    assert!(err.contains("terminal vector loop"), "{err}");
+}
+
+#[test]
+fn the_iterator_body_cannot_skip_a_step_or_carry_a_local() {
+    for statement in [
+        "if who == admin { return; }",
+        "for _other in accounts.iter() {}",
+        "n += 1;",
+        "let _ = n;",
+    ] {
+        let body = each_account()
+            .replace(
+                "admin.require_auth();",
+                "admin.require_auth(); let mut n = 0u32;",
+            )
+            .replace("Count.set(", &format!("{statement} Count.set("));
+        let err = generation_error(&body);
+        assert!(err.contains("carry local state"), "{statement}: {err}");
+    }
+}
+
+#[test]
+fn the_iterator_and_all_indexed_rules_must_describe_the_same_full_range() {
+    for header in [
+        "for who in accounts.iter().rev()",
+        "for who in accounts.into_iter()",
+        "for who in accounts.clone().iter()",
+        "for who in accounts.iter::<u32>()",
+        "for who in accounts.iter(1)",
+        "for who in others.iter()",
+        "for mut who in accounts.iter()",
+        "for ref who in accounts.iter()",
+        "for _ in accounts.iter()",
+        "'batch: for who in accounts.iter()",
+    ] {
+        let err = diagnostic(&each_account().replace("for who in accounts.iter()", header));
+        assert!(err.contains("items.iter()"), "{header}: {err}");
+    }
+    let err = diagnostic(&each_account().replacen("for i in", "for j in", 1));
+    assert!(err.contains("same range"), "{err}");
+    let err = diagnostic(&each_account().replace("0..accounts", "1..accounts"));
     assert!(err.contains("0..items.len()"), "{err}");
 }

@@ -3,6 +3,7 @@
 //! is a parameter. The Wasm pass checks its origin, key, aliasing and guards.
 //! Rattle has no native 256-bit Soroban words. Treat unsupported subterms as
 //! inputs, never as trusted claims about host arithmetic.
+mod paths;
 use super::*;
 use std::fmt::Write;
 
@@ -12,10 +13,19 @@ struct Scalar {
     inputs: Vec<Int>,
     bounds: Vec<String>,
     decisions: Vec<(Bool, bool)>,
+    substitutions: Vec<(Int, Int)>,
     remaining: usize,
 }
 
 impl Scalar {
+    // A lossless widening keeps the checked arithmetic tree and the
+    // mathematical identities of its leaves. A wrapping cast instead
+    // becomes a fresh atom at the point where truncation takes place.
+    fn fits(&self, ty: &Ty) -> bool {
+        matches!((ty.integer(), self.ty.integer()),
+            (Some((from, sign)), Some((to, target))) if from <= to && sign == target)
+    }
+
     fn render(&mut self, v: &Value, body: bool) -> (String, String) {
         if self.remaining == 0 {
             return (String::new(), String::new());
@@ -40,7 +50,10 @@ impl Scalar {
                 return (n.clone(), logic);
             }
             Term::Binary(op, a, b)
-                if matches!(op.as_str(), "+" | "-" | "*") && a.ty == self.ty && b.ty == self.ty =>
+                if matches!(op.as_str(), "+" | "-" | "*")
+                    && a.ty == b.ty
+                    && self.fits(&a.ty)
+                    && self.fits(&v.ty) =>
             {
                 let (left, x) = self.render(a, body);
                 let (right, y) = self.render(b, body);
@@ -51,7 +64,7 @@ impl Scalar {
                     format!("({x} {op} {y})")
                 };
                 if body {
-                    let (lo, hi) = self.ty.bounds();
+                    let (lo, hi) = a.ty.bounds();
                     if self.signed {
                         self.bounds
                             .push(format!("pos 0 -ℤ pos {} ≤ℤ {logic}", &lo[1..]));
@@ -71,12 +84,39 @@ impl Scalar {
         // Keep symbolic expressions as inputs for the Wasm check.
         // Normalize index expressions as well. After unrolling, items[0+1]
         // and items[1] must name one input in the generated theorem.
-        let raw = v.raw.simplify();
+        let raw = if self.substitutions.is_empty() {
+            v.raw.simplify()
+        } else {
+            paths::substitute(&v.raw, &self.substitutions)
+        };
         if v.ty.integer().is_some() {
             if let Some(n) = raw.as_i64() {
                 return self.render(&Value::constant(v.ty.clone(), &n.to_string()), body);
             }
         }
+        // A bounded unsigned quotient can be an arithmetic input with
+        // two exact floor inequalities. This lets the source prover
+        // compare overflow-safe decompositions without replacing either
+        // side of the claimed equality by the other. Only a positive
+        // literal denominator has this linear representation. The Wasm
+        // pass still executes the actual division and checks its guard.
+        let quotient = match &*v.term {
+            Term::Binary(op, a, b)
+                if op == "/"
+                    && !self.signed
+                    && a.ty == self.ty
+                    && b.ty == self.ty
+                    && v.ty == self.ty =>
+            {
+                if let Some(d) = b.raw.as_u64().filter(|d| *d > 1) {
+                    let (_, lhs) = self.render(a, body);
+                    Some((lhs, d))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let i = self
             .inputs
             .iter()
@@ -86,6 +126,11 @@ impl Scalar {
                 self.inputs.len() - 1
             });
         let name = format!("v{i}");
+        if let Some((lhs, d)) = quotient {
+            self.bounds.push(format!("({name} * {d}) ≤ {lhs}"));
+            self.bounds
+                .push(format!("{lhs} ≤ (({name} * {d}) + {})", d - 1));
+        }
         (name.clone(), name)
     }
 }
@@ -97,7 +142,7 @@ fn equality(
     left: &Value,
     right: &Value,
     equalities: &[(Value, Value)],
-    decisions: Vec<(Bool, bool)>,
+    case: &paths::Case,
 ) -> Res<()> {
     let numeric = left.ty.integer();
     let (bits, signed) = numeric.unwrap_or((64, false));
@@ -111,12 +156,14 @@ fn equality(
         signed,
         inputs: vec![],
         bounds: vec![],
-        decisions,
+        decisions: case.decisions.clone(),
+        substitutions: case.substitutions.clone(),
         remaining: 1024,
     };
     let (body, _) = s.render(left, true);
     let n = s.inputs.len();
     let (_, expected) = s.render(right, false);
+    case.constrain(&mut s);
     for (a, b) in equalities {
         if a.ty == left.ty
             && (s.inputs.contains(&a.raw.simplify()) || s.inputs.contains(&b.raw.simplify()))
@@ -159,7 +206,7 @@ fn equality(
 }
 
 fn decisions(v: &Value, tests: &mut Vec<Bool>, seen: &mut std::collections::HashSet<Int>) {
-    if tests.len() > 3 || !seen.insert(v.raw.clone()) {
+    if tests.len() > 8 || !seen.insert(v.raw.clone()) {
         return;
     }
     match v.term.as_ref() {
@@ -170,7 +217,7 @@ fn decisions(v: &Value, tests: &mut Vec<Bool>, seen: &mut std::collections::Hash
             decisions(yes, tests, seen);
             decisions(no, tests, seen);
         }
-        Term::Binary(op, a, b) if matches!(&**op, "+" | "-" | "*") => {
+        Term::Binary(op, a, b) if matches!(&**op, "+" | "-" | "*" | "/") => {
             decisions(a, tests, seen);
             decisions(b, tests, seen);
         }
@@ -230,7 +277,13 @@ pub(super) fn project(out: &mut String, x: &Execution) -> Res<()> {
     let start = out.len();
     // Keep step obligations outside the namespace of every public
     // method. A user can legitimately export both add and each_add.
-    let prefix = if x.item.is_some() { "each_" } else { "" };
+    let prefix = if m.is_policy() {
+        "context_"
+    } else if x.item.is_some() {
+        "each_"
+    } else {
+        ""
+    };
     let mut cases = Vec::<(KeyCase, Vec<Value>)>::new();
     for (i, v) in x.claims.iter().enumerate() {
         let mut claim_value = v;
@@ -256,22 +309,15 @@ pub(super) fn project(out: &mut String, x: &Execution) -> Res<()> {
             } else {
                 format!("{i}_part_{part}")
             };
-            let mut tests = vec![];
-            decisions(left, &mut tests, &mut Default::default());
-            if tests.len() > 3 {
-                tests.clear()
-            }
-            for branch in 0..(1 << tests.len()) {
-                let index = if tests.is_empty() {
+            for (branch, case) in paths::cases(left, right, &x.args, &x.premises)
+                .iter()
+                .enumerate()
+            {
+                let index = if case.decisions.is_empty() && case.substitutions.is_empty() {
                     claim.clone()
                 } else {
                     format!("{claim}_path_{branch}")
                 };
-                let choices = tests
-                    .iter()
-                    .enumerate()
-                    .map(|(j, b)| (b.clone(), branch & (1 << j) != 0))
-                    .collect();
                 equality(
                     out,
                     (prefix, &m.name),
@@ -279,7 +325,7 @@ pub(super) fn project(out: &mut String, x: &Execution) -> Res<()> {
                     left,
                     right,
                     &x.equalities,
-                    choices,
+                    case,
                 )?;
             }
         }

@@ -73,13 +73,13 @@ function indexSources(dir) {
     const first = Number(start);
     const last = Number(end || start);
     const line = sources.get(path)[first - 1];
-    // A generated token client has no function body in the crate. Point at
-    // the exact trait method from which the client and try_ variant derive.
-    if (source === 'token.rs' && /(?:Client|Args)$/.test(owner)) {
+    // Generated token clients, argument builders and specification getters
+    // all come from the corresponding trait method.
+    if (source === 'token.rs' && /(?:Client|Args|FnSpec)$/.test(owner)) {
       if (name === 'new' || key === owner) {
         return locate(key, path, owner, new RegExp(`"${owner}"`), first, last);
       }
-      const method = name.replace(/^try_/, '');
+      const method = name.replace(/^(?:try_|spec_xdr_)/, '');
       const trait = owner.startsWith('StellarAsset') ? 'StellarAssetInterface' : 'TokenInterface';
       return fromRustdoc(trait, key, method, reference.types[trait].source);
     }
@@ -104,12 +104,25 @@ function indexSources(dir) {
       const path = owner === 'Val' ? file(common, 'val.rs') : file(sdk, 'bytes.rs');
       locate(owner, path, owner, new RegExp(`^pub struct ${owner}\\b`));
       for (const name of Object.keys(data.methods)) {
+        if (owner === 'Val' && (name === 'from_i32' || name === 'from_u32')) {
+          const numeric = file(common, 'num.rs');
+          const lines = sources.get(numeric);
+          const begin = lines.indexOf('impl Val {');
+          locate(owner + '.' + name, numeric, name, new RegExp(`\\bfn ${name}\\b`),
+            begin + 1, lines.indexOf('}', begin));
+          continue;
+        }
         locate(owner + '.' + name, path, name, new RegExp(`\\bfn ${name}\\b`), locations.get(owner).range.start.line + 1);
       }
       continue;
     }
     fromRustdoc(owner, owner, owner, data.source);
     for (const [name, method] of Object.entries(data.methods)) {
+      // contracttype supplies spec_xdr for the type, with no handwritten fn.
+      if (name === 'spec_xdr') {
+        locations.set(owner + '.' + name, locations.get(owner));
+        continue;
+      }
       fromRustdoc(owner, owner + '.' + name, name, method.source);
     }
     for (const name of Object.keys(data.fields || data.variants || {})) {

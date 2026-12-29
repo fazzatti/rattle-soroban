@@ -72,12 +72,19 @@ fn every_spec_type_is_published_in_readable_stellar_xdr() {
 
 #[test]
 fn testing_only_imports_are_unavailable_in_release_code() {
-    let id = API.iter().find(|f| f.0 == "t").unwrap().2;
-    let src = format!(
-        "#![dialect(Rust)]\n#![soroban]\n#[contract] pub fn call_test(){{ host::{id}(); }}"
-    );
-    assert!(compile_unverified(&src)
-        .err()
-        .unwrap()
-        .contains("unknown Soroban host function"));
+    let mut rejected = 0;
+    for &(_, _, id, _, _) in API.iter().filter(|f| f.0 == "t") {
+        let src = format!(
+            "#![dialect(Rust)]\n#![soroban]\n#[contract] pub fn call_test(){{ host::{id}(); }}"
+        );
+        let message = compile_unverified(&src)
+            .err()
+            .expect("test host function was accepted");
+        assert!(
+            message.contains("unknown Soroban host function"),
+            "{id}: {message}"
+        );
+        rejected += 1;
+    }
+    assert_eq!(rejected, 2);
 }

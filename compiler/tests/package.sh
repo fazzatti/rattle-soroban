@@ -4,7 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp target/dist/rattle-soroban "$work/"
+# On APFS the relocated copy can share disk blocks with the launcher.
+# Keep the ordinary copy for other platforms and cross-volume work dirs.
+if [[ $(uname -s) != Darwin ]] || ! cp -c target/dist/rattle-soroban "$work/"; then
+    cp target/dist/rattle-soroban "$work/"
+fi
 cp examples/contract.mk "$work/"
 mkdir "$work/example"
 cp examples/verified-counter/{Makefile,counter.rt} "$work/example/"

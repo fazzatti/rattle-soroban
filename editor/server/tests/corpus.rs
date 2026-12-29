@@ -86,6 +86,64 @@ fn every_identifier_in_the_contract_corpus_has_contextual_hover_help() {
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
+// Independently find declarations and rules in source order. Trait impls
+// omit pub, and attributes, visibility and signatures may share or span lines.
+fn rule_owners(text: &str) -> Vec<(usize, usize)> {
+    let mut previous = ("", 0);
+    let mut owner = None;
+    let mut rules = vec![];
+    let (mut byte, mut line) = (0, 0);
+    for token in tokenize(text) {
+        let word = &text[byte..byte + token.len];
+        byte += token.len;
+        let start = line;
+        line += word.matches('\n').count();
+        if matches!(
+            token.kind,
+            TokenKind::Whitespace | TokenKind::LineComment | TokenKind::BlockComment { .. }
+        ) {
+            continue;
+        }
+        match word {
+            "conditions" => owner = Some(start),
+            "fn" => {
+                owner = Some(if previous.0 == "pub" {
+                    previous.1
+                } else {
+                    start
+                })
+            }
+            "{" if matches!(
+                previous.0,
+                "reads"
+                    | "modifies"
+                    | "requires"
+                    | "ensures"
+                    | "traps_if"
+                    | "uses"
+                    | "requires_auth"
+                    | "emits"
+                    | "calls"
+                    | "authorizes"
+                    | "validates"
+                    | "apply"
+            ) =>
+            {
+                rules.push((previous.1, owner.expect("rule without declaration")))
+            }
+            _ => {}
+        }
+        previous = (word, start);
+    }
+    rules
+}
+
+#[test]
+fn declarations_survive_attributes_comments_and_split_visibility() {
+    let text = "impl Token for Credits {\n#[view] fn name(\n env: Env) -> String\n // pub fn fake()\n reads {}\n{ String::from_str(&env, \"fn requires {\") }\n}\n#[contract] pub\n/* comment */ fn pick()\n modifies\n {}\n{}";
+    assert_eq!(rule_owners(text), [(4, 1), (9, 7)]);
+}
+
 #[test]
 fn every_example_rule_has_one_explanation_owned_by_its_declaration() {
     let mut files = vec![];
@@ -105,41 +163,10 @@ fn every_example_rule_has_one_explanation_owned_by_its_declaration() {
             json!({"textDocument":{"uri":URI}}),
         );
         let hints = data["hints"].as_array().unwrap();
-        let mut owner = None;
-        for (line, raw) in text.lines().enumerate() {
-            let trimmed = raw.trim_start();
-            if trimmed.starts_with("pub fn ") || trimmed.starts_with("conditions ") {
-                owner = Some(line);
-            }
-            let Some((keyword, _)) = trimmed.split_once('{') else {
-                continue;
-            };
-            if !matches!(
-                keyword.trim_end(),
-                "reads"
-                    | "modifies"
-                    | "requires"
-                    | "ensures"
-                    | "traps_if"
-                    | "uses"
-                    | "requires_auth"
-                    | "emits"
-                    | "calls"
-                    | "authorizes"
-                    | "validates"
-                    | "apply"
-            ) {
-                continue;
-            }
+        for (line, owner) in rule_owners(&text) {
             let mut matches = hints.iter().filter(|hint| hint["start"] == line);
             if let Some(hint) = matches.next() {
-                assert_eq!(
-                    hint["header"][0],
-                    owner.unwrap(),
-                    "{}:{}",
-                    path.display(),
-                    line + 1
-                );
+                assert_eq!(hint["header"][0], owner, "{}:{}", path.display(), line + 1);
                 assert!(matches.next().is_none());
                 let message = hint["text"].as_str().unwrap();
                 assert!(!message.is_empty() && message.chars().count() <= 110);

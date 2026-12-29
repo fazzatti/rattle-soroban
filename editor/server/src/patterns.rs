@@ -26,29 +26,48 @@ fn block(s: &Source, open: usize) -> Range<usize> {
 
 impl Index {
     pub fn conditional(&mut self, s: &Source, i: usize) {
-        let eq = until(s, i + 1, &["=", ";", "{", "}"]);
+        let eq = until(s, i + 1, &["=", ";", "}"]);
         if s.word(eq) != "=" {
             return;
         }
         let open = until(s, eq + 1, &["{", ";", "}"]);
         if s.word(open) == "{" && open > eq + 1 {
-            self.pattern(s, i + 1..eq, open - 1, block(s, open), vec![]);
+            let split = (eq + 1..open)
+                .find(|&j| s.parent(j) == s.parent(i) && s.word(j) == "&" && s.word(j + 1) == "&")
+                .unwrap_or(open);
+            self.pattern(
+                s,
+                i + 1..eq,
+                Some(split - 1),
+                split + 1..block(s, open).end,
+                vec![],
+            );
         }
     }
 
     pub fn destructure(&mut self, s: &Source, i: usize) {
-        let Some(close) = s.pair(i + 1) else {
+        let open = until(s, i + 1, &["(", "[", "=", ";", "}"]);
+        let Some(close) = s.pair(open) else {
             return;
         };
-        if s.word(close + 1) != "=" {
+        if close <= open || s.word(close + 1) != "=" {
             return;
         }
         let end = until(s, close + 2, &[";", "}"]);
+        let initializer = (close + 2..end)
+            .find(|&p| s.word(p) == "else" && s.parent(p) == s.parent(i))
+            .unwrap_or(end);
         let limit = s
             .parent(i)
             .and_then(|p| s.pair(p))
             .unwrap_or(s.tokens.len());
-        self.pattern(s, i + 1..close + 1, end - 1, end + 1..limit + 1, vec![]);
+        self.pattern(
+            s,
+            i + 1..close + 1,
+            Some(initializer - 1),
+            end + 1..limit + 1,
+            vec![],
+        );
     }
 
     pub fn for_loop(&mut self, s: &Source, i: usize) {
@@ -64,7 +83,13 @@ impl Index {
         if !(keyword + 1..open).any(|j| s.word(j) == "." && s.word(j + 1) == ".") {
             projections.push(Projection::Element);
         }
-        self.pattern(s, i + 1..keyword, open - 1, block(s, open), projections);
+        self.pattern(
+            s,
+            i + 1..keyword,
+            Some(open - 1),
+            block(s, open),
+            projections,
+        );
     }
 
     pub fn closure(&mut self, s: &Source, i: usize) {
@@ -72,7 +97,12 @@ impl Index {
         if s.word(end) != "|" {
             return;
         }
-        let stop = until(s, end + 1, &[",", ")", ";", "}"]);
+        let stop = if s.word(end + 1) == "-" && s.word(end + 2) == ">" {
+            let open = until(s, end + 3, &["{", ")", ";", "}"]);
+            s.pair(open).unwrap_or(open)
+        } else {
+            until(s, end + 1, &[",", ")", ";", "}"])
+        };
         for part in split_arguments(s, i + 1..end) {
             let name = part.start;
             if s.word(name + 1) == ":" && s.tokens[name].name() {
@@ -81,6 +111,8 @@ impl Index {
                 d.label = label(s, part);
                 d.scope = end + 1..stop + 1;
                 self.entries.insert(name, d);
+            } else {
+                self.pattern(s, part, None, end + 1..stop + 1, vec![]);
             }
         }
     }
@@ -93,7 +125,12 @@ impl Index {
         let end = s.pair(open).unwrap_or(s.tokens.len());
         let mut start = open + 1;
         while start < end {
-            let arrow = until(s, start, &["=", ",", "}"]);
+            let arrow = (start..end)
+                .find(|&j| {
+                    s.parent(j) == Some(open)
+                        && (s.word(j) == "," || s.word(j) == "=" && s.word(j + 1) == ">")
+                })
+                .unwrap_or(end);
             if arrow >= end || s.word(arrow) != "=" || s.word(arrow + 1) != ">" {
                 break;
             }
@@ -103,7 +140,17 @@ impl Index {
             } else {
                 until(s, body, &[",", "}"]).min(end)
             };
-            self.pattern(s, start..arrow, open - 1, body..stop, vec![]);
+            let guard = (start..arrow)
+                .find(|&j| s.parent(j) == Some(open) && s.word(j) == "if")
+                .unwrap_or(arrow);
+            let mut first = start;
+            for last in (start..guard)
+                .filter(|&j| s.parent(j) == Some(open) && s.word(j) == "|")
+                .chain([guard])
+            {
+                self.pattern(s, first..last, Some(open - 1), guard + 1..stop, vec![]);
+                first = last + 1;
+            }
             start = stop + usize::from(s.word(stop) == ",");
         }
     }
@@ -112,7 +159,7 @@ impl Index {
         &mut self,
         s: &Source,
         mut span: Range<usize>,
-        init: usize,
+        init: Option<usize>,
         scope: Range<usize>,
         path: Vec<Projection>,
     ) {
@@ -123,20 +170,26 @@ impl Index {
             return;
         }
         let name = span.start;
+        if s.word(name + 1) == "@" {
+            span.end = name + 1;
+        }
         if span.len() == 1 {
             if !s.tokens[name].name() || matches!(s.word(name), "_" | "None" | "true" | "false") {
                 return;
             }
             let mut d = Decl::new(s, Kind::Local, name, span);
             d.scope = scope;
-            d.initializer = Some(init);
+            d.initializer = init;
+            if init.is_none() {
+                d.label = format!("pattern binding {}", s.word(name));
+            }
             d.projections = path;
             self.entries.insert(name, d);
             return;
         }
         let Some(open) = s
             .pair(span.end - 1)
-            .filter(|&p| p >= name && s.word(p) == "(")
+            .filter(|&p| p >= name && matches!(s.word(p), "(" | "[" | "{"))
         else {
             return;
         };
@@ -144,8 +197,19 @@ impl Index {
             .into_iter()
             .enumerate()
         {
+            if s.word(open) == "{" {
+                let binding = if s.word(part.start + 1) == ":" {
+                    part.start + 2..part.end
+                } else {
+                    part
+                };
+                self.pattern(s, binding, None, scope.clone(), vec![]);
+                continue;
+            }
             let mut nested = path.clone();
-            nested.push(if open == name {
+            nested.push(if s.word(open) == "[" {
+                Projection::Element
+            } else if open == name {
                 Projection::Tuple(field)
             } else {
                 let owner = (open >= name + 4).then(|| s.word(open - 4).into());

@@ -1,0 +1,228 @@
+fn __constructor
+reads {}
+modifies { instance[crate::storage_types::DataKey::Admin], instance[soroban_sdk::symbol_short!("METADATA")] }
+requires { decimal <= 18 }
+traps_if { decimal > 18 }
+ensures { instance[crate::storage_types::DataKey::Admin] == Some(admin) }
+ensures { instance[soroban_sdk::symbol_short!("METADATA")] == Some(TokenMetadata { decimal, name, symbol }) }
+
+fn mint
+reads { instance[crate::storage_types::DataKey::Admin], Balance[to] }
+modifies { Balance[to] }
+requires_auth { Admin }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::MintWithAmountOnly(to, amount) }
+requires { Admin.has() && amount >= 0 && Balance[to] <= i128::MAX - amount }
+traps_if { !Admin.has() || amount < 0 || Balance[to] > i128::MAX - amount }
+ensures { Balance.has(to) && Balance[to] == old(Balance[to]) + amount }
+ensures { Admin == old(Admin) }
+
+fn set_admin
+reads { instance[crate::storage_types::DataKey::Admin] }
+modifies { instance[crate::storage_types::DataKey::Admin] }
+requires { Admin.has() }
+traps_if { !Admin.has() }
+requires_auth { old(Admin) }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { SetAdmin(old(Admin), new_admin) }
+ensures { instance[crate::storage_types::DataKey::Admin] == Some(new_admin) }
+
+fn allowance
+reads { Allowance[crate::storage_types::AllowanceDataKey { from, spender }] }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+ensures {
+    result == if Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        && Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            >= e.ledger().sequence()
+    {
+        Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+    } else {
+        0
+    }
+}
+
+fn approve
+reads {}
+modifies { Allowance[crate::storage_types::AllowanceDataKey { from, spender }] }
+requires_auth { from }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::Approve(from, spender, amount, live_until_ledger) }
+requires { amount >= 0 && (amount == 0 || live_until_ledger >= e.ledger().sequence()) }
+traps_if { amount < 0 || (amount > 0 && live_until_ledger < e.ledger().sequence()) }
+ensures { Allowance.has(crate::storage_types::AllowanceDataKey { from, spender }) }
+ensures {
+    Allowance[crate::storage_types::AllowanceDataKey { from, spender }]
+        == crate::storage_types::AllowanceValue { amount, live_until_ledger }
+}
+
+fn balance
+reads { Balance[id] }
+modifies {
+    e.storage().persistent().extend_ttl(
+        &crate::storage_types::DataKey::Balance(id),
+        crate::storage_types::BALANCE_LIFETIME_THRESHOLD,
+        crate::storage_types::BALANCE_BUMP_AMOUNT
+    )
+}
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+ensures { result == old(Balance[id]) }
+ensures { Balance.has(id) == old(Balance.has(id)) && Balance[id] == old(Balance[id]) }
+
+fn transfer
+reads { Balance[from], Balance[to_muxed.address()] }
+modifies { Balance[from], Balance[to_muxed.address()] }
+requires_auth { from }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::Transfer(from, to_muxed.address(), to_muxed.id(), amount) }
+requires {
+    amount >= 0 && Balance[from] >= amount
+        && (from == to_muxed.address() || Balance[to_muxed.address()] <= i128::MAX - amount)
+}
+traps_if {
+    amount < 0 || Balance[from] < amount
+        || (from != to_muxed.address() && Balance[to_muxed.address()] > i128::MAX - amount)
+}
+ensures { Balance.has(from) && Balance.has(to_muxed.address()) }
+ensures { from != to_muxed.address() || Balance[from] == old(Balance[from]) }
+ensures { from == to_muxed.address() || Balance[from] == old(Balance[from]) - amount }
+ensures {
+    from == to_muxed.address()
+        || Balance[to_muxed.address()] == old(Balance[to_muxed.address()]) + amount
+}
+ensures {
+    from == to_muxed.address()
+        || old(Balance[from]) - Balance[from] == Balance[to_muxed.address()] - old(Balance[to_muxed.address()])
+}
+ensures { Balance[from] >= 0 }
+
+fn transfer_from
+reads { Allowance[crate::storage_types::AllowanceDataKey { from, spender }], Balance[from], Balance[to] }
+modifies { Allowance[crate::storage_types::AllowanceDataKey { from, spender }], Balance[from], Balance[to] }
+requires_auth { spender }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::Transfer(from, to, None, amount) }
+requires {
+    amount >= 0 && Balance[from] >= amount
+        && (from == to || Balance[to] <= i128::MAX - amount)
+}
+traps_if {
+    amount < 0 || Balance[from] < amount
+        || (from != to && Balance[to] > i128::MAX - amount)
+}
+requires {
+    amount <= (if Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        && Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            >= e.ledger().sequence()
+    {
+        Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+    } else {
+        0
+    })
+}
+traps_if {
+    amount > (if Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        && Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            >= e.ledger().sequence()
+    {
+        Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+    } else {
+        0
+    })
+}
+ensures {
+    Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        == old(Allowance.has(crate::storage_types::AllowanceDataKey { from, spender }))
+}
+ensures {
+    !Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        || Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+            == old(Allowance[crate::storage_types::AllowanceDataKey { from, spender }]).amount - amount
+}
+ensures {
+    !Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        || Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            == old(Allowance[crate::storage_types::AllowanceDataKey { from, spender }]).live_until_ledger
+}
+ensures { Balance.has(from) && Balance.has(to) }
+ensures { from != to || Balance[from] == old(Balance[from]) }
+ensures { from == to || Balance[from] == old(Balance[from]) - amount }
+ensures { from == to || Balance[to] == old(Balance[to]) + amount }
+ensures {
+    from == to
+        || old(Balance[from]) - Balance[from] == Balance[to] - old(Balance[to])
+}
+ensures { Balance[from] >= 0 }
+
+fn burn
+reads { Balance[from] }
+modifies { Balance[from] }
+requires_auth { from }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::Burn(from, amount) }
+requires { amount >= 0 && Balance[from] >= amount }
+traps_if { amount < 0 || Balance[from] < amount }
+ensures { Balance.has(from) && Balance[from] == old(Balance[from]) - amount }
+ensures { Balance[from] >= 0 }
+
+fn burn_from
+reads { Allowance[crate::storage_types::AllowanceDataKey { from, spender }], Balance[from] }
+modifies { Allowance[crate::storage_types::AllowanceDataKey { from, spender }], Balance[from] }
+requires_auth { spender }
+uses { e.storage().instance().extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT) }
+emits { events::Burn(from, amount) }
+requires { amount >= 0 && Balance[from] >= amount }
+traps_if { amount < 0 || Balance[from] < amount }
+requires {
+    amount <= (if Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        && Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            >= e.ledger().sequence()
+    {
+        Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+    } else {
+        0
+    })
+}
+traps_if {
+    amount > (if Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        && Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            >= e.ledger().sequence()
+    {
+        Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+    } else {
+        0
+    })
+}
+ensures {
+    Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        == old(Allowance.has(crate::storage_types::AllowanceDataKey { from, spender }))
+}
+ensures {
+    !Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        || Allowance[crate::storage_types::AllowanceDataKey { from, spender }].amount
+            == old(Allowance[crate::storage_types::AllowanceDataKey { from, spender }]).amount - amount
+}
+ensures {
+    !Allowance.has(crate::storage_types::AllowanceDataKey { from, spender })
+        || Allowance[crate::storage_types::AllowanceDataKey { from, spender }].live_until_ledger
+            == old(Allowance[crate::storage_types::AllowanceDataKey { from, spender }]).live_until_ledger
+}
+ensures { Balance.has(from) && Balance[from] == old(Balance[from]) - amount }
+ensures { Balance[from] >= 0 }
+
+fn decimals
+reads { instance[soroban_sdk::symbol_short!("METADATA")] }
+requires { METADATA.has() }
+traps_if { !METADATA.has() }
+ensures { result == old(METADATA).decimal }
+
+fn name
+reads { instance[soroban_sdk::symbol_short!("METADATA")] }
+requires { METADATA.has() }
+traps_if { !METADATA.has() }
+ensures { result == old(METADATA).name }
+
+fn symbol
+reads { instance[soroban_sdk::symbol_short!("METADATA")] }
+requires { METADATA.has() }
+traps_if { !METADATA.has() }
+ensures { result == old(METADATA).symbol }

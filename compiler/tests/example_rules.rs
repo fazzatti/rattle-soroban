@@ -110,3 +110,35 @@ fn royalties_are_measured_in_basis_points() {
     assert!(error.contains("royalty_info"), "{error}");
     assert!(error.contains("10000"), "{error}");
 }
+
+#[test]
+fn pickup_rejects_a_different_signer_recipient_boundary_or_final_status() {
+    let source = include_str!("../../examples/pickup/pickup.rt");
+    for (target, replacement, clause) in [
+        (
+            "recipient.require_auth();",
+            "sender.require_auth();",
+            "requires_auth",
+        ),
+        ("&recipient, &hold.amount", "&sender, &hold.amount", "calls"),
+        (
+            "timestamp() >= hold.deadline",
+            "timestamp() > hold.deadline",
+            "traps_if",
+        ),
+        ("hold.closed = true;", "hold.closed = false;", "ensures"),
+        ("amount: hold.amount, refund", "amount: 0, refund", "emits"),
+    ] {
+        assert_eq!(source.matches(target).count(), 1);
+        let wrong = source.replace(target, replacement);
+        let module = compile(&wrong, true).unwrap();
+        assert_eq!(module.wasm, compile_unverified(&wrong).unwrap().wasm);
+        let failure = verify(&module.wasm, &module.checks.unwrap().contracts, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failure.contains("release") && failure.contains(clause),
+            "{target} - {failure}"
+        );
+    }
+}

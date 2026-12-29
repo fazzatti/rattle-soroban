@@ -26,6 +26,18 @@ fn setup() -> (Pair, [Address; 5]) {
     (p, user)
 }
 
+#[test]
+fn borrowed_client_retains_the_target_across_both_accounts_and_a_transfer() {
+    let (p, [asset, _, alice, bob, _]) = setup();
+    p.returns("balances", (&asset, &alice, &bob), (500i128, 0i128));
+    assert!(p.env().auths().is_empty());
+    p.returns("send", (&asset, &alice, &bob, 170i128), ());
+    p.returns("balances", (&asset, &bob, &alice), (170i128, 330i128));
+    assert!(p.env().auths().is_empty());
+    p.returns("balances", (&asset, &alice, &alice), (330i128, 330i128));
+    p.rejects("balances", (&alice, &alice, &bob));
+}
+
 // Query the asset directly only after comparing both histories. An extra
 // reference call before the comparison would add a one-sided auth record.
 fn wire(p: &Pair, value: impl IntoVal<Env, Val>) -> ScVal {

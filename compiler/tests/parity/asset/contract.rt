@@ -1,0 +1,168 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{
+    contract, contractimpl, symbol_short, token::{StellarAssetClient, StellarAssetInterface},
+    Address, Env, MuxedAddress, String, Symbol,
+};
+
+const ASSET: Symbol = symbol_short!("ASSET");
+
+#[contract]
+pub struct Adapter;
+
+#[contractimpl]
+impl Adapter {
+    pub fn bind(env: Env, asset: Address)
+        modifies { instance[ASSET] }
+        ensures { instance[ASSET] == Some(asset) }
+    {
+        assert!(!env.storage().instance().has(&ASSET));
+        env.storage().instance().set(&ASSET, &asset);
+    }
+}
+
+#[contractimpl]
+impl StellarAssetInterface for Adapter {
+    fn allowance(env: Env, from: Address, spender: Address) -> i128
+        reads { instance[ASSET] }
+        calls { token::allowance(instance[ASSET].unwrap(), from, spender) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).allowance(&from, &spender)
+    }
+
+    fn approve(env: Env, from: Address, spender: Address, amount: i128, live_until_ledger: u32)
+        reads { instance[ASSET] }
+        calls { token::approve(instance[ASSET].unwrap(), from, spender, amount, live_until_ledger) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).approve(&from, &spender, &amount, &live_until_ledger)
+    }
+
+    fn balance(env: Env, id: Address) -> i128
+        reads { instance[ASSET] }
+        calls { token::balance(instance[ASSET].unwrap(), id) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).balance(&id)
+    }
+
+    fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::transfer(instance[ASSET].unwrap(), from, to, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).transfer(&from, &to, &amount)
+    }
+
+    fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::transfer_from(instance[ASSET].unwrap(), spender, from, to, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).transfer_from(&spender, &from, &to, &amount)
+    }
+
+    fn burn(env: Env, from: Address, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::burn(instance[ASSET].unwrap(), from, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).burn(&from, &amount)
+    }
+
+    fn burn_from(env: Env, spender: Address, from: Address, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::burn_from(instance[ASSET].unwrap(), spender, from, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).burn_from(&spender, &from, &amount)
+    }
+
+    fn decimals(env: Env) -> u32
+        reads { instance[ASSET] }
+        calls { token::decimals(instance[ASSET].unwrap()) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).decimals()
+    }
+
+    fn name(env: Env) -> String
+        reads { instance[ASSET] }
+        calls { token::name(instance[ASSET].unwrap()) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).name()
+    }
+
+    fn symbol(env: Env) -> String
+        reads { instance[ASSET] }
+        calls { token::symbol(instance[ASSET].unwrap()) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).symbol()
+    }
+
+    fn set_admin(env: Env, new_admin: Address)
+        reads { instance[ASSET] }
+        calls { token::set_admin(instance[ASSET].unwrap(), new_admin) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).set_admin(&new_admin)
+    }
+
+    fn admin(env: Env) -> Address
+        reads { instance[ASSET] }
+        calls { token::admin(instance[ASSET].unwrap()) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).admin()
+    }
+
+    fn set_authorized(env: Env, id: Address, authorize: bool)
+        reads { instance[ASSET] }
+        calls { token::set_authorized(instance[ASSET].unwrap(), id, authorize) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).set_authorized(&id, &authorize)
+    }
+
+    fn authorized(env: Env, id: Address) -> bool
+        reads { instance[ASSET] }
+        calls { token::authorized(instance[ASSET].unwrap(), id) }
+        ensures { result == response(0) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).authorized(&id)
+    }
+
+    fn mint(env: Env, to: Address, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::mint(instance[ASSET].unwrap(), to, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).mint(&to, &amount)
+    }
+
+    fn clawback(env: Env, from: Address, amount: i128)
+        reads { instance[ASSET] }
+        calls { token::clawback(instance[ASSET].unwrap(), from, amount) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).clawback(&from, &amount)
+    }
+
+    fn trust(env: Env, addr: Address)
+        reads { instance[ASSET] }
+        calls { token::trust(instance[ASSET].unwrap(), addr) }
+    {
+        let target: Address = env.storage().instance().get(&ASSET).unwrap();
+        StellarAssetClient::new(&env, &target).trust(&addr)
+    }
+}

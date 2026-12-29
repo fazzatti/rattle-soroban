@@ -55,6 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - run: make test-release
+      - run: ruby release/tests/workflow.rb
 
   lint:
     name: Formatting and Clippy
@@ -80,10 +81,15 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo "+$SDK_TOOLCHAIN" fmt --manifest-path compiler/tests/host/Cargo.toml --all -- --check
+          cargo "+$SDK_TOOLCHAIN" fmt --manifest-path examples/sep41/rust/Cargo.toml --all -- --check
+          cargo "+$SDK_TOOLCHAIN" fmt --manifest-path examples/sep41/testnet/Cargo.toml --all -- --check
+          cargo "+$SDK_TOOLCHAIN" fmt --manifest-path examples/pace/rust/Cargo.toml --all -- --check
+          CARGO_TARGET_DIR="$PWD/target/parity/cargo" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path examples/pace/rust/Cargo.toml --locked --workspace -- -D warnings
+          CARGO_TARGET_DIR="$PWD/target/parity/cargo" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path examples/pace/rust/Cargo.toml --locked --workspace --no-default-features -- -D warnings
           cargo "+$SDK_TOOLCHAIN" fmt --manifest-path compiler/tests/parity/Cargo.toml --all -- --check
           cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/parity/Cargo.toml --locked --workspace -- -D warnings
           CARGO_TARGET_DIR="$PWD/target/parity/cargo" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --package 'example-*' -- -D warnings
-          CARGO_TARGET_DIR="$PWD/target/host" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --all-targets --features openzeppelin,stellar-examples,upgrades -- -D warnings
+          CARGO_TARGET_DIR="$PWD/target/host" cargo "+$SDK_TOOLCHAIN" clippy --manifest-path compiler/tests/host/Cargo.toml --locked --all-targets --features openzeppelin,stellar-examples,upgrades,integer-methods,conversion-methods,sdk-projects,ark-example -- -D warnings
 
   editor:
     name: VS Code extension and language server
@@ -103,7 +109,10 @@ jobs:
           npm ci --prefix editor --ignore-scripts
       - name: Require full native server line and function coverage
         working-directory: editor/server
-        run: cargo llvm-cov --locked --ignore-filename-regex '/compiler/src/' --fail-under-lines 100 --fail-under-functions 100
+        run: >-
+          cargo llvm-cov --locked --ignore-filename-regex '/compiler/src/'
+          --fail-under-lines 100 --fail-under-functions 100
+          --fail-uncovered-lines 0 --fail-uncovered-functions 0
       - name: Check the language server and build the VSIX
         working-directory: editor
         run: |
@@ -139,12 +148,15 @@ jobs:
   host:
     name: Host operations and upgrades
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - *checkout
       - *linux-tools
       - *sdk
-      - run: RUSTUP_TOOLCHAIN="$SDK_TOOLCHAIN" make test-host
+      - name: Compare SDK guests and check host operations
+        run: RUSTUP_TOOLCHAIN="$SDK_TOOLCHAIN" RATTLE_STORAGE_ORDER=1 make test-host
+      - name: Verify both Rattle emission modes against OpenZeppelin on the SDK host
+        run: make test-sep41
 
   parity:
     name: Rust and Rattle parity
@@ -154,7 +166,24 @@ jobs:
       - *checkout
       - *linux-tools
       - *sdk
+      - run: make test-sdk
+      - run: rustup component add --toolchain "$SDK_TOOLCHAIN" rust-docs
+      - run: make test-unicode
+      - run: make test-conversions
       - run: make test-parity
+      - run: python3 -B compiler/tests/parity/resources/report.py --suite parity --suite migration --suite pace --suite conversions --out target/resources/measurements
+      - run: python3 -B compiler/tests/parity/resources/uploads.py target/resources/measurements --out target/resources/installation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: reference-conversions
+          path: |
+            target/conversion-methods/*.tsv
+            target/conversion-methods/*.csv
+            target/conversion-methods/sha256.txt
+            target/conversion-methods/proofs/*/spec.json
+          if-no-files-found: error
+          retention-days: 14
+      # Keep the artifact root at target/parity for both replay runners.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: reference-parity
@@ -168,14 +197,50 @@ jobs:
             target/parity/migrated/source/**/*.rt
             target/parity/catalog.txt
             target/parity/public.txt
+            target/parity/core.tsv
+            target/parity/migrated/core.tsv
+            target/parity/alloc.tsv
+            target/parity/migrated/alloc.tsv
+            target/parity/surface.tsv
+            target/parity/migrated/surface.tsv
+            target/parity/trait-methods.tsv
+            target/parity/migrated/trait-methods.tsv
+            target/parity/legacy.tsv
+            target/parity/migrated/legacy.tsv
+            target/parity/legacy-surface.tsv
+            target/parity/migrated/legacy-surface.tsv
             target/parity/migrated/public.txt
             target/parity/sizes.csv
             target/parity/arguments.csv
             target/parity/shapes.csv
             target/parity/invocations.csv
+            target/parity/subcalls.csv
+            target/parity/costs.csv
             target/parity/sha256.txt
             target/parity/migrated/*.csv
             target/parity/migrated/sha256.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  integers:
+    name: Rust integer conformance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *linux-tools
+      - *sdk
+      - run: rustup component add --toolchain "$SDK_TOOLCHAIN" rust-docs
+      - run: make test-integers
+      - run: python3 -B compiler/tests/parity/resources/report.py --suite integers --out target/resources/measurements
+      - run: python3 -B compiler/tests/parity/resources/uploads.py target/resources/measurements --out target/resources/installation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: integer-conformance
+          path: |
+            target/integer-methods/cases.tsv
+            target/integer-methods/*.csv
+            target/integer-methods/sha256.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -188,14 +253,34 @@ jobs:
       - *linux-tools
       - *sdk
       - run: make test-stellar
+      - run: python3 -B compiler/tests/parity/resources/report.py --suite stellar --out target/resources/measurements
+      - run: python3 -B compiler/tests/parity/resources/uploads.py target/resources/measurements --out target/resources/installation
+      - run: make test-ark
+      - run: make test-sdk-workspace
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sdk-ark
+          path: |
+            target/stellar/ark/*.wasm
+            target/stellar/ark/budget.csv
+            target/stellar/ark/sha256.txt
+            target/stellar/ark/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: reference-stellar
           path: |
             target/stellar/latest/contracts
+            target/stellar/latest/verified.tsv
+            target/stellar/latest/proofs/*/model.rt
+            target/stellar/latest/proofs/*/spec.json
+            target/stellar/latest/proofs/*/*.smt2
+            target/stellar/latest/proofs/*/induction/*/*.smt2
             target/stellar/latest/rust/*.wasm
             target/stellar/latest/rattle/*.wasm
             target/stellar/latest/source/*.rt
+            target/stellar/latest/reviewed/*.rt
             target/stellar/latest/*.csv
             target/stellar/latest/sha256.txt
           if-no-files-found: error
@@ -382,6 +467,7 @@ jobs:
       - coverage
       - host
       - parity
+      - integers
       - stellar
       - openzeppelin
       - ports
@@ -404,7 +490,7 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key)  \(.value.result)"' <<< "$RESULTS"
           # Count job IDs, including one for the installation matrix. Fail if any result is missing.
-          jq -e 'length == 16 and all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
+          jq -e 'length == 17 and all(.[]; .result == "success")' <<< "$RESULTS" > /dev/null
 
   release:
     needs: [version, checks]

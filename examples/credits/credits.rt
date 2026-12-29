@@ -1,0 +1,250 @@
+#![dialect(Rust)]
+#![soroban]
+// Fixed issuance for a local workshop. The only way to destroy credits
+// after registration is a holder or an approved spender signing a burn.
+use soroban_sdk::{
+    assert_with_error, contract, contracterror, contractevent, contractimpl, contracttype,
+    token::TokenInterface, Address, Env, MuxedAddress, String,
+};
+
+#[contracttype]
+enum Key {
+    Balance(Address),
+    Limit((Address, Address)),
+    Expiry((Address, Address)),
+}
+
+#[contracterror]
+#[derive(Copy, Clone)]
+#[repr(u32)]
+pub enum CreditError {
+    Negative = 1,
+    Insufficient = 2,
+    Expired = 3,
+    OverLimit = 4,
+}
+
+#[contractevent(topics = ["mint"], data_format = "single-value")]
+pub struct Issued {
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+}
+
+#[contractevent(topics = ["approve"], data_format = "vec")]
+pub struct Approval {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub spender: Address,
+    pub amount: i128,
+    pub live_until_ledger: u32,
+}
+
+#[contractevent(topics = ["transfer"], data_format = "map")]
+pub struct Sent {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+    pub to_muxed_id: Option<u64>,
+}
+
+#[contractevent(topics = ["transfer"], data_format = "single-value")]
+pub struct Spent {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+}
+
+#[contractevent(topics = ["burn"], data_format = "single-value")]
+pub struct Burned {
+    #[topic]
+    pub from: Address,
+    pub amount: i128,
+}
+
+#[contract]
+pub struct Credits;
+
+#[contractimpl]
+impl Credits {
+    /// Issue the entire supply once, during registration.
+    pub fn __constructor(env: Env, to: Address, amount: i128)
+        reads { }
+        modifies { Balance[to] }
+        traps_if { amount < 0 }
+        ensures { Balance[to] == amount }
+        emits { Issued(to, amount) }
+    {
+        assert_with_error!(&env, amount >= 0, CreditError::Negative);
+        env.storage().persistent().set(&Key::Balance(to.clone()), &amount);
+        Issued { to, amount }.publish(&env);
+    }
+}
+
+fn debit(env: &Env, from: Address, amount: i128) {
+    assert_with_error!(env, amount >= 0, CreditError::Negative);
+    let key = Key::Balance(from);
+    let store = env.storage().persistent();
+    let balance: i128 = store.get(&key).unwrap_or(0);
+    assert_with_error!(env, balance >= amount, CreditError::Insufficient);
+    store.set(&key, &(balance - amount));
+}
+
+fn send(env: &Env, from: Address, to: Address, amount: i128) {
+    debit(env, from, amount);
+    // Read the destination after the debit, including for self-transfers.
+    let key = Key::Balance(to);
+    let store = env.storage().persistent();
+    let balance: i128 = store.get(&key).unwrap_or(0);
+    store.set(&key, &(balance + amount));
+}
+
+fn spend(env: &Env, from: Address, spender: Address, amount: i128) {
+    assert_with_error!(env, amount >= 0, CreditError::Negative);
+    let pair = (from, spender);
+    let store = env.storage().persistent();
+    let end: u32 = store.get(&Key::Expiry(pair.clone())).unwrap_or(0);
+    assert_with_error!(env, amount == 0 || end >= env.ledger().sequence(), CreditError::Expired);
+    let key = Key::Limit(pair);
+    let remaining: i128 = store.get(&key).unwrap_or(0);
+    assert_with_error!(env, amount <= remaining, CreditError::OverLimit);
+    store.set(&key, &(remaining - amount));
+}
+
+#[contractimpl]
+impl TokenInterface for Credits {
+    fn name(env: Env) -> String
+        reads { }
+        ensures { result == String::from_str(&env, "Workshop Credits") }
+    {
+        String::from_str(&env, "Workshop Credits")
+    }
+
+    fn symbol(env: Env) -> String
+        reads { }
+        ensures { result == String::from_str(&env, "WORK") }
+    {
+        String::from_str(&env, "WORK")
+    }
+
+    fn decimals(_env: Env) -> u32
+        reads { }
+        ensures { result == 0 }
+    {
+        0
+    }
+
+    fn balance(env: Env, id: Address) -> i128
+        reads { Balance[id] }
+        ensures { result == Balance[id] }
+    {
+        env.storage().persistent().get(&Key::Balance(id)).unwrap_or(0)
+    }
+
+    fn allowance(env: Env, from: Address, spender: Address) -> i128
+        reads { Limit[(from, spender)], Expiry[(from, spender)] }
+        ensures { result == if env.ledger().sequence() <= Expiry[(from, spender)] { Limit[(from, spender)] } else { 0 } }
+    {
+        let pair = (from, spender);
+        let store = env.storage().persistent();
+        let end: u32 = store.get(&Key::Expiry(pair.clone())).unwrap_or(0);
+        if end < env.ledger().sequence() {
+            0
+        } else {
+            store.get(&Key::Limit(pair)).unwrap_or(0)
+        }
+    }
+
+    fn approve(env: Env, from: Address, spender: Address, amount: i128, live_until_ledger: u32)
+        requires_auth { from }
+        reads { }
+        modifies { Limit[(from, spender)], Expiry[(from, spender)] }
+        traps_if { amount < 0 || (amount > 0 && live_until_ledger < env.ledger().sequence()) }
+        ensures { Limit[(from, spender)] == amount && Expiry[(from, spender)] == live_until_ledger }
+        emits { Approval(from, spender, amount, live_until_ledger) }
+    {
+        from.require_auth();
+        assert_with_error!(&env, amount >= 0, CreditError::Negative);
+        assert_with_error!(
+            &env, amount == 0 || live_until_ledger >= env.ledger().sequence(), CreditError::Expired
+        );
+        let pair = (from.clone(), spender.clone());
+        let store = env.storage().persistent();
+        store.set(&Key::Limit(pair.clone()), &amount);
+        store.set(&Key::Expiry(pair), &live_until_ledger);
+        Approval { from, spender, amount, live_until_ledger }.publish(&env);
+    }
+
+    fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128)
+        requires_auth { from }
+        reads { Balance[from], Balance[to.address()] }
+        modifies { Balance[from], Balance[to.address()] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        ensures { from == to.address() || Balance[from] == old(Balance[from]) - amount }
+        ensures { from == to.address() || Balance[to.address()] == old(Balance[to.address()]) + amount }
+        ensures { from != to.address() || Balance[from] == old(Balance[from]) }
+        ensures { Balance[from] >= 0 }
+        ensures { from == to.address() || Balance[from] + Balance[to.address()] == old(Balance[from]) + old(Balance[to.address()]) }
+        emits { Sent(from, to.address(), amount, to.id()) }
+    {
+        from.require_auth();
+        send(&env, from.clone(), to.address(), amount);
+        Sent { from, to: to.address(), amount, to_muxed_id: to.id() }.publish(&env);
+    }
+
+    fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128)
+        requires_auth { spender }
+        reads { Expiry[(from, spender)], Limit[(from, spender)], Balance[from], Balance[to] }
+        modifies { Limit[(from, spender)], Balance[from], Balance[to] }
+        traps_if { amount < 0 || amount > Balance[from] || amount > Limit[(from, spender)] }
+        traps_if { amount > 0 && Expiry[(from, spender)] < env.ledger().sequence() }
+        ensures { Limit[(from, spender)] == old(Limit[(from, spender)]) - amount }
+        ensures { from == to || Balance[from] == old(Balance[from]) - amount }
+        ensures { from == to || Balance[to] == old(Balance[to]) + amount }
+        ensures { from != to || Balance[from] == old(Balance[from]) }
+        ensures { Balance[from] >= 0 && Limit[(from, spender)] >= 0 }
+        ensures { from == to || Balance[from] + Balance[to] == old(Balance[from]) + old(Balance[to]) }
+        emits { Spent(from, to, amount) }
+    {
+        spender.require_auth();
+        spend(&env, from.clone(), spender, amount);
+        send(&env, from.clone(), to.clone(), amount);
+        Spent { from, to, amount }.publish(&env);
+    }
+
+    fn burn(env: Env, from: Address, amount: i128)
+        requires_auth { from }
+        reads { Balance[from] }
+        modifies { Balance[from] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        ensures { Balance[from] == old(Balance[from]) - amount }
+        ensures { Balance[from] >= 0 }
+        emits { Burned(from, amount) }
+    {
+        from.require_auth();
+        debit(&env, from.clone(), amount);
+        Burned { from, amount }.publish(&env);
+    }
+
+    fn burn_from(env: Env, spender: Address, from: Address, amount: i128)
+        requires_auth { spender }
+        reads { Expiry[(from, spender)], Limit[(from, spender)], Balance[from] }
+        modifies { Limit[(from, spender)], Balance[from] }
+        traps_if { amount < 0 || amount > Balance[from] || amount > Limit[(from, spender)] }
+        traps_if { amount > 0 && Expiry[(from, spender)] < env.ledger().sequence() }
+        ensures { Limit[(from, spender)] == old(Limit[(from, spender)]) - amount }
+        ensures { Balance[from] == old(Balance[from]) - amount }
+        ensures { Balance[from] >= 0 }
+        emits { Burned(from, amount) }
+    {
+        spender.require_auth();
+        spend(&env, from.clone(), spender, amount);
+        debit(&env, from.clone(), amount);
+        Burned { from, amount }.publish(&env);
+    }
+}

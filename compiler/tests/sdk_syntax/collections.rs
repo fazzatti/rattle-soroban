@@ -1,5 +1,102 @@
 use crate::{error, model};
 
+#[path = "byte_copy.rs"]
+mod byte_copy;
+
+#[path = "indexed_iterators.rs"]
+mod indexed_iterators;
+
+#[path = "vector_extend.rs"]
+mod vector_extend;
+
+#[test]
+fn local_collections_distinguish_sdk_maps_from_ordered_trees() {
+    model(
+        r#"
+        use alloc::collections::BTreeMap;
+        #[contractimpl] impl Test {
+            pub fn run(e:Env, n:u32) -> u32 reads{} ensures{result == n} {
+                let mut sdk = Map::<u32,u32>::new(&e);
+                let mut local = BTreeMap::<u32,u32>::new();
+                sdk.set(1, n);
+                local.insert(1, sdk.get(1).unwrap());
+                sdk.remove(1);
+                let old = local.remove(&1).unwrap();
+                assert!(sdk.is_empty() && local.is_empty());
+                old
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn local_collections_keep_an_erased_input_available_after_a_failed_downcast() {
+    model(
+        r#"
+        use alloc::boxed::Box;
+        use core::any::Any;
+        #[contracttype] pub struct Ticket { pub code: u32 }
+        #[contractimpl] impl Test {
+            pub fn unpack(v:u32) -> u32 reads{} ensures{result == v} {
+                let value:Box<dyn Any> = Box::new(v);
+                assert!(value.is::<u32>() && !value.is::<usize>());
+                let retry = value.downcast::<usize>().unwrap_err();
+                let code = *retry.downcast::<u32>().unwrap();
+                let ticket = Box::new(Ticket{code}) as Box<dyn Any>;
+                assert!(ticket.is::<Ticket>());
+                ticket.downcast::<Ticket>().unwrap().code
+            }
+            pub fn word(v:u32) -> u32 reads{} ensures{result == v} {
+                let value = Box::new(v as usize) as Box<dyn Any>;
+                let retry:Box<dyn Any> = value.downcast::<u32>().unwrap_err();
+                assert!(retry.is::<usize>());
+                *retry.downcast::<usize>().unwrap() as u32
+            }
+            pub fn claim(input:Ticket) -> u32 reads{} ensures{result == input.code} {
+                let value:Box<dyn Any> = Box::new(input);
+                let retry = value.downcast::<u32>().unwrap_err();
+                retry.downcast::<Ticket>().unwrap().code
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn local_collections_do_not_invent_an_erased_type_for_a_generic_helper() {
+    let err = error(
+        r#"
+        use alloc::boxed::Box;
+        use core::any::Any;
+        fn consume<T>(_item:T) -> bool { true }
+        #[contractimpl] impl Test {
+            pub fn run(v:u32) -> bool {
+                let value:Box<dyn Any> = Box::new(v);
+                consume(value)
+            }
+        }"#,
+    );
+    assert!(
+        err.contains("unsupported Soroban type") && err.contains("Any"),
+        "{err}"
+    );
+}
+
+#[test]
+fn local_collections_keep_erased_boxes_out_of_sdk_signatures() {
+    for method in [
+        "pub fn input(value:Box<dyn Any>)->bool { value.is::<u32>() }",
+        "pub fn output(n:u32)->Box<dyn Any> { Box::new(n) }",
+    ] {
+        let err = error(&format!(
+            "use alloc::boxed::Box; use core::any::Any; #[contractimpl] impl Test {{ {method} }}"
+        ));
+        assert!(
+            err.contains("unsupported Soroban type") && err.contains("Any"),
+            "{err}"
+        );
+    }
+}
+
 #[test]
 fn a_local_try_result_cannot_be_stored_as_a_guest_vector() {
     let err=error("#[contractimpl] impl Test { pub fn save(e:Env,v:Vec<u32>){ let n=v.try_first(); e.storage().instance().set(&1u32,&n); } }");
@@ -131,9 +228,9 @@ fn concatenation_requires_a_vector_of_vectors() {
 }
 
 #[test]
-fn using_a_nonliteral_copy_source_is_explicitly_rejected() {
+fn copy_from_slice_requires_rust_bytes_even_when_an_sdk_object_has_a_known_width() {
     let err=error("#[contractimpl] impl Test { pub fn copy(b:Bytes, x:BytesN<2>){let mut s=b; s.copy_from_slice(0,&x);} }");
-    assert!(err.contains("requires a byte literal"), "{err}");
+    assert!(err.contains("borrowed &[U8]"), "{err}");
 }
 
 #[test]
@@ -168,23 +265,39 @@ fn overwritten_bytes_and_the_gap_are_visible_to_proofs() {
 }
 
 #[test]
-fn converting_an_option_must_not_hide_an_ambiguous_void() {
-    let err =
-        error("#[contractimpl] impl Test {pub fn f(v:Vec<Val>)->bool {v.try_first().is_ok()}}");
-    assert!(err.contains("distinguishable"), "{err}");
+fn a_checked_dynamic_value_keeps_its_presence_independent_of_its_tag() {
+    model(
+        "#[contractimpl] impl Test {pub fn f(v:Vec<Val>)->bool
+        reads {} ensures {result == (v.len() > 0)}
+        {v.try_first().unwrap().is_some()}}",
+    );
 }
 
-#[test]
-fn an_extraction_error_has_no_payload_to_unwrap() {
-    let err =
-        error("#[contractimpl] impl Test {pub fn f(v:Vec<u32>){v.try_first().unwrap_err();}}");
-    assert!(err.contains("match Err(_)"), "{err}");
-}
+#[path = "recovery.rs"]
+mod recovery;
 
 #[test]
-fn a_conversion_error_cannot_be_used_as_a_guest_value() {
-    let err=error("#[contractimpl] impl Test {pub fn f(v:Vec<u32>)->bool {match v.try_first(){Ok(x)=>true, Err(e)=>false}}}");
-    assert!(err.contains("use Err(_)"), "{err}");
+fn an_opaque_allocation_error_cannot_be_unwrapped_or_retyped() {
+    for (tail, reason) in [
+        ("let _ = r.unwrap_err();", "match Err(_)"),
+        (
+            "if let Err(e) = r { let _ = Error::from(e); }",
+            "use Err(_)",
+        ),
+        ("let _: Result<(), ConversionError> = r;", "expected"),
+    ] {
+        let msg = error(&format!(
+            r#"use alloc::vec::Vec as Buffer;
+            #[contractimpl] impl Test {{
+                pub fn check(n: u32) {{
+                    let mut values = Buffer::from([n]);
+                    let r = values.try_reserve(n as usize);
+                    {tail}
+                }}
+            }}"#
+        ));
+        assert!(msg.contains(reason), "{tail} {msg}");
+    }
 }
 
 #[test]
@@ -272,4 +385,74 @@ fn sparse_record_lookup_requires_symbol_keys_even_when_all_fields_are_optional()
         err.contains("guard") || err.contains("precondition"),
         "{err}"
     );
+}
+
+#[test]
+fn conversion_errors_can_be_mapped_and_vector_insertion_remains_an_sdk_call() {
+    model(
+        "#[contractimpl] impl Test { pub fn f(mut a:Vec<u32>)->bool reads {} {
+        let _out=a.insert(0,7);
+        a.try_first().map_err(|_|1u32).is_ok()
+    } }",
+    );
+}
+
+#[test]
+fn mutating_sdk_methods_respect_exclusive_local_borrows() {
+    for body in [
+        "let mut b=[0u8;2];let r=&mut b; bytes.copy_into_slice(&mut b);r[0]=1;",
+        "let mut n=0u64;let r=&mut n; e.prng().fill(&mut n); *r=0;",
+    ] {
+        let msg = error(&format!(
+            "#[contractimpl] impl Test {{ pub fn update(e:Env,bytes:Bytes){{ {body} }} }}"
+        ));
+        assert!(msg.contains("already mutably borrowed"), "{body}: {msg}");
+    }
+    assert!(error("#[contractimpl] impl Test {pub fn temp()->u32 reads {} { let n=Some(1u32).insert(2); *n }}").contains("unsupported unary"));
+}
+
+#[test]
+fn array_entries_need_two_fields_and_sdk_representations() {
+    for (items, expect) in [
+        ("[1u32,2]", "array of (key, value)"),
+        ("[(1u32,2u32,3u32)]", "map entry expects 2"),
+        ("[(1u8,2u32)]", "local"),
+    ] {
+        let msg=error(&format!("#[contractimpl] impl Test{{pub fn run(e:Env){{let items={items}; let _=Map::from_array(&e,items);}}}}"));
+        assert!(msg.contains(expect), "{msg}");
+    }
+}
+
+#[test]
+fn an_explicit_shared_reference_cannot_mutate_the_collection() {
+    let msg =
+        error("#[contractimpl] impl Test{pub fn run(v:Vec<u32>)->Option<u32>{ (&v).pop_front() }}");
+    assert!(
+        msg.contains("bind the collection to a mutable local"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn an_explicit_mutable_reference_updates_the_original() {
+    model("#[contractimpl] impl Test {pub fn run(v:Vec<u32>)->Vec<u32> reads{} ensures{result.len()==v.len()+1} { let mut copy=v; (&mut copy).push_back(7);copy }}");
+}
+
+#[test]
+fn sdk_iteration_counts_convertible_u32_and_u64_payloads_only() {
+    for ty in ["u32", "u64"] {
+        model(&format!(
+            r#"#[contractimpl] impl Test {{
+            pub fn accepted(xs:Vec<{ty}>) -> u32
+                reads {{}}
+                requires {{xs.len() <= 4}}
+                ensures {{ result <= 4 }}
+            {{
+                assert!(xs.len() <= 4);
+                let n=#[bounded(4)] xs.try_iter().filter_map(|r| r.ok()).count();
+                n as u32
+            }}
+        }}"#
+        ));
+    }
 }

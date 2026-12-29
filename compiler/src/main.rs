@@ -1,10 +1,13 @@
 mod migration;
 mod prover;
+mod rust_lints;
+mod sdk;
 
 use rattle_soroban::{
-    compile, compile_function, compile_unverified,
+    compile, compile_for, compile_function, compile_unverified,
     report::{self, Report},
     verifier::{digest, verify_with_report, Contract},
+    OptimizationGoal,
 };
 
 use std::{
@@ -19,14 +22,24 @@ type BuildResult<T> = Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "Rattle Soroban
 
   rattle-soroban migrate [file.rs | Cargo.toml | directory] [--out <dir>] [--dry-run]
-  rattle-soroban build <file.rt> [--unverified] [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
+    [--package <name>] [--features <list>] [--no-default-features | --all-features]
+  rattle-soroban build <file.rt> [--optimize-for cpu|memory] [--unverified]
+    [--smt-dir <dir>] [-o <file.wasm>] [--verbose]
+  rattle-soroban build-sdk <Cargo.toml> --unverified [--package <name>] [--features <list>]
+    [--no-default-features | --all-features] [--profile <name>] [--expect-spec <file.wasm>]
+    [-o <file.wasm>] [--verbose]
+  rattle-soroban inspect-sdk <file.wasm> [--expect-spec <file.wasm>] [--verbose]
   rattle-soroban verify <file.rt> [--function <name> | --smt-dir <dir>] [--verbose]
   rattle-soroban verify <spec.json> <file.wasm> [--smt-dir <dir>] [--verbose]
   rattle-soroban client <file.wasm> [--name Client]
   rattle-soroban interface <file.wasm> [--name Interface]
 
   Migrate copies supported Rust SDK source into a new rattle/ directory.
+  Build-sdk runs Stellar CLI and Cargo on trusted projects with a locked dependency graph.
+  Inspect-sdk checks protocol metadata, host imports and the published function table.
+  --expect-spec     Require identical decoded SDK declarations in the reference Wasm
   Build checks the Rattle model and final Wasm by default.
+  --optimize-for    Typed Soroban builds default to cpu. Memory can defer a 64 KiB page.
   Verify checks source and Wasm without writing the module.
   With a saved spec and Wasm, verify rechecks the Wasm only.
   --version         Show the compiler version
@@ -50,6 +63,11 @@ fn main() -> ExitCode {
             migration::run(args),
             "Migration stopped. Rust sources were left untouched.",
         ),
+        Some("build-sdk") => (
+            sdk::run(args, true),
+            "SDK build stopped. No new output published.",
+        ),
+        Some("inspect-sdk") => (sdk::run(args, false), "SDK inspection failed."),
         Some("build") => (build(args, false), "Build failed. No new Wasm written."),
         Some("verify")
             if args
@@ -128,12 +146,20 @@ fn verify(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
 fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResult<()> {
     let mut source = None;
     let mut verification = None;
+    let mut goal = None;
     let mut target = None;
     let mut output = None;
     let mut smt = None;
     let mut report = Report::default();
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--optimize-for" if !check_only && goal.is_none() => {
+                goal = Some(match args.next().as_deref() {
+                    Some("cpu") => OptimizationGoal::Cpu,
+                    Some("memory") => OptimizationGoal::Memory,
+                    _ => return Err("Choose cpu or memory after --optimize-for.".into()),
+                });
+            }
             "--function" if !check_only => {
                 return Err(
                     "Use verify <file.rt> --function <name>. A build checks the whole contract."
@@ -196,8 +222,21 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
     }
     let source_text = fs::read_to_string(&source)
         .map_err(|err| format!("Cannot read {}. {err}", source.display()))?;
+    let file = source.canonicalize()?;
+    let root = file.parent().unwrap();
+    let (source_text, dependencies) =
+        rattle_soroban::embed_contract_files(source_text, root, root)?;
+    if !check_only
+        && output
+            .canonicalize()
+            .is_ok_and(|p| dependencies.contains(&p))
+    {
+        return Err("Choose an output other than an imported Wasm file.".into());
+    }
     let compilation = if let Some(name) = &target {
         compile_function(&source_text, name)
+    } else if let Some(goal) = goal {
+        compile_for(&source_text, verify, goal)
     } else if verify {
         compile(&source_text, true)
     } else {
@@ -281,8 +320,7 @@ fn build(mut args: impl Iterator<Item = String>, check_only: bool) -> BuildResul
     Ok(())
 }
 
-fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
-    fs::write(dir.join("input.wasm"), wasm)?;
+fn stellar() -> BuildResult<Command> {
     let bundled = env::current_exe()?
         .canonicalize()?
         .with_file_name("stellar");
@@ -291,7 +329,12 @@ fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
     } else {
         PathBuf::from("stellar")
     };
-    let build = Command::new(optimizer)
+    Ok(Command::new(optimizer))
+}
+
+fn optimize(dir: &Path, wasm: &[u8]) -> BuildResult<Vec<u8>> {
+    fs::write(dir.join("input.wasm"), wasm)?;
+    let build = stellar()?
         .args([
             "contract",
             "optimize",

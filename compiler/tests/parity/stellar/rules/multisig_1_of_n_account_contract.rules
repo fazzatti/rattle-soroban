@@ -1,0 +1,9 @@
+fn __constructor
+reads {}
+modifies { for i in 0..signers.len() { instance[DataKey::Signer(signers.get_unchecked(i))] } }
+ensures { for i in 0..signers.len() { instance[DataKey::Signer(signers.get_unchecked(i))].is_some() } }
+
+fn __check_auth
+reads { instance[DataKey::Signer(signature.public_key)] }
+traps_if { instance[DataKey::Signer(signature.public_key)].is_none() }
+validates { env.crypto().ed25519_verify(&signature.public_key, &signature_payload.clone().into(), &signature.signature) }

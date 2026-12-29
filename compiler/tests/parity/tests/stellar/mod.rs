@@ -1,5 +1,6 @@
 //! These contracts come from the pinned Stellar examples. Each pair uses
-//! one untouched Rust source and its unverified, mechanically migrated port.
+//! one untouched Rust source and its mechanical port. The runner checks
+//! identical Wasm for every port with a required verified build.
 use super::{artifacts, metrics, Guest, Pair};
 use soroban_sdk::{testutils::Address as _, token, Address, Env};
 use std::{fs, path::PathBuf};
@@ -7,7 +8,11 @@ use std::{fs, path::PathBuf};
 mod account;
 mod assets;
 mod basics;
+mod ethereum;
+mod lifecycle;
+mod ttl;
 mod types;
+mod verifier;
 
 fn record_auth(p: &Pair) {
     p.env().mock_all_auths();
@@ -40,7 +45,7 @@ fn deploy<T: std::fmt::Debug + PartialEq>(
 fn every_export_matches() {
     let root = artifacts();
     let contracts = fs::read_to_string(root.join("contracts")).unwrap();
-    assert_eq!(contracts.lines().count(), 14, "review the pinned suite");
+    assert_eq!(contracts.lines().count(), 40, "review the pinned suite");
     let mut inventory = metrics::Inventory::default();
     for project in contracts.lines() {
         inventory.reference(&project.replace('-', "_"));

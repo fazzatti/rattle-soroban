@@ -1,6 +1,16 @@
 // Some supported Rust methods have signatures but no doc comment. These
 // are editor descriptions, kept separate from the generated rustdoc text.
 export const descriptions = {
+  'Env.crypto_hazmat': 'Get the low-level cryptography service. Prefer `Env::crypto` for standard operations.',
+  'Val.from_void': 'Construct a Soroban void value.',
+  'Val.from_bool': 'Encode the boolean as a tagged Soroban value.',
+  'Val.from_u32': 'Encode an unsigned 32-bit integer as a Soroban `U32Val`.',
+  'Val.from_i32': 'Encode a signed 32-bit integer as a Soroban `I32Val`.',
+  'Val.from_payload': 'Wrap the raw 64-bit representation. This operation does not validate the tag or body.',
+  'Val.get_payload': 'Read the full 64-bit representation, including the value tag.',
+  'Val.get_tag': 'Read the type tag of this Soroban value.',
+  'Val.shallow_eq': 'Compare the raw bits. For object handles this does not compare the objects’ contents.',
+  'Val.is_object': 'Check whether the tag identifies a host object.',
   env: 'Borrow the `Env` associated with this value.',
   as_val: 'Borrow the underlying Soroban `Val` without consuming the value.',
   to_val: 'Get the underlying Soroban `Val` by value.',

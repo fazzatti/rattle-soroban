@@ -7,7 +7,7 @@ pub struct Dictionary;
 #[contractimpl]
 impl Dictionary {
     pub fn construct(e: Env, n: i32) -> (Map<u32, i32>, Vec<u32>, Vec<i32>) {
-        let mut m = Map::from_array(&e, [(4u32, 1i32), (2u32, n), (4u32, n)]);
+        let mut m = Map::from_array::<3>(&e, [(4u32, 1i32), (2u32, n), (4u32, n)]);
         m.set(3, -2);
         (m.clone(), m.keys(), m.values())
     }

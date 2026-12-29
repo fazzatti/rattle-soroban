@@ -11,7 +11,7 @@ impl Relay {
     }
 
     pub fn typed(e: Env, target: Address, method: Symbol, args: Vec<Val>) -> u32 {
-        e.invoke_contract::<u32>(&target, &method, args)
+        Env::invoke_contract::<u32>(&e, &target, &method, args)
     }
 
     pub fn attempted(e: Env, target: Address, method: Symbol, args: Vec<Val>) -> bool {
@@ -20,7 +20,7 @@ impl Relay {
     }
 
     pub fn classify(e: Env, target: Address, method: Symbol, args: Vec<Val>) -> u32 {
-        let call = e.try_invoke_contract::<u32, Error>(&target, &method, args);
+        let call = Env::try_invoke_contract::<u32, Error>(&e, &target, &method, args);
         match call {
             Ok(converted) => converted.unwrap_or(11),
             Err(_) => 12,

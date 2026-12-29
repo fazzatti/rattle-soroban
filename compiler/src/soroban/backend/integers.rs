@@ -1,5 +1,5 @@
-//! Soroban integers can be immediate or objects. Internally the adapters
-//! expand both representations into low-word-first, sign-extended 256 bits.
+//! Soroban integers can be immediate or objects. Casts can expand either
+//! representation into low-word-first, sign-extended 256 bits.
 //! Checked conversions validate every high bit. Rust casts and shifts keep
 //! the low destination word(s).
 use super::*;
@@ -69,7 +69,7 @@ impl Body<'_> {
             s.parse().unwrap()
         };
         let n = wide.as_i64();
-        if width == 32 {
+        if width <= 32 {
             self.ops(&[K((n << 32) | ty.tag().unwrap())]);
         } else if (signed && (wide.as_i256() << 200u32) >> 200u32 == wide.as_i256())
             || (!signed && wide < (ethnum::U256::ONE << 56u32))
@@ -93,7 +93,7 @@ impl Body<'_> {
 
     // Host-wide arithmetic and explicit conversions only. Local primitive
     // operations can request just the limbs they need.
-    fn words(&mut self, id: u32, ty: &Ty) -> Words {
+    pub(super) fn words(&mut self, id: u32, ty: &Ty) -> Words {
         let (width, signed) = ty.integer().unwrap();
         let n = width.div_ceil(64) as usize;
         let mut words = [0; 4];
@@ -105,7 +105,7 @@ impl Body<'_> {
                     self.ops(&[S(dst)]);
                 }
                 dst
-            } else if width == 32 {
+            } else if width <= 32 {
                 let dst = self.temp();
                 self.ops(&[
                     G(id),
@@ -145,12 +145,12 @@ impl Body<'_> {
             self.ops(&[G(high), I::I64Ne]);
             self.trap_if();
         }
-        if bits == 32 {
+        if bits <= 32 {
             self.ops(&[
                 G(words[0]),
-                K(32),
+                K(i64::from(64 - bits)),
                 I::I64Shl,
-                K(32),
+                K(i64::from(64 - bits)),
                 if signed { I::I64ShrS } else { I::I64ShrU },
                 G(words[0]),
                 I::I64Ne,
@@ -161,25 +161,103 @@ impl Body<'_> {
     }
 
     fn truncate(&mut self, words: Words, dst: &Ty) {
-        if dst.integer().unwrap().0 == 32 {
-            self.ops(&[
-                G(words[0]),
-                K(32),
-                I::I64Shl,
-                K(dst.tag().unwrap()),
-                I::I64Or,
-            ]);
+        if dst.integer().unwrap().0 <= 32 {
+            self.encode_small(words[0], dst);
         } else {
             self.encode_words(&words, dst);
         }
     }
 
+    // Sub-word integers travel as a 32-bit payload followed by a tag.
+    // Match the full signed/unsigned 32-bit carrier, even when an inner
+    // operation produces a value whose declared width is smaller.
+    fn small_conversion(&mut self, source: &Ty, ty: &Ty, checked: bool) -> bool {
+        let (from, negative) = source.integer().unwrap();
+        let (bits, signed) = ty.integer().unwrap();
+        if from > 32 {
+            return false;
+        }
+        if bits > 32 {
+            // The whole 32-bit carrier fits inside a wide 56-bit Val.
+            // A signed-to-unsigned Rust cast can wrap and require an
+            // object. Preserve that path even with a small input.
+            if negative && !signed {
+                if !checked {
+                    return false;
+                }
+                self.ops(&[G(0), K(0), I::I64LtS]);
+                self.trap_if();
+            }
+            self.ops(&[
+                G(0),
+                K(32),
+                if negative { I::I64ShrS } else { I::I64ShrU },
+                K(8),
+                I::I64Shl,
+                K(ty.tag().unwrap()),
+                I::I64Or,
+            ]);
+            return true;
+        }
+        if checked {
+            // Different signedness admits only the nonnegative overlap.
+            // For a signed interval bias MIN to zero. The unsigned
+            // comparison covers the whole low half, including tag bits.
+            let width = match (negative, signed) {
+                (false, true) => bits - 1,
+                (true, false) => bits.min(31),
+                _ => bits,
+            };
+            if width < 32 {
+                self.ops(&[G(0)]);
+                if negative && signed {
+                    self.ops(&[K(1i64 << (bits + 31)), I::I64Add]);
+                }
+                self.ops(&[K(1i64 << (width + 32)), I::I64GeU]);
+                self.trap_if();
+            }
+        }
+
+        // A checked value already fits. Rust 'as' keeps the destination
+        // bits, sign extending narrow signed values before retagging.
+        self.ops(&[G(0)]);
+        let mut mask = !0xffff_ffffi64;
+        if !checked && bits < 32 {
+            let k = i64::from(32 - bits);
+            if signed {
+                // Move the selected sign bit to bit 63, sign extend to
+                // an untagged word and repack. The extra right shift
+                // discards all 32 tag and minor bits without a wide mask.
+                self.ops(&[
+                    K(k),
+                    I::I64Shl,
+                    K(32 + k),
+                    I::I64ShrS,
+                    K(32),
+                    I::I64Shl,
+                    K(ty.tag().unwrap()),
+                    I::I64Or,
+                ]);
+                return true;
+            }
+            mask = ((1i64 << bits) - 1) << 32;
+        }
+        self.ops(&[K(mask), I::I64And, K(ty.tag().unwrap()), I::I64Or]);
+        true
+    }
+
     pub(super) fn int_cast(&mut self, source: &Ty, ty: &Ty) {
+        if self.small_conversion(source, ty, false) {
+            return;
+        }
         let words = self.words(0, source);
         self.truncate(words, ty);
     }
 
     pub(super) fn convert_number(&mut self, source: &Ty, ty: &Ty) {
+        if self.small_conversion(source, ty, true) {
+            return;
+        }
         let words = self.words(0, source);
         self.pack(words, source.integer().unwrap().1, ty);
     }
@@ -199,8 +277,68 @@ impl Body<'_> {
         }
     }
 
-    fn compare(&mut self, op: &str, signed: bool) {
-        let cmp = || match op {
+    // SymbolSmall is right aligned. Its six-bit alphabet starts with '_',
+    // whereas the SDK compares decoded characters (0..9, A..Z, _, a..z).
+    // Read the body from the end, building a left-aligned 54-bit key
+    // with zero padding so a proper prefix sorts first.
+    fn small_symbol_key(&mut self, operand: u32, ordered: bool) -> u32 {
+        let [bits, rank, k] = std::array::from_fn(|_| self.temp());
+        self.ops(&[
+            G(operand),
+            K(8),
+            I::I64ShrU,
+            S(bits),
+            I::Loop(Block::Empty),
+            G(bits),
+            K(63),
+            I::I64And,
+            I::LocalTee(k),
+            I::I32WrapI64,
+            I::If(Block::Empty),
+        ]);
+        // The ordering weights permute the nonzero codes. Equality only
+        // requires the codes themselves, still skipping every zero group.
+        if ordered {
+            self.ops(&[
+                K(37),
+                G(k),
+                G(k),
+                K(38),
+                I::I64LtU,
+                I::I64ExtendI32U,
+                I::I64Sub,
+                G(k),
+                K(1),
+                I::I64Eq,
+                I::Select,
+            ]);
+        } else {
+            self.ops(&[G(k)]);
+        }
+        self.ops(&[
+            K(48),
+            I::I64Shl,
+            G(rank),
+            K(6),
+            I::I64ShrU,
+            I::I64Or,
+            S(rank),
+            I::End,
+            G(bits),
+            K(6),
+            I::I64ShrU,
+            I::LocalTee(bits),
+            I::I64Eqz,
+            I::I32Eqz,
+            I::BrIf(0),
+            I::End,
+        ]);
+        rank
+    }
+
+    pub(super) fn word_comparison(op: &str, ty: &Ty) -> I<'static> {
+        let signed = ty.integer().is_some_and(|(_, s)| s);
+        match op {
             "==" => I::I64Eq,
             "!=" => I::I64Ne,
             "<" if !signed => I::I64LtU,
@@ -211,7 +349,30 @@ impl Body<'_> {
             "<=" => I::I64LeS,
             ">" => I::I64GtS,
             _ => I::I64GeS,
-        };
+        }
+    }
+    fn compare(&mut self, op: &str, ty: &Ty) {
+        let cmp = || Self::word_comparison(op, ty);
+        // These types have no object form. Their canonical tag is constant
+        // for both operands (or the entire boolean word is 0/1).
+        if matches!(
+            ty,
+            Ty::U8
+                | Ty::I8
+                | Ty::U16
+                | Ty::I16
+                | Ty::U32
+                | Ty::I32
+                | Ty::Char
+                | Ty::Ordering
+                | Ty::DisjointError
+                | Ty::Bool
+                | Ty::Void
+        ) || ty.parse_tag()
+        {
+            self.ops(&[G(0), G(1), cmp(), I::I64ExtendI32U]);
+            return;
+        }
         self.ops(&[
             G(0),
             G(1),
@@ -220,8 +381,19 @@ impl Body<'_> {
             I::I64And,
             I::I64Eqz,
             I::If(Block::Result(I64)),
-            G(0),
-            G(1),
+        ]);
+        let (left, right) = if *ty == Ty::Symbol {
+            let ordered = !matches!(op, "==" | "!=");
+            (
+                self.small_symbol_key(0, ordered),
+                self.small_symbol_key(1, ordered),
+            )
+        } else {
+            (0, 1)
+        };
+        self.ops(&[
+            G(left),
+            G(right),
             cmp(),
             I::I64ExtendI32U,
             I::Else,
@@ -242,42 +414,59 @@ impl Body<'_> {
     pub(super) fn arithmetic(&mut self, op: &str, ty: &Ty) {
         let (width, signed) = ty.integer().unwrap_or((0, false));
         if matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=") {
-            return self.compare(op, signed);
+            return self.compare(op, ty);
         }
         if matches!(op, "min" | "max") {
             // Keep the original tagged value, including object-backed words.
             self.ops(&[G(0), G(1)]);
-            self.compare(if op == "min" { "<" } else { ">" }, signed);
+            // Ord::min takes the first equal operand, max takes the last.
+            // Equal SDK objects may have distinct relative handles.
+            self.compare(if op == "min" { "<=" } else { ">" }, ty);
             self.ops(&[I::I32WrapI64, I::Select]);
             return;
+        }
+        if matches!(op, "midpoint" | "abs_diff") {
+            return self.distance(ty, op == "midpoint");
         }
         if matches!(op, "pow" | "wrapping_pow") {
             return self.power(ty, op == "wrapping_pow");
         }
         let wrapping = op.starts_with("wrapping_");
+        let saturating = op.starts_with("saturating_");
         let op = match op {
-            "wrapping_add" => "+",
-            "wrapping_sub" => "-",
-            "wrapping_mul" => "*",
+            "wrapping_add" | "saturating_add" => "+",
+            "wrapping_sub" | "saturating_sub" => "-",
+            "wrapping_mul" | "saturating_mul" => "*",
             _ => op,
         };
-        if width == 32 {
+        if saturating && width <= 32 {
+            return self.clamp_small(op, ty, width, signed);
+        }
+        if width <= 32 {
             return self.word32(op, ty, signed, wrapping);
         }
+        if saturating && op == "*" {
+            return self.saturating_product(ty, None);
+        }
         if width == 64 {
-            return self.word64(op, ty, signed, wrapping);
+            return self.word64(op, ty, signed, wrapping, saturating);
         }
         if width == 128 && op == "*" {
             return self.multiply128(ty, signed, wrapping);
         }
         if width == 128 && matches!(op, "+" | "-" | "<<" | ">>" | "&" | "|" | "^") {
-            return self.word128(op, ty, signed, wrapping);
+            return self.word128(op, ty, signed, wrapping, saturating);
         }
+        if width == 128 {
+            debug_assert!(matches!(op, "/" | "%" | "rem_euclid"));
+            return self.division128(op, ty);
+        }
+        debug_assert_eq!(width, 256);
         let prefix = if signed { "i256" } else { "u256" };
-        if width == 256 && !matches!(op, "&" | "|" | "^") {
-            // SDK wide methods pass their Vals straight to the host. Keep
-            // its specific arithmetic error on invalid arguments. Only
-            // checked division and shifts have guest-side preconditions.
+        if !matches!(op, "&" | "|" | "^") {
+            // A representable result can return directly. On a miss pass
+            // the original Vals through the unmodified SDK error path.
+            self.wide_immediate(op, ty, signed);
             if self.optional {
                 if matches!(op, "<<" | ">>") {
                     self.ops(&[G(1), K(32), I::I64ShrU, K(256), I::I64GeU]);
@@ -285,7 +474,7 @@ impl Body<'_> {
                 } else if matches!(op, "/" | "%" | "rem_euclid") {
                     let x = self.words(0, ty);
                     let y = self.words(1, ty);
-                    self.check_division(x, y, 3, signed);
+                    self.check_division(x, y, signed);
                 }
             }
             let method = match op {
@@ -308,53 +497,24 @@ impl Body<'_> {
 
         let x = self.words(0, ty);
         let y = self.words(1, ty);
-        if matches!(op, "&" | "|" | "^") {
-            for (a, b) in x.into_iter().zip(y) {
-                self.ops(&[
-                    G(a),
-                    G(b),
-                    match op {
-                        "&" => I::I64And,
-                        "|" => I::I64Or,
-                        _ => I::I64Xor,
-                    },
-                    S(a),
-                ]);
-            }
-            return self.pack(x, signed, ty);
-        }
 
-        // Primitive i128 and u128 divide in widened host words. Rust traps
-        // in the guest on a zero divisor or signed MIN / -1. Check first,
-        // including for the remainder where a result of zero would fit.
-        self.check_division(x, y, 1, signed);
-        let wide = if signed { Ty::I256 } else { Ty::U256 };
-        if op == "%" && signed {
-            // Rust's % follows the dividend. The host provides Euclidean
-            // remainder, so derive the signed remainder from the quotient.
-            self.object(x, &wide);
-            self.object(x, &wide);
-            self.object(y, &wide);
-            self.host("i256_div");
-            self.object(y, &wide);
-            self.host("i256_mul");
-            self.host("i256_sub");
-        } else {
-            self.object(x, &wide);
-            self.object(y, &wide);
-            let method = if op == "/" { "div" } else { "rem_euclid" };
-            self.host(&format!("{prefix}_{method}"));
+        for (a, b) in x.into_iter().zip(y) {
+            self.ops(&[
+                G(a),
+                G(b),
+                match op {
+                    "&" => I::I64And,
+                    "|" => I::I64Or,
+                    _ => I::I64Xor,
+                },
+                S(a),
+            ]);
         }
-        let v = self.temp();
-        self.ops(&[S(v)]);
-        // The checks above exclude the sole out-of-range quotient. Both
-        // kinds of remainder fit in the original type.
-        let low = self.limb(v, &wide, 0);
-        let high = self.limb(v, &wide, 1);
-        self.encode_words(&[low, high], ty);
+        self.pack(x, signed, ty);
     }
 
-    fn check_division(&mut self, x: Words, y: Words, high: usize, signed: bool) {
+    fn check_division(&mut self, x: Words, y: Words, signed: bool) {
+        let high = x.len() - 1;
         self.ops(&[G(y[0])]);
         for &word in &y[1..=high] {
             self.ops(&[G(word), I::I64Or]);
@@ -375,10 +535,111 @@ impl Body<'_> {
 }
 
 impl Body<'_> {
+    // Keep the operands on the Wasm stack. Both 32-bit inputs, including
+    // the full unsigned product, fit in a single 64-bit computation.
+    fn scalar_pair(&mut self, op: &str, ty: &Ty, wrapping: bool) {
+        let (bits, signed) = ty.integer().unwrap();
+        let operator = match op {
+            "+" => I::I64Add,
+            "-" => I::I64Sub,
+            "*" => I::I64Mul,
+            "&" => I::I64And,
+            "|" => I::I64Or,
+            _ => I::I64Xor,
+        };
+        let logical = matches!(op, "&" | "|" | "^");
+        let shr = if signed { I::I64ShrS } else { I::I64ShrU };
+        if bits == 32 && (logical || wrapping) {
+            // The high half of a bitwise operation is independent of
+            // the tag and minor bits. For sums and differences, clearing
+            // the second low half prevents a carry or borrow. For a
+            // product shift only the first operand down. Its partner
+            // retains the factor 2^32, leaving the low half zero.
+            let high = K(!i64::from(u32::MAX));
+            self.ops(&[G(0)]);
+            if op == "*" {
+                self.ops(&[K(32), I::I64ShrU]);
+            }
+            self.ops(&[G(1)]);
+            if !logical {
+                self.ops(&[high.clone(), I::I64And]);
+            }
+            self.ops(&[operator]);
+            if op != "*" {
+                self.ops(&[high, I::I64And]);
+            }
+            self.ops(&[K(ty.tag().unwrap()), I::I64Or]);
+            return;
+        }
+        self.ops(&[G(0), K(32), shr.clone(), G(1), K(32), shr, operator]);
+        if !logical && !wrapping {
+            let result = self.temp();
+            self.ops(&[S(result)]);
+            if op == "-" && bits == 32 && !signed {
+                // The difference of two zero-extended u32s lies in
+                // [-u32::MAX, u32::MAX]. Only a negative result fails.
+                self.ops(&[G(result), K(0), I::I64LtS]);
+                self.trap_if();
+            } else {
+                self.check_small(result, bits, signed);
+            }
+            // The successful result fits its destination, including a
+            // sign-extended narrow temporary. Do not narrow it twice.
+            self.ops(&[G(result), K(32), I::I64Shl, K(ty.tag().unwrap()), I::I64Or]);
+        } else {
+            self.encode_stack(ty);
+        }
+    }
+
+    // Signed arithmetic fits exactly in i64. Unsigned addition and
+    // multiplication fit in u64. An unsigned difference fits in i64.
+    fn clamp_small(&mut self, op: &str, ty: &Ty, bits: u32, signed: bool) {
+        let result = self.temp();
+        let shr = if signed { I::I64ShrS } else { I::I64ShrU };
+        self.ops(&[
+            G(0),
+            K(32),
+            shr.clone(),
+            G(1),
+            K(32),
+            shr,
+            match op {
+                "+" => I::I64Add,
+                "-" => I::I64Sub,
+                _ => I::I64Mul,
+            },
+            S(result),
+        ]);
+        if signed || op == "-" {
+            let min = if signed { -(1i64 << (bits - 1)) } else { 0 };
+            self.ops(&[K(min), G(result), G(result), K(min), I::I64LtS, I::Select]);
+            if signed {
+                self.ops(&[S(result)]);
+            }
+        }
+        if signed || op != "-" {
+            let max = (1i64 << (bits - u32::from(signed))) - 1;
+            self.ops(&[
+                K(max),
+                G(result),
+                G(result),
+                K(max),
+                if signed { I::I64GtS } else { I::I64GtU },
+                I::Select,
+            ]);
+        }
+        // Clamping already established the width, including the sign.
+        self.ops(&[K(32), I::I64Shl, K(ty.tag().unwrap()), I::I64Or]);
+    }
+
     // Two 32-bit operands (including their product) fit in one Wasm i64.
     // Keeping this path in the VM avoids allocating 256-bit host objects for
     // common counters, indexes, shifts and loop bounds.
     fn word32(&mut self, op: &str, ty: &Ty, signed: bool, wrapping: bool) {
+        if matches!(op, "+" | "-" | "*" | "&" | "|" | "^") {
+            return self.scalar_pair(op, ty, wrapping);
+        }
+        let bits = ty.integer().unwrap().0;
         let a = self.temp();
         let b = self.temp();
         let shift = matches!(op, "<<" | ">>");
@@ -394,7 +655,7 @@ impl Body<'_> {
             S(b),
         ]);
         if shift {
-            self.ops(&[G(b), K(32), I::I64GeU]);
+            self.ops(&[G(b), K(bits.into()), I::I64GeU]);
             self.trap_if();
         }
         if matches!(op, "/" | "%" | "rem_euclid") {
@@ -403,7 +664,7 @@ impl Body<'_> {
             if signed {
                 self.ops(&[
                     G(a),
-                    K(i32::MIN.into()),
+                    K(-(1i64 << (bits - 1))),
                     I::I64Eq,
                     G(b),
                     K(-1),
@@ -417,33 +678,57 @@ impl Body<'_> {
             G(a),
             G(b),
             match op {
-                "+" => I::I64Add,
-                "-" => I::I64Sub,
-                "*" => I::I64Mul,
                 "/" => I::I64DivS,
                 "%" | "rem_euclid" => I::I64RemS,
                 "<<" => I::I64Shl,
-                ">>" => shr,
-                "&" => I::I64And,
-                "|" => I::I64Or,
-                _ => I::I64Xor,
+                _ => shr,
             },
             S(a),
         ]);
         if signed && op == "rem_euclid" {
             self.positive_remainder(a, b);
         }
-        if !wrapping && matches!(op, "+" | "-" | "*") {
-            self.check32(a, signed);
-        }
-        self.ops(&[G(a), K(32), I::I64Shl, K(ty.tag().unwrap()), I::I64Or]);
+        self.encode_small(a, ty);
     }
 
-    pub(super) fn check32(&mut self, a: u32, signed: bool) {
-        if signed {
+    // Narrow casts and wrapping arithmetic share the exact same
+    // sign extension. Clear all tag and minor bits before adding the tag.
+    pub(super) fn encode_small(&mut self, a: u32, ty: &Ty) {
+        self.ops(&[G(a)]);
+        self.encode_stack(ty);
+    }
+
+    pub(super) fn encode_stack(&mut self, ty: &Ty) {
+        let (bits, signed) = ty.integer().unwrap();
+        // Align the selected payload once. For a narrow value the
+        // initial left shift clears at least 32 low bits. Shifting
+        // back by only 32-width leaves that low half available for
+        // the tag, even after sign extension.
+        self.ops(&[K(i64::from(64 - bits)), I::I64Shl]);
+        if bits < 32 {
+            self.ops(&[
+                K(i64::from(32 - bits)),
+                if signed { I::I64ShrS } else { I::I64ShrU },
+            ]);
+        }
+        self.ops(&[K(ty.tag().unwrap()), I::I64Or]);
+    }
+
+    pub(super) fn check_small(&mut self, a: u32, bits: u32, signed: bool) {
+        if signed && bits == 32 {
             self.ops(&[G(a), I::I32WrapI64, I::I64ExtendI32S, G(a), I::I64Ne]);
+        } else if signed {
+            // Adding the sign bit maps exactly the signed interval
+            // into [0,2^bits), including negative values via wraparound.
+            self.ops(&[
+                G(a),
+                K(1i64 << (bits - 1)),
+                I::I64Add,
+                K(1i64 << bits),
+                I::I64GeU,
+            ]);
         } else {
-            self.ops(&[G(a), K(i64::from(u32::MAX)), I::I64GtU]);
+            self.ops(&[G(a), K((1i64 << bits) - 1), I::I64GtU]);
         }
         self.trap_if();
     }

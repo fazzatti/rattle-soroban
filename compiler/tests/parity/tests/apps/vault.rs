@@ -1,5 +1,7 @@
 use super::*;
 
+mod rwa;
+
 fn vault() -> (Pair, [Address; 3]) {
     example("vault", |g, wasm, _| {
         let user = Address::generate(&g.env);

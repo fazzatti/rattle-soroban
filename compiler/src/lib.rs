@@ -4,9 +4,16 @@
 #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 mod compiler;
 mod manifest;
+mod rust_lints;
 #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 mod soroban;
 mod spec;
+
+/// Rattle compiler package version written to direct protocol-30 contracts.
+pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Rust SDK release targeted by the direct backend, independent of the
+/// host protocol and of any SDK used by an external Cargo build.
+pub const SDK_COMPATIBILITY_VERSION: &str = "30.1.0";
 
 /// Check a single in-memory contract. This neither emits Wasm nor runs proofs.
 /// A false postcondition can still be syntactically and semantically well typed.
@@ -76,6 +83,10 @@ fn typed_result<T>(
 }
 
 #[cfg(feature = "compiler")]
+mod imports;
+#[cfg(feature = "compiler")]
+pub use imports::embed_contract_files;
+#[cfg(feature = "compiler")]
 mod rattle;
 #[cfg(feature = "compiler")]
 pub mod report;
@@ -84,9 +95,13 @@ pub mod verifier;
 #[cfg(feature = "compiler")]
 mod wasm;
 #[cfg(feature = "compiler")]
-pub use soroban::{client, interface, Interface};
+pub use manifest::OptimizationGoal;
+#[cfg(feature = "compiler")]
+pub use soroban::{client, inspect_sdk_wasm, interface, Interface, SdkArtifact};
 
-/// Compilation prepares the two proof inputs. It does not run either prover.
+/// Compilation prepares both proof inputs. Projecting a supported loop
+/// summary requires local induction checks. Verifying the complete contract
+/// still requires the source prover and independent Wasm replay.
 #[cfg(feature = "compiler")]
 pub struct Compilation {
     pub wasm: Vec<u8>,
@@ -163,7 +178,7 @@ fn prepare(source: &str, require_proof: bool, target: Option<&str>) -> Result<Co
             return typed_result(
                 source,
                 err,
-                soroban::compile(source, require_proof, false, target),
+                soroban::compile(source, require_proof, false, target, OptimizationGoal::Cpu),
             )
         }
     };
@@ -196,11 +211,29 @@ fn prepare(source: &str, require_proof: bool, target: Option<&str>) -> Result<Co
 pub fn compile_unverified(source: &str) -> Result<Compilation, String> {
     let program = match compiler::parse(source) {
         Ok(program) => program,
-        Err(err) => return typed_result(source, err, soroban::compile(source, false, true, None)),
+        Err(err) => {
+            return typed_result(
+                source,
+                err,
+                soroban::compile(source, false, true, None, OptimizationGoal::Cpu),
+            )
+        }
     };
     Ok(Compilation {
         wasm: wasm::emit(&program),
         checks: None,
         canonical: false,
     })
+}
+
+/// Build a typed Soroban module for a selected resource objective.
+/// With verification enabled, prepare the same whole-contract obligations
+/// as a normal verified build. Passing false explicitly skips those checks.
+#[cfg(feature = "compiler")]
+pub fn compile_for(
+    source: &str,
+    verify: bool,
+    goal: OptimizationGoal,
+) -> Result<Compilation, String> {
+    soroban::compile(source, verify, !verify, None, goal)
 }

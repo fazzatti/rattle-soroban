@@ -2,13 +2,17 @@ Address.as_val	routing.address
 Address.env	routing.address
 Address.executable	routing.present
 Address.exists	routing.present
+Address.from_payload	sdkextras.assemble
 Address.from_str	routing.constant
 Address.from_string	routing.parse
 Address.from_string_bytes	routing.parse
 Address.require_auth	access.store
 Address.require_auth_for_args	access.authorize
+Address.to_payload	sdkextras.parts
 Address.to_string	routing.address
 Address.to_val	routing.address
+AddressPayload.from_address	sdkextras.identity
+AddressPayload.to_address	sdkextras.identity
 Bls12381Fp.as_bytes	representations.bls_field
 Bls12381Fp.as_val	representations.bls_field
 Bls12381Fp.env	representations.bls_field
@@ -162,6 +166,7 @@ Bytes.remove	buffer.discard
 Bytes.remove_unchecked	buffer.extract
 Bytes.set	buffer.compose
 Bytes.slice	buffer.cut
+Bytes.to_alloc_vec	backlog.snapshot
 Bytes.to_buffer	buffer.buffer
 Bytes.to_string	buffer.views
 Bytes.to_val	buffer.views
@@ -196,6 +201,11 @@ Crypto.ml_dsa_87_verify	signatures.verify87
 Crypto.secp256k1_recover	signatures.k256
 Crypto.secp256r1_verify	signatures.p256
 Crypto.sha256	signatures.hashes
+CryptoHazmat.env	sdkextras.service
+CryptoHazmat.poseidon2_permutation	sdkextras.diagonal
+CryptoHazmat.poseidon_permutation	sdkextras.matrix
+CryptoHazmat.secp256k1_recover	sdkextras.k256
+CryptoHazmat.secp256r1_verify	sdkextras.p256
 CustomAccount.delegate_auth	account.__check_auth
 CustomAccount.get_delegated_signers	account.__check_auth
 Deployer.env	factory.predict
@@ -222,6 +232,7 @@ Duration.to_val	values.period
 Duration.to_val_type	values.period
 Env.authorize_as_current_contract	nested.run
 Env.crypto	signatures.hashes
+Env.crypto_hazmat	sdkextras.service
 Env.current_contract_address	routing.address
 Env.custom_account	account.__check_auth
 Env.deployer	leases.both

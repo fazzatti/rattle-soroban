@@ -1,9 +1,7 @@
 #![no_std]
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl,
-    crypto::Hash,
-    symbol_short, Address, Env, Symbol, Vec,
+    contract, contracterror, contractimpl, symbol_short, Address, Env, Symbol, Vec,
 };
 
 const SIGNER: Symbol = symbol_short!("SIGNER");
@@ -32,13 +30,12 @@ impl Account {
 #[contractimpl]
 impl CustomAccountInterface for Account {
     type Signature = ();
-    type Error = AuthError;
 
     fn __check_auth(
         e: Env,
-        payload: Hash<32>,
+        payload: soroban_sdk::crypto::Hash<32>,
         signature: (),
-        contexts: Vec<Context>,
+        contexts: Vec<soroban_sdk::auth::Context>,
     ) -> Result<(), AuthError> {
         let s = e.storage().instance();
         let signer: Address = s.get(&SIGNER).unwrap();
@@ -61,4 +58,6 @@ impl CustomAccountInterface for Account {
         account.delegate_auth(&signer);
         Ok(())
     }
+
+    type Error = AuthError;
 }

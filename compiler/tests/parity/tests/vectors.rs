@@ -1,5 +1,20 @@
 use super::Pair;
-use soroban_sdk::{vec, Vec};
+use soroban_sdk::{vec, IntoVal, Val, Vec};
+
+#[test]
+fn partially_consumed_ranges_slice_the_remaining_elements() {
+    let p = Pair::new("vectors");
+    let e = p.env();
+    let data = vec![e, 9u32, 2, 6, 1];
+    p.returns("rest", (&data, 0u32, 2u32), vec![e, 2u32, 6]);
+    p.returns("rest", (&data, 1u32, 3u32), vec![e, 6u32, 1]);
+    for start in 0u32..4 {
+        p.returns("rest", (&data, start, start), Vec::<u32>::new(e));
+    }
+    for end in [4u32, u32::MAX] {
+        p.rejects("rest", (&data, 1u32, end));
+    }
+}
 
 #[test]
 fn popping_both_ends_preserves_the_middle_snapshot() {
@@ -197,4 +212,78 @@ fn concatenation_preserves_empty_pages_and_item_order() {
 fn concatenation_checks_the_type_of_each_page() {
     let p = Pair::new("vectors");
     p.rejects("flatten", (vec![p.env(), 1u32],));
+}
+
+#[test]
+fn array_and_filtered_range_keep_order_and_the_first_snapshot() {
+    let p = Pair::new("vectors");
+    let e = p.env();
+    for n in [0u32, 2, u32::MAX] {
+        p.returns(
+            "tickets",
+            (n,),
+            (vec![e, 1u32, 2, 3], vec![e, 1u32, 2, 3, n, n, 2, 0]),
+        );
+    }
+}
+
+#[test]
+fn extending_from_an_sdk_vector_decodes_only_the_suffix() {
+    let p = Pair::new("vectors");
+    let e = p.env();
+    let empty = Vec::<u32>::new(e);
+    let ids = vec![e, 4u32, 4, u32::MAX, 0];
+    p.returns(
+        "merge",
+        (ids.clone(), empty.clone()),
+        (ids.clone(), empty.clone()),
+    );
+    p.returns(
+        "merge",
+        (vec![e, 3u32], ids.clone()),
+        (vec![e, 3u32, 4, 4, u32::MAX, 0], ids),
+    );
+    p.rejects("merge", (empty.clone(), vec![e, 1u32, 2, 3, 4, 5]));
+
+    // An append of raw handles would incorrectly accept this suffix.
+    let mixed: Vec<Val> = vec![e, 5u32.into_val(e), false.into_val(e)];
+    p.rejects("merge", (empty, mixed.clone()));
+    let mut expected = mixed.clone();
+    expected.push_back(9u32.into_val(e));
+    p.returns("merge", (mixed, vec![e, 9u32]), (expected, vec![e, 9u32]));
+}
+
+#[test]
+fn vector_from_iter_reverses_pages_without_reading_inside_each_page() {
+    let p = Pair::new("vectors");
+    let e = p.env();
+    let empty = Vec::<Vec<u32>>::new(e);
+    p.returns("newest", (empty.clone(),), empty);
+    let first = vec![e, 1u32, 2];
+    let middle = Vec::<u32>::new(e);
+    let last = vec![e, 3u32];
+    p.returns(
+        "newest",
+        (vec![e, first.clone(), middle.clone(), last.clone()],),
+        vec![e, last, middle, first],
+    );
+    let pages = vec![e, vec![e, false]];
+    p.returns("newest", (pages.clone(),), pages);
+    p.rejects("newest", (vec![e, 3u32],));
+    let page = Vec::<u32>::new(e);
+    for bad in 0..3 {
+        let mut batch = Vec::<Val>::new(e);
+        for i in 0..3 {
+            batch.push_back(if i == bad {
+                false.into_val(e)
+            } else {
+                page.clone().into_val(e)
+            });
+        }
+        p.rejects("newest", (batch,));
+    }
+    p.rejects(
+        "newest",
+        (vec![e, page.clone(), page.clone(), page.clone(), page],),
+    );
 }

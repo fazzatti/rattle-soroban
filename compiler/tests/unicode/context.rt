@@ -1,0 +1,29 @@
+#![dialect(Rust)]
+#![soroban]
+extern crate alloc;
+
+use alloc::string::String;
+use soroban_sdk::{Bytes, Env};
+
+// The space puts c after the initial scalar for str::escape_debug.
+// The first sigma sees c on its left and the second sees c followed by A.
+#[contract]
+pub struct Text;
+
+#[contractimpl]
+impl Text {
+    pub fn context(e: Env, n: u32) -> Bytes {
+        let c = char::from_u32(n).unwrap();
+        let mut sample = String::from(" ");
+        sample.push(c);
+        sample.push_str("Σ AΣ");
+        sample.push(c);
+        sample.push('A');
+        let text = sample.as_str();
+        let escaped = text.escape_debug().nth(2).unwrap_or('\0') == 'u';
+        let folded = text.to_lowercase();
+        let mut bytes = Bytes::from_slice(&e, folded.as_bytes());
+        bytes.push_back(if escaped { 1u8 } else { 0u8 });
+        bytes
+    }
+}

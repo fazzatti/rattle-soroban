@@ -145,3 +145,50 @@ fn an_object_handle_cannot_be_mistaken_for_a_boolean_or_unit() {
     p.returns("classify", (i128::MIN,), (false, false, false));
     p.returns("classify", (Bytes::new(p.env()),), (false, false, false));
 }
+
+#[test]
+fn canonical_immediates_keep_the_signed_tag_and_value() {
+    let p = Pair::new("values");
+    for (n, i, b) in [
+        (0u32, 0i32, false),
+        (u32::MAX, i32::MIN, true),
+        (9, i32::MAX, true),
+    ] {
+        p.returns("immediates", (n, i, b), (n, i, b, ()));
+        p.returns("represent", (n,), (true, false, true, false, false, true));
+    }
+}
+
+#[test]
+fn inspect_including_invalid_payloads_without_returning_forged_handles() {
+    use soroban_sdk::Val;
+    let p = Pair::new("values");
+    let check = |bits: u64, other: u64| {
+        let val = Val::from_payload(bits);
+        p.returns(
+            "inspect",
+            (bits, other),
+            (
+                bits,
+                val.get_tag() as u32,
+                val.is_object(),
+                val.is_good(),
+                bits == other,
+            ),
+        );
+    };
+    for tag in 0..=255 {
+        check(tag, tag);
+        check(!255 | tag, tag);
+    }
+    for code in [0u64, 9, 10, u32::MAX as u64] {
+        for kind in [0u64, 1, 9, 10, 0x00ff_ffff] {
+            check(code << 32 | kind << 8 | 3, 3);
+        }
+    }
+    for n in [1u64 << 32, 1 << 56, (1 << 62) - 256, 1 << 62] {
+        for tag in [0, 2, 4, 5, 14, 64, 79] {
+            check(n | tag, n | tag);
+        }
+    }
+}

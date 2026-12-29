@@ -4,6 +4,13 @@ use soroban_sdk::{
     String,
 };
 
+use soroban_sdk::{contractargs, Vec};
+
+#[contractargs(name = "MemberArgs")]
+pub trait Member {
+    fn __constructor(e: Env, admin: Address);
+}
+
 #[contract]
 pub struct Factory;
 
@@ -24,7 +31,7 @@ impl Factory {
     pub fn create(e: Env, salt: BytesN<32>, hash: BytesN<32>) -> Address {
         e.deployer()
             .with_current_contract(salt)
-            .deploy_contract(ContractExecutable::Wasm(hash), ())
+            .deploy_contract::<()>(ContractExecutable::Wasm(hash), ())
     }
 
     pub fn asset(e: Env, asset: Bytes) -> (Address, Address) {
@@ -64,5 +71,40 @@ impl Factory {
     pub fn replace(e: Env, hash: BytesN<32>) {
         e.deployer()
             .update_current_contract(ContractExecutable::Wasm(hash));
+    }
+
+    pub fn bootstrap(e: Env, salt: BytesN<32>, hash: BytesN<32>, admin: Address) -> Address {
+        let args = MemberArgs::__constructor(&admin);
+        e.deployer()
+            .with_current_contract(salt)
+            .deploy_contract(ContractExecutable::Wasm(hash), args)
+    }
+
+    pub fn install(e: Env, salt: BytesN<32>, code: ContractExecutable, admin: Address) -> Address {
+        let args = (admin,);
+        e.deployer()
+            .with_current_contract(salt)
+            .deploy_contract(code, args)
+    }
+
+    pub fn create_many(e: Env, salt: BytesN<32>, hash: BytesN<32>, args: Vec<Address>) -> Address {
+        let code = ContractExecutable::Wasm(hash);
+        e.deployer()
+            .with_current_contract(salt)
+            .deploy_contract(code, args)
+    }
+
+    pub fn bind(e: Env, salt: BytesN<32>, tag: String) -> Address {
+        let reference = ContractExecutableRef {
+            owner: e.current_contract_address(),
+            tag,
+        };
+        e.deployer()
+            .with_current_contract(salt)
+            .deploy_contract(ContractExecutable::ExternalRef(reference), ())
+    }
+
+    pub fn upgrade(e: Env, code: ContractExecutable) {
+        e.deployer().update_current_contract(code);
     }
 }

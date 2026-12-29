@@ -20,7 +20,8 @@ impl Access {
     pub fn store(e: Env, owner: Address, units: u32) {
         owner.require_auth();
         e.storage().instance().set(&TOTAL, &units);
-        e.events().publish_event(&Accepted { owner, units });
+        e.events()
+            .publish_event::<Accepted>(&Accepted { owner, units });
     }
 
     pub fn authorize(e: Env, owner: Address, units: u32, memo: Symbol) {

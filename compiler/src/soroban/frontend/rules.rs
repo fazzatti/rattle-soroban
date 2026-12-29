@@ -4,14 +4,19 @@ use quote::ToTokens;
 // A view may use temporaries, but cannot depend on the host's current
 // authorization state, randomness or external calls. Every view is checked
 // at declaration, including views referenced only in specifications.
-pub(super) fn pure(code: &[Step], defs: &Defs, allow_result: bool, view: bool) -> bool {
+pub(super) fn pure(
+    code: &[Step],
+    defs: &Defs,
+    allow_result: bool,
+    protected: Option<usize>,
+) -> bool {
     code.iter().all(|step| match step {
         Step::Call(c) => match &c.op {
             Op::Storage(_, op) => matches!(
                 op.as_str(),
                 "read" | "get" | "lookup" | "has" | "get_or" | "any"
             ),
-            Op::Host(id) => {
+            Op::Host(id) | Op::ExplicitHost(id) => {
                 host::observer(id)
                     || matches!(
                         id.as_str(),
@@ -23,15 +28,21 @@ pub(super) fn pure(code: &[Step], defs: &Defs, allow_result: bool, view: bool) -
                             | "get_max_live_until_ledger"
                     )
             }
-            Op::External(_) | Op::Event(_) | Op::Guard(..) | Op::Assert => false,
+            Op::External(_) | Op::Event(_) | Op::Publish | Op::Guard(..) | Op::Assert => false,
             _ => true,
         },
         Step::Get(_) => true,
-        Step::Set(_) | Step::Drop | Step::Return => view,
+        // A pure combinator may evaluate an input once in a scratch slot.
+        // Its private frame never replaces an argument or reaches the guest.
+        Step::Set(slot) => protected.is_none_or(|n| *slot as usize >= n),
+        Step::Drop | Step::Return | Step::Leave(_) => protected.is_none(),
+        Step::Block(body) => pure(body, defs, allow_result, protected),
         Step::Invoke(id) => defs.views.contains(id),
         Step::Result | Step::Response(_) => allow_result,
-        Step::Old(inner) => pure(inner, defs, false, view),
-        Step::If(a, b) => pure(a, defs, allow_result, view) && pure(b, defs, allow_result, view),
+        Step::Old(inner) => pure(inner, defs, false, protected),
+        Step::If(a, b) | Step::Bounded(a, b, _) => {
+            pure(a, defs, allow_result, protected) && pure(b, defs, allow_result, protected)
+        }
         Step::While(..) => false,
     })
 }
@@ -111,7 +122,8 @@ impl Scope<'_> {
         let Some(Step::Call(c)) = v.code.pop() else {
             return Err(format!("{label} expects a call"));
         };
-        let op = &c.op;
+        let effect = c.op.into_effect();
+        let op = &effect;
         match kind {
             "calls" | "emits" if op.category() != kind => {
                 return Err(format!("{label} expects an event or a contract call"))
@@ -130,7 +142,12 @@ impl Scope<'_> {
             _ => {}
         }
 
-        if !pure(&v.code, self.defs, matches!(kind, "emits" | "calls"), false) {
+        if !pure(
+            &v.code,
+            self.defs,
+            matches!(kind, "emits" | "calls"),
+            Some(self.sig.args.len()),
+        ) {
             return Err(format!("{label} expects a pure specification expression"));
         }
         if kind == "calls" {
@@ -138,7 +155,7 @@ impl Scope<'_> {
         }
         rule.effects.push(Expected {
             when: when.clone(),
-            op: c.op,
+            op: effect,
             args: v.code,
         });
         Ok(())
@@ -188,7 +205,7 @@ impl Scope<'_> {
             .filter(|n| *n > 0)
             .ok_or("specification loops need a positive #[bounded(N)]")?;
         let n = self.expr(end, Some(&Ty::U32))?;
-        if !pure(&n.code, self.defs, false, false) {
+        if !pure(&n.code, self.defs, false, Some(self.sig.args.len())) {
             return Err(format!("{label} needs a pure effect count"));
         }
         Ok((name, n, bound))
@@ -224,7 +241,12 @@ impl Scope<'_> {
                 }
                 let cond = self.expr(&branch.cond, Some(&Ty::Bool))?;
                 let allow_output = matches!(rule.kind.as_str(), "calls" | "emits");
-                if !pure(&cond.code, self.defs, allow_output, false) {
+                if !pure(
+                    &cond.code,
+                    self.defs,
+                    allow_output,
+                    Some(self.sig.args.len()),
+                ) {
                     return Err(format!("{label} needs a pure effect condition"));
                 }
                 self.group(rule, label, &cond.code, &branch.then_branch)
@@ -254,6 +276,7 @@ impl Scope<'_> {
         }
         let mut rules = vec![];
         let mut frames = BTreeSet::new();
+        let base = self.locals.len();
         for clause in &f.rules {
             if clause.0 == "apply" {
                 self.apply(clause, &mut frames, &mut rules)?;
@@ -261,6 +284,19 @@ impl Scope<'_> {
                 rules.push(self.rule(clause, &mut frames, None)?);
             }
         }
+        // Local slots introduced by callbacks and value observers belong
+        // only to the proof. Do not perturb actual Wasm local numbering,
+        // including the index of an independent per-item proof.
+        self.locals.truncate(base);
+        self.references.retain(|i, _| (*i as usize) < base);
+        // Only local reference bindings have a captured origin. A
+        // method parameter and the optional per-item index start empty.
+        self.positions.clear();
+        // Only local temporaries carry pair depths and key discriminants.
+        // Neither an argument nor an item index has one before the body.
+        self.tuple_refs.clear();
+        self.local_keys.clear();
+        self.digests.retain(|i, _| (*i as usize) < base);
         Ok(rules)
     }
 
@@ -286,7 +322,12 @@ impl Scope<'_> {
         };
         if matches!(rule.kind.as_str(), "ensures" | "requires" | "traps_if") {
             let v = self.predicate(&entries[0], &label)?;
-            if !pure(&v.code, self.defs, rule.kind == "ensures", false) {
+            if !pure(
+                &v.code,
+                self.defs,
+                rule.kind == "ensures",
+                Some(self.sig.args.len()),
+            ) {
                 return Err(format!("{label} expects a pure specification expression"));
             }
             rule.condition = v.code;

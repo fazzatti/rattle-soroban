@@ -134,22 +134,49 @@ pub struct Function {
     pub end: usize,
 }
 
+// Delimiter pairs do not include generic parameter lists. Account for
+// nested bounds and for arrows in Fn bounds while recovering partial input.
+pub fn after_generics(s: &Source, mut at: usize) -> Option<usize> {
+    if s.word(at) != "<" {
+        return Some(at);
+    }
+    let mut depth = 1;
+    at += 1;
+    while depth > 0 {
+        match s.word(at) {
+            "<" => depth += 1,
+            ">" if s.word(at - 1) != "-" => depth -= 1,
+            "" | ";" | "}" | "fn" => return None,
+            _ => {}
+        }
+        at = s.pair(at).filter(|&p| p > at).unwrap_or(at) + 1;
+    }
+    Some(at)
+}
+
 impl Function {
     fn parse(src: &Source, i: usize) -> Option<Self> {
-        if !src.tokens.get(i + 1)?.name() || src.word(i + 2) != "(" {
+        let args = after_generics(src, i + 2)?;
+        if !src.tokens.get(i + 1)?.name() || src.word(args) != "(" {
             return None;
         }
-        let args = i + 2;
         let mut j = src.pair(args)? + 1;
         if src.word(j) == "-" && src.word(j + 1) == ">" {
             j += 2;
-            while !matches!(src.word(j), "" | "{" | "}" | ";" | "fn") && !is_clause(src.word(j)) {
+            while !matches!(src.word(j), "" | "{" | "}" | ";" | "fn" | "where")
+                && !is_clause(src.word(j))
+            {
                 // A partial rule on the line after the signature should not
                 // become part of the return type.
                 if j > args + 3 && src.tokens[j].name() && src.tokens[j - 1].name() {
                     break;
                 }
                 j = src.pair(j).filter(|&p| p > j).unwrap_or(j) + 1;
+            }
+        }
+        if src.word(j) == "where" {
+            while !matches!(src.word(j), "" | "{" | "}" | ";" | "fn") && !is_clause(src.word(j)) {
+                j += 1;
             }
         }
         let signature_end = j;

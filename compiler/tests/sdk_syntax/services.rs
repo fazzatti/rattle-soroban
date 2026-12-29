@@ -1,3 +1,13 @@
+mod arguments;
+mod bindings;
+mod constructors;
+mod deployment;
+mod digests;
+mod draws;
+mod logs;
+mod owned;
+mod qualified;
+mod values;
 use crate::{contract, error, model};
 use rattle_soroban::compile_unverified;
 
@@ -74,6 +84,148 @@ fn unknown_crypto_calls_are_rejected_before_codegen() {
 }
 
 #[test]
+fn sdk_byte_array_draws_accept_inferred_and_qualified_types() {
+    model(
+        r#"use soroban_sdk::prng::{Fill, Gen};
+        #[contractimpl] impl Test {
+            pub fn batches(e: Env) -> (BytesN<4>, BytesN<6>, BytesN<8>)
+                reads { }
+                ensures { result.0.len() == 4 && result.1.len() == 6 && result.2.len() == 8 }
+            {
+                let rng = e.prng();
+                let x = <[u8; 4]>::gen(&rng);
+                let y = <[u8; 6] as Gen>::gen(&rng);
+                let mut z = rng.gen::<[u8; 8]>();
+                <[u8; 8] as Fill>::fill(&mut z, &rng);
+                (BytesN::from_array(&e, &x), BytesN::from_array(&e, &y), BytesN::from_array(&e, &z))
+            }
+            pub fn inferred(e: Env) -> BytesN<4> reads { } ensures { result.len() == 4 } {
+                let mut bytes: [u8; 4] = e.prng().gen();
+                bytes.fill(&e.prng());
+                e.prng().fill::<[u8]>(&mut bytes);
+                BytesN::from_array(&e, &bytes)
+            }
+        }"#,
+    );
+}
+
+#[test]
+fn the_source_model_reconstructs_dynamic_prng_lengths_without_fixing_the_draw() {
+    let body = r#"#[contractimpl] impl Test {
+        pub fn range(e: Env, start: u32, end: u32) -> BytesN<8>
+            reads { }
+            requires { start <= end && end <= 8 }
+            traps_if { start > end || end > 8 }
+            ensures { result.len() == 8 }
+        {
+            let mut a = [165u8; 8];
+            e.prng().fill(&mut a[start as usize..end as usize]);
+            BytesN::from_array(&e, &a)
+        }
+    }"#;
+    let projection = model(body);
+    assert!(projection.contains("claim_range_0("), "{projection}");
+    assert!(projection.contains(" - "), "{projection}");
+    for wrong in ["result.len() == 9", "result.get_unchecked(3) == 165"] {
+        let err = crate::rejected(&body.replace("result.len() == 8", wrong));
+        assert!(err.contains("ensures"), "{err}");
+    }
+}
+
+#[test]
+fn conditional_append_must_really_skip_an_empty_slice() {
+    let body = r#"#[contractimpl] impl Test {
+        pub fn append(e: Env, n: u32) -> Bytes
+            reads { }
+            requires { n <= 3 }
+            ensures { result.len() == 1 + n }
+        {
+            let a = Bytes::from_array(&e, &[1u8]);
+            let b = Bytes::from_array(&e, &[2u8, 3, 4]);
+            if n == 0 { a } else {
+                let mut c = a;
+                c.append(&b.slice(0..n));
+                c
+            }
+        }
+        pub fn ordinary(e: Env, skip: bool) -> Bytes reads { } ensures { result.len() == 1 } {
+            let mut bytes = [0u8; 1];
+            bytes.fill(4);
+            let a = Bytes::from_array(&e, &bytes);
+            if skip { a } else { a.slice(0..1) }
+        }
+        pub fn either(e: Env, b: BytesN<2>, first: bool) -> Bytes reads { } ensures { result.len() == 2 } {
+            if first { Bytes::from_array(&e, &[4u8, 5]) } else { b.into_bytes() }
+        }
+    }"#;
+    let projection = model(body);
+    assert!(projection.contains("claim_append_0"), "{projection}");
+    for wrong in [
+        body.replace("b: BytesN<2>", "b: BytesN<3>"),
+        body.replace("if n == 0", "if n == 1"),
+    ] {
+        let err = crate::rejected(&wrong);
+        assert!(err.contains("ensures"), "{err}");
+    }
+}
+
+#[test]
+fn a_prng_draw_updates_only_the_borrowed_window() {
+    let source = r#"use soroban_sdk::prng::Fill;
+        #[contractimpl] impl Test {
+            pub fn draw(e: Env) -> BytesN<6>
+                reads { }
+                ensures { result.get_unchecked(0) == 9 && result.get_unchecked(5) == 9 }
+            {
+                let mut bytes = [9u8; 6];
+                let window = &mut bytes[1..5];
+                Fill::fill(window, &e.prng());
+                <[u8] as Fill>::fill(&mut bytes[2..4], &e.prng());
+                e.prng().fill::<[u8]>(&mut bytes[4..5]);
+                BytesN::from_array(&e, &bytes)
+            }
+        }"#;
+    model(source);
+    let false_claim = source.replace("get_unchecked(5) == 9", "get_unchecked(5) == 10");
+    let err = crate::rejected(&false_claim);
+    assert!(err.contains("ensures"), "{err}");
+}
+
+#[test]
+fn byte_fill_rejects_non_mutable_or_wrongly_typed_buffers_and_spec_mutation() {
+    for (body, expected) in [
+        ("let a = [0u8; 3]; e.prng().fill(&a[..]);", "&mut local"),
+        (
+            "let mut a = [0u8; 3]; e.prng().fill::<[u8; 2]>(&mut a);",
+            "does not match",
+        ),
+        (
+            "let mut a = [0u32; 3]; e.prng().fill(&mut a[..]);",
+            "use u64 or BytesN",
+        ),
+        (
+            "let mut a = [0u8; 3]; e.prng().fill::<[u32]>(&mut a[..]);",
+            "does not match",
+        ),
+        ("let _a = e.prng().gen::<[u32; 3]>();", "use u64 or BytesN"),
+        ("e.prng().shuffle(v);", "expects &mut local"),
+        (
+            "let mut data = v; e.prng().shuffle::<Vec<u64>>(&mut data);",
+            "does not match",
+        ),
+    ] {
+        let err = error(&format!(
+            "#[contractimpl] impl Test {{ pub fn f(e: Env, v: Vec<u32>) {{ {body} }} }}"
+        ));
+        assert!(err.contains(expected), "{body}: {err}");
+    }
+    let err = error(
+        "#[contractimpl] impl Test { pub fn f(e: Env, b: Bytes) ensures { e.prng().fill(&mut b) == () } {} }",
+    );
+    assert!(err.contains("fill belongs in the function body"), "{err}");
+}
+
+#[test]
 fn gen_is_not_a_general_number_generator() {
     let err = error("#[contractimpl] impl Test {pub fn f(e:Env)->u32{e.prng().gen::<u32>()}}");
     assert!(err.contains("use u64 or BytesN"), "{err}");
@@ -140,9 +292,9 @@ fn deployment_accepts_a_prepared_vector_of_constructor_arguments() {
 }
 
 #[test]
-fn a_wasm_deployer_cannot_run_the_asset_only_deploy_command() {
+fn a_wasm_deployer_requires_a_hash_even_on_the_old_api() {
     let err=error("#[contractimpl] impl Test {pub fn f(e:Env,s:BytesN<32>){let d=e.deployer().with_current_contract(s);d.deploy();}}");
-    assert!(err.contains("unsupported deployment operation"), "{err}");
+    assert!(err.contains("deploy expects 1"), "{err}");
 }
 
 #[test]
@@ -158,15 +310,34 @@ fn invocation_with_an_unsupported_error_channel_fails_explicitly() {
 }
 
 #[test]
-fn dynamic_keys_cannot_be_mixed_with_known_scalar_keys() {
-    let err=error("#[contractimpl] impl Test {pub fn f(e:Env,k:Val){let s=e.storage().instance();s.set(&k,&true);s.set(&42u32,&true);}}");
-    assert!(err.contains("only key type"), "{err}");
+fn a_dynamic_key_and_an_integer_observe_the_type_of_the_last_write() {
+    model("#[contractimpl] impl Test { pub fn f(e:Env,k:Val) modifies {instance[k],instance[42u32]} ensures{instance[42u32]==Some(true)} {let s=e.storage().instance();s.set(&k,&true);s.set(&42u32,&true);} }");
+    let s = r#"#[contractimpl] impl Test {
+        pub fn f(e:Env,k:Val)->u32
+            reads {instance[42u32]} modifies {instance[k],instance[42u32]}
+            requires {true} ensures {result == 9}
+        {
+            let db=e.storage().instance();
+            db.set(&k,&true);
+            db.set(&42u32,&9u32);
+            db.get::<_,u32>(&42u32).unwrap()
+        }
+    }"#;
+    model(s);
+    // k may itself be 42u32. Reversing the writes can make the
+    // typed read fail, so the unconditional guarantee must be rejected.
+    let swapped = s.replace(
+        "db.set(&k,&true);\n            db.set(&42u32,&9u32);",
+        "db.set(&42u32,&9u32); db.set(&k,&true);",
+    );
+    assert!(crate::rejected(&swapped).contains("under the stated preconditions"));
 }
 
 #[test]
-fn an_untagged_tuple_key_needs_a_defined_layout() {
-    let err=error("#[contractimpl] impl Test {pub fn f(e:Env,k:u32){e.storage().instance().set(&(k,2u32),&true);}}");
-    assert!(err.contains("scalar storage key"), "{err}");
+fn an_untagged_tuple_is_a_vector_key() {
+    model("#[contractimpl] impl Test {pub fn f(e:Env,k:u32) modifies {instance[(k,2u32)]} ensures{instance[(k,2u32)]==Some(true)} {e.storage().instance().set(&(k,2u32),&true);}}");
+    let err=error("#[contractimpl] impl Test {pub fn f(e:Env,k:u32){e.storage().instance().set(&(k,2u8),&true);}}");
+    assert!(err.contains("local"), "{err}");
 }
 
 #[test]
@@ -288,4 +459,157 @@ fn crypto_imports_check_the_service_namespace() {
         "use soroban_sdk::crypto::bn254::Bls12381Fr; #[contractimpl] impl Test{pub fn f(){}}",
     );
     assert!(msg.contains("expected a function"), "{msg}");
+}
+
+#[test]
+fn operators_cannot_cross_wrapper_families_or_guess_an_unsupported_method() {
+    for (code, reason) in [
+        ("pub fn f(a:Bn254Fr){let _= -a;}", "negation is unavailable"),
+        (
+            "pub fn f(a:Bn254G2Affine){let _= -a;}",
+            "negation is unavailable",
+        ),
+        (
+            "pub fn f(a:Bls12381Fp){let _=a.clone()+a;}",
+            "invalid operation",
+        ),
+        (
+            "pub fn f(a:Bls12381G1Affine,b:Bn254Fr){let _=a*b;}",
+            "Bls12381Fr",
+        ),
+        (
+            "pub fn f(a:Bn254G1Affine,b:Bls12381Fr){let _=a*b;}",
+            "Bn254Fr",
+        ),
+        (
+            "pub fn f(a:Bls12381G2Affine,b:Bls12381G2Affine){let _=a*b;}",
+            "Bls12381Fr",
+        ),
+    ] {
+        let msg = error(&format!("#[contractimpl] impl Test {{ {code} }}"));
+        assert!(msg.contains(reason), "{code}: {msg}");
+    }
+}
+
+#[test]
+fn optional_sdk_entry_points_do_not_change_ordinary_service_rules() {
+    model(
+        r#"use soroban_sdk::address_payload::AddressPayload as Raw;
+      #[contractimpl] impl Test {
+        pub fn read(e:Env,b:BytesN<32>)->Address reads{} {
+            let data:Raw=Raw::ContractIdHash(b);
+            data.to_address(&e)
+        }
+        pub fn extract(b:Address)->Option<BytesN<32>> reads{} {
+           match Raw::from_address(&b)? {
+               Raw::AccountIdPublicKeyEd25519(key)=>Some(key),
+               Raw::ContractIdHash(_)=>None
+           }
+        }
+      }"#,
+    );
+    for (expr, reason) in [
+        (
+            "let p=a.to_payload().unwrap();e.storage().instance().set(&1u32,&p);",
+            "AddressPayload is local",
+        ),
+        (
+            "let p=a.to_payload().unwrap();let _=match p{AddressPayload::Other(x)=>true,_=>false};",
+            "AddressPayload variant",
+        ),
+        ("let _=AddressPayload::ContractIdHash(4u32);", "BytesN"),
+        ("let _=Address::from_payload(&e,k);", "AddressPayload"),
+        (
+            "let _=AddressPayload::from_address(&a).unwrap().to_address();",
+            "expects 1",
+        ),
+        (
+            "let _=e.crypto().secp256k1_recover(&k,&sig,0);",
+            "digest from",
+        ),
+        (
+            "let _=e.crypto_hazmat().sha256(&Bytes::new(&e));",
+            "unsupported crypto_hazmat",
+        ),
+        (
+            "let _=e.crypto_hazmat().poseidon_permutation(&k);",
+            "expects 8",
+        ),
+        (
+            "let _=e.crypto().poseidon2_permutation(&k);",
+            "unsupported crypto",
+        ),
+    ] {
+        let err=error(&format!("use soroban_sdk::address_payload::AddressPayload;#[contractimpl] impl Test{{pub fn check(e:Env,a:Address,k:BytesN<32>,sig:BytesN<64>){{{expr}}}}}"));
+        assert!(err.contains(reason), "{expr} {err}");
+    }
+}
+
+#[test]
+fn allocated_bytes_are_a_separate_copy() {
+    model(
+        r#"extern crate alloc;
+    #[contractimpl]impl Test{
+      pub fn first(e:Env)->bool ensures{result}{
+        let data=Bytes::from_slice(&e,&[2u8,4]);
+        let mut out:alloc::vec::Vec<u8>=data.to_alloc_vec();
+        out[0]=9;
+        out.push(6);
+        data.len()==2&&data.first()==Some(2u8)&&out[0]==9&&out.len()==3
+      }
+    }"#,
+    );
+}
+
+#[test]
+fn old_sdk_effects_still_require_matching_payloads_and_order() {
+    let body = r#"#[contractimpl] impl Test {
+        pub fn log(e:Env,n:u32)
+            emits { e.events().publish((n,true),n), e.events().publish((),true) }
+        {
+            let topics=(n,true);
+            e.events().publish(topics,n);
+            let empty=();
+            e.events().publish(empty,true);
+        }
+    }"#;
+    model(body);
+    for wrong in [
+        body.replace("publish(topics,n)", "publish(topics,0u32)"),
+        body.replace("let topics=(n,true)", "let topics=(true,n)"),
+        body.replace("publish(empty,true)", "publish(empty,false)"),
+        body.replace("e.events().publish(empty,true);", ""),
+    ] {
+        let failure = crate::rejected(&wrong);
+        assert!(failure.contains("emits"), "{failure}");
+    }
+}
+
+#[test]
+fn legacy_effects_do_not_bypass_the_typed_or_pure_boundaries() {
+    for (statement, expected) in [
+        ("e.events().publish(1u32, true)", "topic tuple"),
+        ("e.events().publish(())", "publish expects 2"),
+        (
+            "e.deployer().with_current_contract(s).future_deploy(s)",
+            "unsupported deployment operation",
+        ),
+        (
+            "e.deployer().with_current_contract(s).deploy(1u32)",
+            "BytesN",
+        ),
+        (
+            "e.deployer().with_current_contract(s).deploy_v2(s)",
+            "deploy_v2 expects 2",
+        ),
+        ("e.prng().u64_in_range(4u64)", "u64 range"),
+        ("e.prng().u64_in_range::<u64>(1..2)", "PRNG"),
+    ] {
+        let err = error(&format!(
+            "#[contractimpl] impl Test {{pub fn f(e:Env,s:BytesN<32>){{{statement};}}}}"
+        ));
+        assert!(err.contains(expected), "{statement}: {err}");
+    }
+    let err=error("#[contractimpl] impl Test {pub fn f(e:Env) ensures { {e.events().publish((),true);true} } {}}");
+    assert!(err.contains("pure"), "{err}");
 }

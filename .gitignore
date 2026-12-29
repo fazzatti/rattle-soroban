@@ -1,8 +1,13 @@
 /target/
+__pycache__/
+*.pyc
+/examples/sep41/rust/target/
+/examples/sep41/testnet/target/
 /compiler/tests/host/target/
 /compiler/tests/parity/target/
 /out/
 /examples/*/out/
+/examples/pace/rust/target/
 /.stellar/
 /.soroban/
 

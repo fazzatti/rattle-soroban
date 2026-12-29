@@ -1,0 +1,74 @@
+fn __constructor
+reads {}
+traps_if { token_a >= token_b }
+modifies { instance[DataKey::TokenA], instance[DataKey::TokenB], instance[DataKey::ReserveA], instance[DataKey::ReserveB], instance[DataKey::TotalShares] }
+ensures { instance[DataKey::TokenA] == Some(token_a) && instance[DataKey::TokenB] == Some(token_b) }
+ensures { instance[DataKey::ReserveA] == Some(0) && instance[DataKey::ReserveB] == Some(0) }
+ensures { instance[DataKey::TotalShares] == Some(0) }
+
+fn balance_shares
+reads { persistent[DataKey::Shares(user)] }
+ensures { result == persistent[DataKey::Shares(user)].unwrap_or(0) }
+
+fn deposit
+reads { instance[DataKey::TokenA], instance[DataKey::TokenB], instance[DataKey::ReserveA], instance[DataKey::ReserveB], instance[DataKey::TotalShares], persistent[DataKey::Shares(to)] }
+modifies { instance[DataKey::ReserveA], instance[DataKey::ReserveB], instance[DataKey::TotalShares], persistent[DataKey::Shares(to)] }
+requires_auth { to }
+calls {
+    token::transfer(instance[DataKey::TokenA].unwrap(), to, e.current_contract_address(),
+        if (old(instance[DataKey::ReserveA]).unwrap() == 0 && old(instance[DataKey::ReserveB]).unwrap() == 0) || desired_a * old(instance[DataKey::ReserveB]).unwrap() / old(instance[DataKey::ReserveA]).unwrap() <= desired_b
+        { desired_a } else { desired_b * old(instance[DataKey::ReserveA]).unwrap() / old(instance[DataKey::ReserveB]).unwrap() }),
+    token::transfer(instance[DataKey::TokenB].unwrap(), to, e.current_contract_address(),
+        if (old(instance[DataKey::ReserveA]).unwrap() == 0 && old(instance[DataKey::ReserveB]).unwrap() == 0) || desired_a * old(instance[DataKey::ReserveB]).unwrap() / old(instance[DataKey::ReserveA]).unwrap() > desired_b
+        { desired_b } else { desired_a * old(instance[DataKey::ReserveB]).unwrap() / old(instance[DataKey::ReserveA]).unwrap() }),
+    token::balance(instance[DataKey::TokenA].unwrap(), e.current_contract_address()),
+    token::balance(instance[DataKey::TokenB].unwrap(), e.current_contract_address())
+}
+ensures { instance[DataKey::ReserveA] == Some(response(2)) }
+ensures { instance[DataKey::ReserveB] == Some(response(3)) }
+ensures {
+    persistent[DataKey::Shares(to)].unwrap() - old(persistent[DataKey::Shares(to)]).unwrap_or(0)
+        == instance[DataKey::TotalShares].unwrap() - old(instance[DataKey::TotalShares]).unwrap()
+}
+
+fn swap
+reads { instance[DataKey::TokenA], instance[DataKey::TokenB], instance[DataKey::ReserveA], instance[DataKey::ReserveB] }
+modifies { instance[DataKey::ReserveA], instance[DataKey::ReserveB] }
+requires_auth { to }
+traps_if { (if buy_a { old(instance[DataKey::ReserveA]).unwrap() } else { old(instance[DataKey::ReserveB]).unwrap() }) <= out }
+calls {
+    token::transfer(if buy_a { instance[DataKey::TokenB].unwrap() } else { instance[DataKey::TokenA].unwrap() },
+        to, e.current_contract_address(),
+        ((if buy_a { old(instance[DataKey::ReserveB]).unwrap() } else { old(instance[DataKey::ReserveA]).unwrap() }) * out * 1000 / (((if buy_a { old(instance[DataKey::ReserveA]).unwrap() } else { old(instance[DataKey::ReserveB]).unwrap() }) - out) * 997)) + 1),
+    token::balance(instance[DataKey::TokenA].unwrap(), e.current_contract_address()),
+    token::balance(instance[DataKey::TokenB].unwrap(), e.current_contract_address()),
+    if buy_a { token::transfer(instance[DataKey::TokenA].unwrap(), e.current_contract_address(), to, out) },
+    if !buy_a { token::transfer(instance[DataKey::TokenB].unwrap(), e.current_contract_address(), to, out) }
+}
+ensures { instance[DataKey::ReserveA].unwrap() > 0 && instance[DataKey::ReserveB].unwrap() > 0 }
+ensures { instance[DataKey::ReserveA] == Some(response(1) - (if buy_a { out } else { 0 })) }
+ensures { instance[DataKey::ReserveB] == Some(response(2) - (if buy_a { 0 } else { out })) }
+ensures { ((if buy_a { old(instance[DataKey::ReserveB]).unwrap() } else { old(instance[DataKey::ReserveA]).unwrap() }) * out * 1000 / (((if buy_a { old(instance[DataKey::ReserveA]).unwrap() } else { old(instance[DataKey::ReserveB]).unwrap() }) - out) * 997)) + 1 <= in_max }
+
+fn withdraw
+reads { instance[DataKey::TokenA], instance[DataKey::TokenB], instance[DataKey::ReserveA], instance[DataKey::ReserveB], instance[DataKey::TotalShares], persistent[DataKey::Shares(to)] }
+modifies { instance[DataKey::ReserveA], instance[DataKey::ReserveB], instance[DataKey::TotalShares], persistent[DataKey::Shares(to)] }
+requires_auth { to }
+traps_if { old(persistent[DataKey::Shares(to)]).unwrap_or(0) < share_amount }
+calls {
+    token::balance(instance[DataKey::TokenA].unwrap(), e.current_contract_address()),
+    token::balance(instance[DataKey::TokenB].unwrap(), e.current_contract_address()),
+    token::transfer(instance[DataKey::TokenA].unwrap(), e.current_contract_address(), to, response(0) * share_amount / old(instance[DataKey::TotalShares]).unwrap()),
+    token::transfer(instance[DataKey::TokenB].unwrap(), e.current_contract_address(), to, response(1) * share_amount / old(instance[DataKey::TotalShares]).unwrap())
+}
+ensures { result.0 >= min_a && result.1 >= min_b }
+ensures { result.0 == response(0) * share_amount / old(instance[DataKey::TotalShares]).unwrap() && result.1 == response(1) * share_amount / old(instance[DataKey::TotalShares]).unwrap() }
+ensures { instance[DataKey::TotalShares] == Some(old(instance[DataKey::TotalShares]).unwrap() - share_amount) }
+ensures { persistent[DataKey::Shares(to)] == Some(old(persistent[DataKey::Shares(to)]).unwrap_or(0) - share_amount) }
+ensures { instance[DataKey::ReserveA] == Some(response(0) - result.0) }
+ensures { instance[DataKey::ReserveB] == Some(response(1) - result.1) }
+
+fn get_rsrvs
+reads { instance[DataKey::ReserveA], instance[DataKey::ReserveB] }
+ensures { result.0 == instance[DataKey::ReserveA].unwrap() }
+ensures { result.1 == instance[DataKey::ReserveB].unwrap() }

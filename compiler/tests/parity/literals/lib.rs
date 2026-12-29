@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    bytes, bytesn, contract, contractimpl, contracttype, symbol_short, Bytes, BytesN, Env, Symbol,
-    Val, Vec,
+    bytes, bytesn, contract, contractimpl, contracttype, symbol_short, Bytes, BytesN, Env, FromVal,
+    IntoVal, Symbol, TryFromVal, TryIntoVal, Val, Vec,
 };
 
 const MODE: Symbol = symbol_short!("MODE");
@@ -17,6 +17,12 @@ pub struct Record {
 pub enum Offer {
     None,
     Active(Record),
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub enum Update {
+    Set(Offer, u32),
 }
 
 #[contract]
@@ -55,6 +61,17 @@ impl Literals {
 
     pub fn offer(v: Vec<Offer>) -> bool {
         v.try_first().is_ok()
+    }
+
+    pub fn update_valid(e: Env, raw: Val) -> bool {
+        Update::try_from_val(&e, &raw).is_ok()
+    }
+
+    pub fn qualified(e: Env, raw: Val) -> Option<Val> {
+        let item = <Update as TryFromVal<Env, Val>>::try_from_val(&e, &raw).ok()?;
+        let encoded = <Update as IntoVal<Env, Val>>::into_val(&item, &e);
+        let copy = <Update as FromVal<Env, Val>>::from_val(&e, &encoded);
+        <Update as TryIntoVal<Env, Val>>::try_into_val(&copy, &e).ok()
     }
 
     pub fn defaults(e: Env) {

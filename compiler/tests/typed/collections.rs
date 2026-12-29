@@ -266,6 +266,46 @@ fn the_guard_on_a_bounded_loop_does_not_make_a_later_call_conditional() {
 }
 
 #[test]
+fn map_positions_select_distinct_keys_and_their_own_words() {
+    let s = r#"#[contract] pub fn lookup(m:Map<Address,i128>,i:u32,j:u32)->i128
+        ensures { result==m[host::map_key_by_pos(m,i)] }
+        { ensure!(i!=j);
+          let first=host::map_key_by_pos(m,i);
+          let second=host::map_key_by_pos(m,j);
+          ensure!(first!=second);
+          let left=host::map_val_by_pos(m,i);
+          let right=host::map_val_by_pos(m,j);
+          ensure!(right>0);
+          left }"#;
+    assert!(model(s).contains("lookup"));
+    let wrong_key = s.replace("m,i)]", "m,j)]");
+    assert!(proof_error(&wrong_key).contains("ensures"));
+    let wrong_value = s.replace("left }", "right }");
+    assert!(proof_error(&wrong_value).contains("ensures"));
+}
+
+#[test]
+fn the_same_decoded_key_cannot_occupy_two_distinct_map_positions() {
+    let s = r#"#[contract] pub fn equal(m:Map<u32,u32>,i:u32,j:u32)->bool
+        ensures { result == (i==j) }
+        { host::map_key_by_pos(m,i)==host::map_key_by_pos(m,j) }"#;
+    assert!(model(s).contains("equal"));
+    assert!(proof_error(&s.replace("i==j", "i!=j")).contains("ensures"));
+}
+
+#[test]
+fn a_successful_map_key_does_not_guarantee_a_successful_value_decode() {
+    let s = r#"#[contract] pub fn check(m:Map<Symbol,u32>)->Symbol
+        requires { m.len()>0 }
+        { host::map_key_by_pos(m,0) }"#;
+    assert!(proof_error(s).contains("under the stated preconditions"));
+    let partial = s.replace("requires { m.len()>0 }", "ensures { m.has(result) }");
+    assert!(model(&partial).contains("check"));
+    let unguarded = partial.replace("m.has(result)", "m[result]==host::map_val_by_pos(m,0)");
+    assert!(proof_error(&unguarded).contains("undefined specification expression"));
+}
+
+#[test]
 fn a_dynamic_map_value_can_be_read_by_position() {
     let s = r#"#[contract] pub fn first(m:Map<Address,Val>)->u32
         traps_if { m.len() == 0 }
@@ -342,4 +382,17 @@ fn erasing_an_optional_number_does_not_remove_the_void_case() {
         requires { true } { n.to_val().as_type() }"#,
     );
     assert!(error.contains("under the stated preconditions"), "{error}");
+}
+
+#[test]
+fn a_record_key_needs_a_round_trip_before_positional_membership_can_be_assumed() {
+    let s = r#"#[contracttype] pub struct Bucket { pub id:u32 }
+    #[contract] pub fn first(m:Map<Bucket,u32>)->Bucket
+        ensures { result.id == host::map_key_by_pos(m,0).id }
+        { host::map_key_by_pos(m,0) }"#;
+    assert!(model(s).contains("first"));
+    // The scalar-key inverse does not cover arbitrary record decoders.
+    // Membership must remain an explicit fact for a re-encoded record.
+    let unsupported = s.replace("result.id == host::map_key_by_pos(m,0).id", "m.has(result)");
+    assert!(proof_error(&unsupported).contains("ensures"));
 }

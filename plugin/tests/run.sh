@@ -73,6 +73,8 @@ cmp original "my project/contract.rt"
 cd "my project"
 stellar rattle build --unverified
 test -s out/unverified/contract.wasm
+stellar rattle inspect-sdk out/unverified/contract.wasm --expect-spec out/unverified/contract.wasm
+reject 'requires --unverified' build-sdk Cargo.toml
 test ! -e out/contract.wasm
 cp contract.rt "second contract.rt"
 reject 'Multiple contracts' build
@@ -113,6 +115,7 @@ stellar contract init "rust workspace"
 cp -R "rust workspace" original-workspace
 cd "rust workspace"
 stellar rattle migrate --dry-run
+stellar rattle migrate --package hello-world --no-default-features --dry-run
 diff -r ../original-workspace .
 stellar rattle migrate
 cmp Cargo.toml ../original-workspace/Cargo.toml

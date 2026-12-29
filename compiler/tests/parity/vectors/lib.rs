@@ -6,6 +6,12 @@ pub struct Lists;
 
 #[contractimpl]
 impl Lists {
+    pub fn rest(data: Vec<u32>, start: u32, end: u32) -> Vec<u32> {
+        let mut page = start..=end;
+        let _ = page.next();
+        data.slice(page)
+    }
+
     pub fn ends(items: Vec<u32>) -> (Option<u32>, Vec<u32>, Option<u32>, Vec<u32>) {
         let mut v = items;
         let a = v.pop_front();
@@ -71,7 +77,7 @@ impl Lists {
         let c = Vec::from_iter(&e, [n, 3u32]);
         a.append(&b);
         a.append(&c);
-        a.extend_from_array([4u32]);
+        a.extend_from_array::<1>([4u32]);
         a.extend_from_slice(&[n]);
         a
     }
@@ -96,5 +102,25 @@ impl Lists {
     pub fn flatten(pages: Vec<Vec<u32>>) -> Vec<u32> {
         assert!(pages.len() <= 4);
         pages.concat()
+    }
+
+    pub fn tickets(e: Env, n: u32) -> (Vec<u32>, Vec<u32>) {
+        let mut queue = Vec::from_iter(&e, 1u32..=3);
+        let original = queue.clone();
+        Extend::extend(&mut queue, [n, n]);
+        queue.extend((0u32..3).rev().filter(|i| *i != 1));
+        (original, queue)
+    }
+
+    pub fn merge(primary: Vec<u32>, extra: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+        assert!(extra.len() <= 4);
+        let mut queue = primary;
+        queue.extend(&extra);
+        (queue, extra)
+    }
+
+    pub fn newest(e: Env, pages: Vec<Vec<u32>>) -> Vec<Vec<u32>> {
+        assert!(pages.len() <= 3);
+        Vec::from_iter(&e, pages.iter().rev())
     }
 }

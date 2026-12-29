@@ -29,6 +29,11 @@
           "docs": "Returns whether this address exists in the ledger.\n\nFor the contract addresses, this means that there is a corresponding contract instance deployed. For account addresses, this means that the account entry exists in the ledger.",
           "source": "address.rs#L366-L370"
         },
+        "from_payload": {
+          "signature": "pub fn from_payload(env: &Env, payload: AddressPayload) -> Address",
+          "docs": "Constructs an `Address` from an `AddressPayload`.\n\nThis is the inverse of `to_payload`.",
+          "source": "address.rs#L447-L449"
+        },
         "from_str": {
           "signature": "pub fn from_str(env: &Env, strkey: &str) -> Address",
           "docs": "Creates an `Address` corresponding to the provided Stellar strkey.\n\nThe only supported strkey types are account keys (`G...`) and contract keys (`C...`). Any other valid or invalid strkey will cause this to panic.\n\nPrefer using the `Address` directly as input or output argument. Only use this in special cases when addresses need to be shared between different environments (e.g. different chains).",
@@ -54,6 +59,11 @@
           "docs": "Ensures that this Address has authorized invocation of the current contract with the provided arguments.\n\nDuring the on-chain execution the Soroban host will perform the needed authentication (verify the signatures) and ensure the replay prevention. The contracts don’t need to perform this tasks.\n\nThe arguments don’t have to match the arguments of the contract invocation. However, it’s considered the best practice to have a well-defined, deterministic and ledger-state-independent mapping between the contract invocation arguments and `require_auth` arguments. This will allow the contract callers to easily build the required signature payloads and prevent potential authorization failures.\n\n**Panics**\n\nIf the invocation is not authorized.",
           "source": "address.rs#L244-L246"
         },
+        "to_payload": {
+          "signature": "pub fn to_payload(&self) -> Option<AddressPayload>",
+          "docs": "Extracts the payload from the address.\n\nReturns `None` if the address type is not recognized. This may occur if a new address type has been introduced to the network that this version of this library is not aware of.",
+          "source": "address.rs#L430-L432"
+        },
         "to_string": {
           "signature": "pub fn to_string(&self) -> String",
           "docs": "Converts this `Address` into the corresponding Stellar strkey.",
@@ -67,6 +77,35 @@
         }
       },
       "source": "address.rs#L33-L36"
+    },
+    "AddressPayload": {
+      "path": "soroban_sdk::address_payload::AddressPayload",
+      "page": "address_payload/enum.AddressPayload.html",
+      "declaration": "pub enum AddressPayload",
+      "docs": "The payload contained in an `Address`.",
+      "methods": {
+        "from_address": {
+          "signature": "pub fn from_address(address: &Address) -> Option<Self>",
+          "docs": "Extracts an `AddressPayload` from an `Address`.\n\nReturns `None` if the address type is not recognized. This may occur if a new address type has been introduced to the network that this version of this library is not aware of.",
+          "source": "address_payload.rs#L97-L125"
+        },
+        "to_address": {
+          "signature": "pub fn to_address(&self, env: &Env) -> Address",
+          "docs": "Constructs an `Address` from this payload.\n\nThis is the inverse of `from_address`.",
+          "source": "address_payload.rs#L49-L76"
+        }
+      },
+      "source": "address_payload.rs#L23-L35",
+      "variants": {
+        "AccountIdPublicKeyEd25519": {
+          "label": "AccountIdPublicKeyEd25519(BytesN<32>)",
+          "docs": "A 32-byte Ed25519 public key from an account address (G…)."
+        },
+        "ContractIdHash": {
+          "label": "ContractIdHash(BytesN<32>)",
+          "docs": "A 32-byte contract hash from a contract address (C…)."
+        }
+      }
     },
     "Bls12381Fp": {
       "path": "soroban_sdk::crypto::bls12_381::Bls12381Fp",
@@ -1026,6 +1065,11 @@
           "docs": "Returns a subset of the bytes as defined by the start and end bounds of the range.\n\n**Panics**\n\nIf the range is out-of-bounds.",
           "source": "bytes.rs#L742-L762"
         },
+        "to_alloc_vec": {
+          "signature": "pub fn to_alloc_vec(&self) -> Vec<u8>",
+          "docs": "Copy the bytes into a Rust alloc Vec of size matching the bytes.\n\nReturns the Vec. Allocates using the built-in allocator.\n\nSuitable when the size of the bytes isn’t a fixed size and the allocator functionality of the sdk is enabled.",
+          "source": "bytes.rs#L800-L805"
+        },
         "to_buffer": {
           "signature": "pub fn to_buffer<const B: usize>(&self) -> BytesBuffer<B>",
           "docs": "Copy the bytes into a buffer of given size.\n\nReturns the buffer and a range of where the bytes live in the given buffer.\n\nSuitable when the size of the bytes isn’t a fixed size but it is known to be under a certain size, or failure due to overflow is acceptable.\n\n**Panics**\n\nIf the size of the bytes is larger than the size of the buffer. To avoid this, first slice the bytes into a smaller size then convert to a buffer.",
@@ -1172,7 +1216,13 @@
       "page": "auth/enum.Context.html",
       "declaration": "pub enum Context",
       "docs": "Context of a single authorized call performed by an address.\n\nCustom account contracts that implement `__check_auth` special function receive a list of `Context` values corresponding to all the calls that need to be authorized.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 704]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L151"
+        }
+      },
       "source": "auth.rs#L152-L159",
       "variants": {
         "Contract": {
@@ -1194,7 +1244,13 @@
       "page": "auth/struct.ContractContext.html",
       "declaration": "pub struct ContractContext",
       "docs": "Authorization context of a single contract call.\n\nThis struct corresponds to a `require_auth_for_args` call for an address from `contract` function with `fn_name` name and `args` arguments.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 308]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L166"
+        }
+      },
       "source": "auth.rs#L167-L171",
       "fields": {
         "contract": {
@@ -1216,7 +1272,13 @@
       "page": "enum.ContractExecutable.html",
       "declaration": "pub enum ContractExecutable",
       "docs": "Contract executable used for creating a new contract and used in `CreateContractHostFnContext`.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 468]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "lib.rs#L1304"
+        }
+      },
       "source": "lib.rs#L1305-L1310",
       "variants": {
         "Wasm": {
@@ -1234,7 +1296,13 @@
       "page": "struct.ContractExecutableRef.html",
       "declaration": "pub struct ContractExecutableRef",
       "docs": "Executable referenced via a persistent storage entry owned by a contract, either this contract or another contract.\n\nThe persistent storage entry owned by the `owner` has the `tag` as its key.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 284]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "lib.rs#L1317"
+        }
+      },
       "source": "lib.rs#L1318-L1321",
       "fields": {
         "owner": {
@@ -1252,7 +1320,13 @@
       "page": "auth/struct.CreateContractHostFnContext.html",
       "declaration": "pub struct CreateContractHostFnContext",
       "docs": "Authorization context for `create_contract` host function that creates a new contract on behalf of authorizer address.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 272]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L176"
+        }
+      },
       "source": "auth.rs#L177-L180",
       "fields": {
         "executable": {
@@ -1270,7 +1344,13 @@
       "page": "auth/struct.CreateContractWithConstructorHostFnContext.html",
       "declaration": "pub struct CreateContractWithConstructorHostFnContext",
       "docs": "Authorization context for `create_contract` host function that creates a new contract on behalf of authorizer address. This is the same as `CreateContractHostFnContext`, but also has contract constructor arguments.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 416]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L187"
+        }
+      },
       "source": "auth.rs#L188-L192",
       "fields": {
         "executable": {
@@ -1351,6 +1431,41 @@
         }
       },
       "source": "crypto.rs#L119-L121"
+    },
+    "CryptoHazmat": {
+      "path": "soroban_sdk::crypto::CryptoHazmat",
+      "page": "crypto/struct.CryptoHazmat.html",
+      "declaration": "pub struct CryptoHazmat",
+      "docs": "Low-level cryptographic operations. Prefer the high-level methods on `Crypto` where available.",
+      "methods": {
+        "env": {
+          "signature": "pub fn env(&self) -> &Env",
+          "docs": "Borrow the `Env` associated with this value.",
+          "source": "crypto.rs#L334-L336",
+          "editorNote": true
+        },
+        "poseidon2_permutation": {
+          "signature": "pub fn poseidon2_permutation(&self, input: &Vec<U256>, field: Symbol, t: u32, d: u32, rounds_f: u32, rounds_p: u32, mat_internal_diag_m_1: &Vec<U256>, round_constants: &Vec<Vec<U256>>) -> Vec<U256>",
+          "docs": "Performs a Poseidon2 permutation on the input state vector.\n\nThis is a low-level permutation primitive. For safe, user-friendly hash functions, use `rs-soroban-poseidon` instead, which provides input validation and standard hash constructions.\n\n**Panics**\n\nIf any dimension is inconsistent or if `field` is unsupported.",
+          "source": "crypto.rs#L482-L508"
+        },
+        "poseidon_permutation": {
+          "signature": "pub fn poseidon_permutation(&self, input: &Vec<U256>, field: Symbol, t: u32, d: u32, rounds_f: u32, rounds_p: u32, mds: &Vec<Vec<U256>>, round_constants: &Vec<Vec<U256>>) -> Vec<U256>",
+          "docs": "Performs a Poseidon permutation on the input state vector.\n\nThis is a low-level permutation primitive. For safe, user-friendly hash functions, use `rs-soroban-poseidon` instead, which provides input validation and standard hash constructions.\n\n**Panics**\n\nIf any dimension is inconsistent or if `field` is unsupported.",
+          "source": "crypto.rs#L420-L446"
+        },
+        "secp256k1_recover": {
+          "signature": "pub fn secp256k1_recover(&self, message_digest: &BytesN<32>, signature: &BytesN<64>, recovery_id: u32) -> BytesN<65>",
+          "docs": "Recovers the ECDSA secp256k1 public key.\n\nThe public key returned is the SEC-1-encoded ECDSA secp256k1 public key that produced the 64-byte signature over a given 32-byte message digest, for a given recovery\\_id byte.\n\nWARNING: The `message_digest` must be produced by a secure cryptographic hash function on the message, otherwise the attacker can potentially forge signatures.",
+          "source": "crypto.rs#L347-L362"
+        },
+        "secp256r1_verify": {
+          "signature": "pub fn secp256r1_verify(&self, public_key: &BytesN<65>, message_digest: &BytesN<32>, signature: &BytesN<64>)",
+          "docs": "Verifies the ECDSA secp256r1 signature.\n\nThe SEC-1-encoded public key is provided along with a 32-byte message digest, verifies the 64-byte signature.\n\nWARNING: The `message_digest` must be produced by a secure cryptographic hash function on the message, otherwise the attacker can potentially forge signatures.",
+          "source": "crypto.rs#L372-L386"
+        }
+      },
+      "source": "crypto.rs#L323-L327"
     },
     "CustomAccount": {
       "path": "soroban_sdk::custom_account::CustomAccount",
@@ -1548,6 +1663,12 @@
           "docs": "Get a `Crypto` for accessing the current cryptographic functions.",
           "source": "env.rs#L411-L413"
         },
+        "crypto_hazmat": {
+          "signature": "pub fn crypto_hazmat(&self) -> CryptoHazmat",
+          "docs": "Get the low-level cryptography service. Prefer `Env::crypto` for standard operations.",
+          "source": "env.rs#L421-L426",
+          "editorNote": true
+        },
         "current_contract_address": {
           "signature": "pub fn current_contract_address(&self) -> Address",
           "docs": "Get the Address object corresponding to the current executing contract.",
@@ -1627,7 +1748,13 @@
       "page": "enum.Executable.html",
       "declaration": "pub enum Executable",
       "docs": "The executable associated with an address. It can be Wasm, a Stellar asset contract or an account.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 128]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "address.rs#L218"
+        }
+      },
       "source": "address.rs#L220-L224",
       "variants": {
         "Wasm": {
@@ -1964,7 +2091,13 @@
       "page": "auth/enum.InvokerContractAuthEntry.html",
       "declaration": "pub enum InvokerContractAuthEntry",
       "docs": "A node in the tree of authorizations performed on behalf of the current contract as invoker of the contracts deeper in the call stack.\n\nThis is used as an argument of `authorize_as_current_contract` host function.\n\nThis tree corresponds `require_auth[_for_args]` calls on behalf of the current contract.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 796]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L202"
+        }
+      },
       "source": "auth.rs#L203-L210",
       "variants": {
         "Contract": {
@@ -2582,6 +2715,117 @@
       },
       "source": "token.rs#L255-L261"
     },
+    "StellarAssetFnSpec": {
+      "path": "soroban_sdk::token::StellarAssetFnSpec",
+      "page": "token/struct.StellarAssetFnSpec.html",
+      "declaration": "pub struct StellarAssetFnSpec",
+      "docs": "Generated specification entries for the `StellarAssetInterface` methods.",
+      "methods": {
+        "spec_xdr_admin": {
+          "signature": "pub const fn spec_xdr_admin() -> [u8; 104]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::admin` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_allowance": {
+          "signature": "pub const fn spec_xdr_allowance() -> [u8; 468]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::allowance` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_approve": {
+          "signature": "pub const fn spec_xdr_approve() -> [u8; 1068]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::approve` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_authorized": {
+          "signature": "pub const fn spec_xdr_authorized() -> [u8; 192]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::authorized` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_balance": {
+          "signature": "pub const fn spec_xdr_balance() -> [u8; 200]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::balance` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_burn": {
+          "signature": "pub const fn spec_xdr_burn() -> [u8; 440]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::burn` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_burn_from": {
+          "signature": "pub const fn spec_xdr_burn_from() -> [u8; 844]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::burn_from` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_clawback": {
+          "signature": "pub const fn spec_xdr_clawback() -> [u8; 412]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::clawback` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_decimals": {
+          "signature": "pub const fn spec_xdr_decimals() -> [u8; 160]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::decimals` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_mint": {
+          "signature": "pub const fn spec_xdr_mint() -> [u8; 312]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::mint` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_name": {
+          "signature": "pub const fn spec_xdr_name() -> [u8; 120]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::name` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_set_admin": {
+          "signature": "pub const fn spec_xdr_set_admin() -> [u8; 348]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::set_admin` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_set_authorized": {
+          "signature": "pub const fn spec_xdr_set_authorized() -> [u8; 436]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::set_authorized` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_symbol": {
+          "signature": "pub const fn spec_xdr_symbol() -> [u8; 124]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::symbol` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_transfer": {
+          "signature": "pub const fn spec_xdr_transfer() -> [u8; 828]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::transfer` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_transfer_from": {
+          "signature": "pub const fn spec_xdr_transfer_from() -> [u8; 948]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::transfer_from` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        },
+        "spec_xdr_trust": {
+          "signature": "pub const fn spec_xdr_trust() -> [u8; 568]",
+          "docs": "Return the encoded specification for `StellarAssetInterface::trust` without invoking the contract.",
+          "source": "token.rs#L255-L261",
+          "editorNote": true
+        }
+      },
+      "source": "token.rs#L255-L261"
+    },
     "StellarAssetInterface": {
       "path": "soroban_sdk::token::StellarAssetInterface",
       "page": "token/trait.StellarAssetInterface.html",
@@ -2685,7 +2929,13 @@
       "page": "auth/struct.SubContractInvocation.html",
       "declaration": "pub struct SubContractInvocation",
       "docs": "Value of contract node in InvokerContractAuthEntry tree.",
-      "methods": {},
+      "methods": {
+        "spec_xdr": {
+          "signature": "pub const fn spec_xdr() -> [u8; 264]",
+          "docs": "Returns the XDR of this item’s contract spec entry, as it is embedded in the contract.\n\nThe entry names user-defined types and events by their fully qualified path, such as `::mycrate::MyType`, which `stellar contract build` reduces to simple names in the spec of a built contract. A spec assembled from this entry outside of a contract build must be reduced with `soroban_spec::reduce::reduce` before it is published or given to tools.",
+          "source": "auth.rs#L214"
+        }
+      },
       "source": "auth.rs#L215-L218",
       "fields": {
         "context": {
@@ -3002,6 +3252,75 @@
       },
       "source": "token.rs#L83-L89"
     },
+    "TokenFnSpec": {
+      "path": "soroban_sdk::token::TokenFnSpec",
+      "page": "token/struct.TokenFnSpec.html",
+      "declaration": "pub struct TokenFnSpec",
+      "docs": "Generated specification entries for the `TokenInterface` methods.",
+      "methods": {
+        "spec_xdr_allowance": {
+          "signature": "pub const fn spec_xdr_allowance() -> [u8; 468]",
+          "docs": "Return the encoded specification for `TokenInterface::allowance` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_approve": {
+          "signature": "pub const fn spec_xdr_approve() -> [u8; 1136]",
+          "docs": "Return the encoded specification for `TokenInterface::approve` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_balance": {
+          "signature": "pub const fn spec_xdr_balance() -> [u8; 200]",
+          "docs": "Return the encoded specification for `TokenInterface::balance` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_burn": {
+          "signature": "pub const fn spec_xdr_burn() -> [u8; 500]",
+          "docs": "Return the encoded specification for `TokenInterface::burn` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_burn_from": {
+          "signature": "pub const fn spec_xdr_burn_from() -> [u8; 904]",
+          "docs": "Return the encoded specification for `TokenInterface::burn_from` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_decimals": {
+          "signature": "pub const fn spec_xdr_decimals() -> [u8; 160]",
+          "docs": "Return the encoded specification for `TokenInterface::decimals` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_name": {
+          "signature": "pub const fn spec_xdr_name() -> [u8; 120]",
+          "docs": "Return the encoded specification for `TokenInterface::name` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_symbol": {
+          "signature": "pub const fn spec_xdr_symbol() -> [u8; 124]",
+          "docs": "Return the encoded specification for `TokenInterface::symbol` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_transfer": {
+          "signature": "pub const fn spec_xdr_transfer() -> [u8; 808]",
+          "docs": "Return the encoded specification for `TokenInterface::transfer` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        },
+        "spec_xdr_transfer_from": {
+          "signature": "pub const fn spec_xdr_transfer_from() -> [u8; 1048]",
+          "docs": "Return the encoded specification for `TokenInterface::transfer_from` without invoking the contract.",
+          "source": "token.rs#L83-L89",
+          "editorNote": true
+        }
+      },
+      "source": "token.rs#L83-L89"
+    },
     "TokenInterface": {
       "path": "soroban_sdk::token::TokenInterface",
       "page": "token/trait.TokenInterface.html",
@@ -3183,9 +3502,65 @@
       "declaration": "pub struct Val",
       "docs": "Raw value of the Soroban smart contract platform that types can be converted to and from for storing, or passing between contracts.",
       "methods": {
+        "can_represent_scval": {
+          "signature": "pub fn can_represent_scval(scv: &ScVal) -> bool",
+          "docs": "Non-recursively checks whether `ScVal` can be represented as `Val`. Since conversions from `ScVal` are recursive themselves, this should be called at every recursion level during conversion."
+        },
+        "can_represent_scval_recursive": {
+          "signature": "pub fn can_represent_scval_recursive(scv: &ScVal) -> bool",
+          "docs": "Recursively checks whether `ScVal` can be represented as `Val`. This should only be used once per top-level `ScVal`."
+        },
+        "can_represent_scval_type": {
+          "signature": "pub const fn can_represent_scval_type(scv_ty: ScValType) -> bool",
+          "docs": "Some ScVals are not representable as Vals at all, and only exist in the XDR to serve as special storage system key or value payloads managed by the Host."
+        },
+        "from_bool": {
+          "signature": "pub const fn from_bool(b: bool) -> Bool",
+          "docs": "Encode the boolean as a tagged Soroban value.",
+          "editorNote": true
+        },
+        "from_i32": {
+          "signature": "pub const fn from_i32(i: i32) -> I32Val",
+          "docs": "Encode a signed 32-bit integer as a Soroban `I32Val`.",
+          "editorNote": true
+        },
+        "from_payload": {
+          "signature": "pub const fn from_payload(x: u64) -> Val",
+          "docs": "Wrap the raw 64-bit representation. This operation does not validate the tag or body.",
+          "editorNote": true
+        },
+        "from_u32": {
+          "signature": "pub const fn from_u32(u: u32) -> U32Val",
+          "docs": "Encode an unsigned 32-bit integer as a Soroban `U32Val`.",
+          "editorNote": true
+        },
+        "from_void": {
+          "signature": "pub const fn from_void() -> Void",
+          "docs": "Construct a Soroban void value.",
+          "editorNote": true
+        },
+        "get_payload": {
+          "signature": "pub const fn get_payload(self) -> u64",
+          "docs": "Read the full 64-bit representation, including the value tag.",
+          "editorNote": true
+        },
+        "get_tag": {
+          "signature": "pub const fn get_tag(self) -> Tag",
+          "docs": "Read the type tag of this Soroban value.",
+          "editorNote": true
+        },
         "is_false": {
           "signature": "pub const fn is_false(self) -> bool",
           "docs": "Check whether this host value represents the boolean `false`.",
+          "editorNote": true
+        },
+        "is_good": {
+          "signature": "pub fn is_good(self) -> bool",
+          "docs": "We define a “good” Val as one that has one of the allowed tag values, all the defined body-bits for its case set to valid values, and all the undefined body-bits set to zero."
+        },
+        "is_object": {
+          "signature": "pub const fn is_object(self) -> bool",
+          "docs": "Check whether the tag identifies a host object.",
           "editorNote": true
         },
         "is_true": {
@@ -3196,6 +3571,11 @@
         "is_void": {
           "signature": "pub const fn is_void(self) -> bool",
           "docs": "Check whether the host value is void, the encoding used for `None` and `()`.",
+          "editorNote": true
+        },
+        "shallow_eq": {
+          "signature": "pub const fn shallow_eq(&self, other: &Val) -> bool",
+          "docs": "Compare the raw bits. For object handles this does not compare the objects’ contents.",
           "editorNote": true
         }
       }

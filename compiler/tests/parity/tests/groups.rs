@@ -14,13 +14,13 @@ fn message(e: &Env) -> (Bytes, Bytes) {
     )
 }
 
-fn points(e: &Env) -> (Bls12381G1Affine, Bls12381G2Affine) {
+pub(super) fn points(e: &Env) -> (Bls12381G1Affine, Bls12381G2Affine) {
     let (msg, dst) = message(e);
     let c = e.crypto().bls12_381();
     (c.hash_to_g1(&msg, &dst), c.hash_to_g2(&msg, &dst))
 }
 
-fn generator(e: &Env) -> Bn254G1Affine {
+pub(super) fn generator(e: &Env) -> Bn254G1Affine {
     let mut raw = [0u8; 64];
     raw[31] = 1;
     raw[63] = 2;

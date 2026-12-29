@@ -1,6 +1,6 @@
 [package]
 name = "rattle-soroban"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Compile Rattle contracts for Stellar Soroban and verify the final Wasm"
@@ -33,7 +33,7 @@ rustc_lexer = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
-syn = { version = "2.0", default-features = false, features = ["full", "parsing", "printing", "clone-impls"] }
+syn = { version = "2.0", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "visit", "visit-mut"] }
 quote = "1"
 toml = { version = "0.9", default-features = false, features = ["parse","serde","std"], optional = true }
 stellar-xdr = "=30.0.0"

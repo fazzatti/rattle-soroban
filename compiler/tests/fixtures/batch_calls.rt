@@ -1,0 +1,48 @@
+#![dialect(Rust)]
+#![soroban]
+use soroban_sdk::{contract, contractimpl, contractclient, contracttype, Env, Vec, Address};
+
+#[contracttype]
+pub struct Request { pub id: u32, pub need: u32 }
+#[contracttype]
+pub struct Offer { pub id: u32, pub capacity: u32 }
+
+#[contractclient(name = "DeskClient")]
+pub trait Dispatch {
+    fn assign(request: u32, offer: u32);
+}
+
+#[contract]
+pub struct Batch;
+#[contractimpl]
+impl Batch {
+    pub fn dispatch(e: Env, desk: Address, requests: Vec<Request>, offers: Vec<Offer>)
+        reads {}
+        calls {
+            for i in 0..requests.len() {
+                #[consume_on_success]
+                for j in 0..offers.len() {
+                    if requests.get_unchecked(i).need <= offers.get_unchecked(j).capacity {
+                        DeskClient::new(&e, &desk).try_assign(
+                            &requests.get_unchecked(i).id, &offers.get_unchecked(j).id
+                        )
+                    }
+                }
+            }
+        }
+    {
+        let mut pool = offers;
+        let client = DeskClient::new(&e, &desk);
+        for job in requests.iter() {
+            for k in 0..pool.len() {
+                let ticket = pool.get(k).unwrap();
+                if job.need <= ticket.capacity {
+                    if client.try_assign(&job.id, &ticket.id).is_ok() {
+                        pool.remove(k);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

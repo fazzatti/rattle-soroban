@@ -23,7 +23,6 @@ cargo tree --locked --offline --prefix none --edges normal,build --format '{p} [
 if [[ -n ${RATTLE_NOTICES:-} ]]; then
     cp -R "$RATTLE_NOTICES" "$app/notices/dependencies"
 fi
-cp -R target/prover "$app/"
 cp target/release/rattle-soroban "$bin/"
 cp "$(command -v stellar)" "$bin/stellar"
 "$bin/stellar" --version > "$app/stellar-version"
@@ -80,7 +79,9 @@ if [[ ! -s $app/z3-LICENSE ]]; then
     exit 1
 fi
 
-COPYFILE_DISABLE=1 tar -czf "$work/app.tar.gz" -C "$app" .
+# Package the prepared prover directly. A second staging copy costs
+# several hundred MiB and can outlive the build after an interruption.
+COPYFILE_DISABLE=1 tar -czf "$work/app.tar.gz" -C "$app" . -C "$PWD/target" ./prover
 export BUNDLE_PATH="$work/app.tar.gz"
 export BUNDLE_ID
 BUNDLE_ID=$(shasum -a 256 "$BUNDLE_PATH" | cut -d' ' -f1)

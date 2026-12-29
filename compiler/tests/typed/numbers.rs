@@ -204,3 +204,153 @@ fn many_conditions_keep_the_smt_postcondition_without_exponential_expansion() {
     assert!(r.contains("sum"));
     assert!(!r.contains("path_"));
 }
+
+#[test]
+fn unsigned_quotient_hypotheses_bound_each_floor_without_assuming_equality() {
+    let source = model(
+        r#"#[contract]pub fn run(a:u32,b:u32)->u32 ensures{result==(a+b)/2}{
+        let small=a.min(b);
+        let large=a.max(b);
+        small+(large-small)/2
+    }"#,
+    );
+    assert!(
+        source.contains("claim_run_0_path_0") && source.contains("claim_run_0_path_1"),
+        "{source}"
+    );
+    assert!(
+        source.contains(" * 2) ≤ ") && source.contains(" * 2) + 1)"),
+        "{source}"
+    );
+    assert!(proof_error(
+        r#"#[contract]pub fn run(a:u32,b:u32)->u32 ensures{result==(a+b)/2}{
+        let small=a.min(b);
+        let large=a.max(b);
+        large-(large-small)/2
+    }"#
+    )
+    .contains("run"));
+    let signed = model(r#"#[contract]pub fn run(a:i32)->i32 ensures{result==a/2}{a/2}"#);
+    assert!(!signed.contains(" * 2)"), "{signed}");
+    let dynamic = model(
+        r#"#[contract]pub fn run(n:u32,d:u32)->u32
+        traps_if{d==0} requires{d>0} ensures{result==n/d}{n/d}"#,
+    );
+    assert!(!dynamic.contains(" * "), "{dynamic}");
+}
+
+#[test]
+fn saturating_bounds_stay_in_the_mathematical_model() {
+    for ty in ["i32", "u32", "i64", "u64", "i128", "u128"] {
+        for (method, op) in [("add", "+"), ("sub", "-")] {
+            let contract = format!(
+                r#"#[contract] pub fn bound(a:{ty},b:{ty})->{ty}
+                ensures {{ (a {op} b >= {ty}::MAX && result == {ty}::MAX)
+                        || (a {op} b <= {ty}::MIN && result == {ty}::MIN)
+                        || result == a {op} b }}
+                {{ a.saturating_{method}(b) }}"#
+            );
+            model(&contract);
+        }
+    }
+    let false_law = r#"#[contract] pub fn unclamped(a:u32)->u32
+        ensures { result == a * 2 } { a.saturating_mul(2) }"#;
+    assert!(proof_error(false_law).contains("unclamped"));
+}
+
+#[test]
+fn multiplication_and_power_saturate_without_repeating_operands() {
+    let s = r#"#[contract] pub fn once()->bool ensures {result}
+    {
+        let mut hits=0u32;
+        let x={hits+=1; i128::MIN}.saturating_mul({hits+=2; -1i128});
+        let y={hits+=4; -3i64}.saturating_pow({hits+=8; 41u32});
+        let z=4u128.saturating_mul({hits+=16; 3u128});
+        hits==31 && x==i128::MAX && y==i64::MIN && z==12
+    }"#;
+    model(s);
+}
+
+#[test]
+fn closed_saturating_arithmetic_handles_the_full_unsigned_product() {
+    let s = r#"
+    const HIGH:u128 = u128::MAX.saturating_mul(u128::MAX);
+    const LOW:i128 = i128::MIN.saturating_sub(1);
+    const TOP:i32 = i32::MAX.saturating_add(1);
+    const ZERO:u32 = 1u32.saturating_sub(5);
+    #[contract] pub fn bounds()->bool ensures {result} {
+        HIGH==u128::MAX && LOW==i128::MIN && TOP==i32::MAX && ZERO==0
+    }"#;
+    model(s);
+}
+
+#[test]
+fn rotations_mask_counts_and_evaluate_the_receiver_first() {
+    model(
+        r#"#[contract] pub fn turns()->bool ensures { result } {
+        let mut k=2u32;
+        let a={k+=1; 1u128}.rotate_right({k*=2; k+58});
+        k==6 && a==(1u128<<64)
+        && (-8i64).rotate_left(64)==-8
+        && (0x80u8).rotate_right(u32::MAX)==1
+        && (-2i16).rotate_left(15)==32767
+    }"#,
+    );
+    let bad = r#"#[contract] pub fn rotate(n:u32)->u32 ensures {result==0}
+        { 1u32.rotate_left(n) }"#;
+    assert!(proof_error(bad).contains("rotate"));
+}
+
+#[test]
+fn distances_and_midpoints_do_not_overflow_at_the_endpoints() {
+    model(
+        r#"#[contract] pub fn edges()->bool ensures { result } {
+        i128::MIN.abs_diff(i128::MAX)==u128::MAX
+        && i64::MAX.abs_diff(i64::MIN)==u64::MAX
+        && u128::MAX.midpoint(u128::MAX)==u128::MAX
+        && (-3i128).midpoint(2)==0 && (-3i64).midpoint(-2)==-2
+        && i32::MIN.midpoint(i32::MAX)==0 && 1u8.abs_diff(255)==254
+    }"#,
+    );
+}
+
+#[test]
+fn constants_use_the_receivers_width_and_the_results_signedness() {
+    model(
+        r#"
+    const GAP:u128=i128::MIN.abs_diff(i128::MAX);
+    const AVG:i128=(-3i128).midpoint(2);
+    const HALF:u128=1u128.rotate_right(64);
+    const FULL:i16=(-6i16).rotate_left(32);
+    const EDGE:i8=i8::MIN.rotate_left(u32::MAX);
+    const TOP:u128=u128::MAX.wrapping_mul(u128::MAX);
+    const PREV:u8=0u8.wrapping_sub(2);
+    const NEXT:i32=i32::MAX.wrapping_add(1);
+    #[contract] pub fn constants()->bool ensures { result } {
+        GAP==u128::MAX && AVG==0 && HALF==(1u128<<64)
+        && FULL== -6 && EDGE==64 && TOP==1 && PREV==254 && NEXT==i32::MIN
+    }"#,
+    );
+}
+
+#[test]
+fn constants_count_and_permute_the_exact_number_of_bits() {
+    model(
+        r#"
+    const PRODUCT:u32=2u32.wrapping_mul(6);
+    const POP:u32=2u32.count_ones();
+    const POP16:u32=(-2i16).count_zeros();
+    const HIGH:u32=(-4i8).leading_ones();
+    const LOW:u32=0u16.trailing_zeros();
+    const REVERSE:i8=1i8.reverse_bits();
+    const SWAP:i16=128i16.swap_bytes();
+    const POWER:u64=2u64.pow(47);
+    const MOD:u128=3u128.wrapping_pow(5);
+    const EUCLID:i32=(-7i32).rem_euclid(3);
+    #[contract] pub fn constants()->bool ensures {result} {
+        PRODUCT==12 && POP==1 && POP16==1 && HIGH==6 && LOW==16
+        && REVERSE==i8::MIN && SWAP==i16::MIN
+        && POWER==(1u64<<47) && MOD==243 && EUCLID==2
+    }"#,
+    );
+}

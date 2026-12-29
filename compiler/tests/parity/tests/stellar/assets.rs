@@ -10,6 +10,8 @@ use soroban_sdk::{
     Address, Env, Error, IntoVal, Map, Symbol, TryFromVal, Val,
 };
 
+mod swap;
+
 fn two_assets(name: &'static str) -> (Pair, [Address; 4]) {
     fn setup(e: &Env) -> [Address; 4] {
         let seller = Address::generate(e);
@@ -214,4 +216,238 @@ fn the_mint_limit_resets_at_the_next_epoch() {
     );
     p.returns("mint", (&token, &who, &to, 3i128), ());
     assert_eq!(TokenClient::new(e, &token).balance(&to), 53);
+}
+
+#[test]
+fn a_claimant_can_take_the_entire_balance_once_at_either_boundary() {
+    for (kind, start, invalid) in [("Before", 1000u64, 1001u64), ("After", 1001, 1000)] {
+        let p = Pair::new("timelock");
+        record_auth(&p);
+        let setup = |e: &Env| {
+            let owner = Address::generate(e);
+            [
+                owner.clone(),
+                Address::generate(e),
+                Address::generate(e),
+                asset(e, &owner, 500),
+            ]
+        };
+        let ids = setup(p.env());
+        assert_eq!(ids, setup(&p.rattle.env));
+        let [owner, to, other, token] = &ids;
+        let e = p.env();
+        let time: Map<Symbol, Val> = map![
+            e,
+            (
+                symbol_short!("kind"),
+                vec![e, Symbol::new(e, kind)].into_val(e)
+            ),
+            (symbol_short!("timestamp"), start.into_val(e))
+        ];
+        let recipients = vec![e, to.clone()];
+        let args = (owner, token, 75i128, &recipients, &time);
+        let too_many =
+            soroban_sdk::Vec::from_array(e, std::array::from_fn::<_, 11, _>(|_| to.clone()));
+        p.rejects("deposit", (owner, token, 75i128, too_many, &time));
+        p.returns("deposit", args, ());
+        p.rejects("deposit", args);
+        for (stamp, valid) in [(invalid, false), (start, true)] {
+            for g in [&p.rust, &p.rattle] {
+                g.env.ledger().set_timestamp(stamp);
+            }
+            if valid {
+                p.rejects("claim", (other,));
+                p.returns("claim", (to,), ());
+            }
+            p.rejects("claim", (to,));
+        }
+        let balances = TokenClient::new(e, token);
+        assert_eq!((balances.balance(owner), balances.balance(to)), (425, 75));
+        assert_eq!(balances.balance(&p.rust.address), 0);
+    }
+}
+
+#[test]
+fn a_failed_match_does_not_consume_the_rest_of_the_swap_batch() {
+    let (p, [a, b, x, y]) = two_assets("atomic_multiswap");
+    let bytes = std::fs::read(super::artifacts().join("rust/reference_atomic_swap.wasm")).unwrap();
+    for g in [&p.rust, &p.rattle] {
+        g.env.mock_all_auths_allowing_non_root_auth();
+    }
+    let e = p.env();
+    let swap = e.register(bytes.as_slice(), ());
+    let other = p.rattle.env.register(bytes.as_slice(), ());
+    assert_eq!(ScAddress::from(&swap), ScAddress::from(&other));
+    let spec = |who: &Address, amount: i128, min: i128| -> Map<Symbol, Val> {
+        map![
+            e,
+            (symbol_short!("address"), who.into_val(e)),
+            (symbol_short!("amount"), amount.into_val(e)),
+            (symbol_short!("min_recv"), min.into_val(e))
+        ]
+    };
+    let left = vec![e, spec(&a, 70, 80), spec(&a, 70, 80)];
+    let right = vec![e, spec(&b, 10, 60), spec(&b, 1001, 60), spec(&b, 90, 60)];
+    p.returns("multi_swap", (&swap, &x, &y, &left, &right), ());
+    let xc = TokenClient::new(e, &x);
+    let yc = TokenClient::new(e, &y);
+    assert_eq!((xc.balance(&a), xc.balance(&b)), (940, 60));
+    assert_eq!((yc.balance(&a), yc.balance(&b)), (80, 920));
+}
+
+#[test]
+fn a_two_leaf_distribution_uses_sorted_hashes_and_spends_each_index_once() {
+    use soroban_sdk::{xdr::ToXdr, Bytes, BytesN};
+    let (p, (token, left, right, hashes)) = deploy("merkle_distribution", |g, wasm| {
+        let e = &g.env;
+        let source = Address::generate(e);
+        let left = Address::generate(e);
+        let right = Address::generate(e);
+        e.mock_all_auths_allowing_non_root_auth();
+        let token = asset(e, &source, 1000);
+        let leaf = |index: u32, receiver: &Address, amount: i128| {
+            let data: Map<Symbol, Val> = map![
+                e,
+                (symbol_short!("index"), index.into_val(e)),
+                (symbol_short!("address"), receiver.into_val(e)),
+                (symbol_short!("amount"), amount.into_val(e))
+            ];
+            e.crypto().sha256(&data.to_xdr(e)).to_array()
+        };
+        let leaves = [leaf(0, &left, 200), leaf(1, &right, 350)];
+        let mut sorted = leaves;
+        sorted.sort();
+        let root = e
+            .crypto()
+            .sha256(&Bytes::from_slice(e, &sorted.concat()))
+            .to_bytes();
+        g.register(
+            &g.address.clone(),
+            wasm,
+            (root, token.clone(), 550i128, source),
+        );
+        (token, left, right, leaves)
+    });
+    let e = p.env();
+    let client = TokenClient::new(e, &token);
+    for (i, address, amount) in [(0u32, &left, 200i128), (1, &right, 350)] {
+        let proof = vec![e, BytesN::from_array(e, &hashes[(1 - i) as usize])];
+        assert_eq!(
+            p.compare("claim", (i, address, amount + 1, &proof)),
+            Err(Error::from_contract_error(2))
+        );
+        p.returns("claim", (i, address, amount, &proof), ());
+        assert_eq!(
+            p.compare("claim", (i, address, amount, &proof)),
+            Err(Error::from_contract_error(1))
+        );
+    }
+    assert_eq!((client.balance(&left), client.balance(&right)), (200, 350));
+    assert_eq!(client.balance(&p.rust.address), 0);
+}
+
+#[test]
+fn pool_shares_use_the_integer_root_then_track_reserves_across_both_swap_directions() {
+    let (p, (owner, a, b)) = deploy("liquidity_pool", |g, wasm| {
+        let e = &g.env;
+        e.mock_all_auths();
+        let owner = Address::generate(e);
+        let mut assets = [asset(e, &owner, 1_000_000), asset(e, &owner, 1_000_000)];
+        assets.sort();
+        let [a, b] = assets;
+        g.register(&g.address.clone(), wasm, (&a, &b));
+        g.env.set_auths(&[]);
+        (owner, a, b)
+    });
+    p.returns("get_rsrvs", (), (0i128, 0i128));
+    p.returns("balance_shares", (&owner,), 0i128);
+    let first = (&owner, 10_000i128, 0i128, 40_000i128, 0i128);
+    p.rejects("deposit", first);
+    record_auth(&p);
+    p.rejects("deposit", (&owner, 0i128, 0i128, 1i128, 0i128));
+    p.returns("deposit", first, ());
+    p.returns("balance_shares", (&owner,), 20_000i128);
+    p.returns("get_rsrvs", (), (10_000i128, 40_000i128));
+    p.rejects("deposit", (&owner, 100i128, 0i128, 500i128, 401i128));
+    p.returns("deposit", (&owner, 100i128, 0i128, 500i128, 400i128), ());
+    let (mut x, mut y) = (10_100i128, 40_400i128);
+    p.returns("get_rsrvs", (), (x, y));
+    p.returns("balance_shares", (&owner,), 20_200i128);
+    for buy_a in [true, false] {
+        let (sell, buy) = if buy_a {
+            (&mut y, &mut x)
+        } else {
+            (&mut x, &mut y)
+        };
+        let amount = 98i128;
+        let required = *sell * amount * 1000 / ((*buy - amount) * 997) + 1;
+        p.rejects("swap", (&owner, buy_a, amount, required - 1));
+        p.returns("swap", (&owner, buy_a, amount, required), ());
+        *sell += required;
+        *buy -= amount;
+        p.returns("get_rsrvs", (), (x, y));
+    }
+    p.rejects("withdraw", (&owner, 20_201i128, 0i128, 0i128));
+    p.rejects("withdraw", (&owner, 20_200i128, x, y + 1));
+    p.returns("withdraw", (&owner, 20_200i128, x, y), (x, y));
+    p.returns("get_rsrvs", (), (0i128, 0i128));
+    p.returns("balance_shares", (&owner,), 0i128);
+    for asset in [&a, &b] {
+        let client = TokenClient::new(p.env(), asset);
+        assert_eq!(client.balance(&owner), 1_000_000);
+        assert_eq!(client.balance(&p.rust.address), 0);
+    }
+}
+
+#[test]
+fn token_tools_keep_metadata_allowances_and_admin_events_consistent() {
+    use soroban_sdk::{testutils::MuxedAddress as _, MuxedAddress, String};
+    let (p, [admin, alice, bob, spender]) = deploy("token", |g, wasm| {
+        let people: [Address; 4] = std::array::from_fn(|_| Address::generate(&g.env));
+        let name = String::from_str(&g.env, "Field Notes");
+        let symbol = String::from_str(&g.env, "NOTE");
+        g.register(&g.address.clone(), wasm, (&people[0], 2u32, name, symbol));
+        people
+    });
+    let e = p.env();
+    p.returns("name", (), String::from_str(e, "Field Notes"));
+    p.returns("symbol", (), String::from_str(e, "NOTE"));
+    p.returns("decimals", (), 2u32);
+    p.rejects("mint", (&alice, 100i128));
+    record_auth(&p);
+    p.rejects("mint", (&alice, -1i128));
+    p.returns("mint", (&alice, 100i128), ());
+    assert_eq!(e.auths()[0].0, admin);
+    p.returns("balance", (&alice,), 100i128);
+    p.returns("approve", (&alice, &spender, 25i128, 105u32), ());
+    p.returns("allowance", (&alice, &spender), 25i128);
+    p.rejects("approve", (&alice, &spender, 1i128, 99u32));
+    p.rejects("transfer_from", (&spender, &alice, &bob, 26i128));
+    p.returns("transfer_from", (&spender, &alice, &bob, 15i128), ());
+    p.returns("burn_from", (&spender, &alice, 5i128), ());
+    p.returns("allowance", (&alice, &spender), 5i128);
+    p.returns("transfer", (&alice, &bob, 10i128), ());
+    p.returns("burn", (&bob, 3i128), ());
+    p.rejects("burn", (&bob, 23i128));
+    p.returns("balance", (&bob,), 22i128);
+    let base = Address::from_str(
+        e,
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    );
+    p.returns(
+        "transfer",
+        (&alice, MuxedAddress::new(&base, u64::MAX), 15i128),
+        (),
+    );
+    p.returns("balance", (&base,), 15i128);
+    p.returns("balance", (&alice,), 55i128);
+    p.returns("set_admin", (&spender,), ());
+    assert_eq!(e.auths()[0].0, admin);
+    p.returns("mint", (&bob, 8i128), ());
+    assert_eq!(e.auths()[0].0, spender);
+    p.returns("balance", (&bob,), 30i128);
+    for g in [&p.rust, &p.rattle] {
+        g.env.ledger().set_sequence_number(106);
+    }
+    p.returns("allowance", (&alice, &spender), 0i128);
 }

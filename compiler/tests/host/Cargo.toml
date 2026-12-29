@@ -6,7 +6,7 @@ publish = false
 
 # Keep SDK test utilities out of the compiler and its distribution.
 [workspace]
-members = ["guest/*"]
+members = ["guest/*", "support/delegate"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -18,16 +18,39 @@ openzeppelin = []
 upgrades = []
 parity = []
 stellar-examples = ["parity"]
+conversion-methods = ["parity"]
+integer-methods = ["parity"]
+sdk-projects = ["parity"]
+ark-example = []
+
+[[test]]
+name = "sdk-workspace"
+path = "../parity/stellar/workspace/host.rs"
+required-features = ["sdk-projects"]
+
+[[test]]
+name = "ark-example"
+path = "../parity/stellar/ark/host.rs"
+required-features = ["ark-example"]
 
 [[test]]
 name = "parity"
 path = "../parity/tests/main.rs"
 required-features = ["parity"]
 
+[[test]]
+name = "upload"
+path = "../parity/resources/upload.rs"
+required-features = ["parity"]
+
 [build-dependencies]
 proc-macro2.workspace = true
 
 [dev-dependencies]
+ark-bn254 = "=0.5.0"
+ark-ec = "=0.5.0"
+ark-serialize = "=0.5.0"
+num-bigint = "0.4"
 prettyplease = "0.2"
 proc-macro2 = "1"
 serde_json = "1"

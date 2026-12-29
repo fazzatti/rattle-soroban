@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[contract]
+pub fn run(a: u32, b: u32, n: u32) -> u32 reads {} {
+    let mut row = [a, b];
+    let old = row;
+    let part = &mut row[(n >> 16) as usize..(n & 65535) as usize];
+    part.reverse();
+    row[0].wrapping_add(row[1].wrapping_mul(3)) ^ old[0]
+}
+
+#[contract]
+pub fn bytes(a: u32, b: u32, n: u32) -> u32 reads {} {
+    let mut row = [a as u8, b as u8];
+    let part = &mut row[(n >> 16) as usize..(n & 65535) as usize];
+    part.reverse();
+    row[0] as u32 + 256 * row[1] as u32
+}
+
+#[contract]
+pub fn set(a: u32, b: u32, n: u32) -> u32 reads {} {
+    let mut row = [a, b];
+    let old = row;
+    let part = &mut row[(n >> 16) as usize..(n & 65535) as usize];
+    part[0] = 7;
+    row[0].wrapping_add(row[1]) ^ old[1]
+}
+
+#[contract]
+pub fn chunks(a: u32, b: u32, n: u32) -> u32 reads {} {
+    let mut row = [a, b];
+    row.chunks_mut(n as usize).for_each(|v| v[0] ^= 1);
+    row[0] ^ row[1]
+}
+
+#[contract]
+pub fn update(a: u32, b: u32, n: u32) -> u32 reads {} {
+    let mut row = [a, b];
+    let part = &mut row[(n >> 16) as usize..(n & 65535) as usize];
+    part[0] ^= 1;
+    row[0] ^ row[1]
+}

@@ -91,6 +91,7 @@ impl Program {
                 .collect();
             let entry = Contract {
                 typed: None,
+                optimization: Default::default(),
                 name: f.name.clone(),
                 args: f.args.clone(),
                 keys,

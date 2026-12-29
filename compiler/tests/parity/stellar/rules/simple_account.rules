@@ -1,0 +1,9 @@
+fn __constructor
+reads { instance[DataKey::Owner] }
+modifies { instance[DataKey::Owner] }
+traps_if { old(instance[DataKey::Owner]).is_some() }
+ensures { instance[DataKey::Owner] == Some(public_key) }
+
+fn __check_auth
+reads { instance[DataKey::Owner] }
+validates { env.crypto().ed25519_verify(&instance[DataKey::Owner].unwrap(), &signature_payload.into(), &signature) }

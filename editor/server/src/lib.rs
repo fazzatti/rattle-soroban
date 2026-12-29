@@ -10,6 +10,7 @@ mod intrinsics;
 mod language;
 mod navigation;
 mod patterns;
+mod reference;
 mod sdk;
 mod sdk_docs;
 mod signature;

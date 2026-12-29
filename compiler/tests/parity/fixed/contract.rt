@@ -1,6 +1,6 @@
 #![dialect(Rust)]
 #![soroban]
-use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Val};
+use soroban_sdk::{contract, contractimpl, Bytes, BytesN, ConversionError, Env, String, Val};
 
 #[contract]
 pub struct Fixed;
@@ -58,5 +58,63 @@ impl Fixed {
         ensures { result.2 == result.4 }
     {
         (*b.as_val(), b.to_val(), b.as_bytes().clone(), b.to_bytes(), b.into_bytes())
+    }
+
+    pub fn header(data: Bytes) -> (Option<BytesN<4>>, Option<u32>)
+        reads {}
+        ensures { result.0.is_some() == (data.len() == 4) }
+        ensures { result.1.is_some() == result.0.is_some() }
+    {
+        let fixed = BytesN::<4>::try_from(&data).ok();
+        let raw: Result<[u8; 4], ConversionError> = data.try_into();
+        let code = match raw {
+            Ok(array) => Some(u32::from_be_bytes(array)),
+            Err(_) => None,
+        };
+        (fixed, code)
+    }
+
+    pub fn widths(data: Bytes) -> (bool, bool, bool, bool)
+        reads {}
+        ensures { result.0 == (data.len() == 32) }
+        ensures { result.0 == result.1 && result.0 == result.2 }
+        ensures { result.3 == data.is_empty() }
+    {
+        let a = <[u8; 32]>::try_from(&data);
+        let b: Result<BytesN<32>, _> = (&data).try_into();
+        let c = BytesN::<32>::try_from(data.clone());
+        let d = TryInto::<[u8; 0]>::try_into(data);
+        (a.is_ok(), b.is_ok(), c.is_ok(), d.is_ok())
+    }
+
+    pub fn stamp(data: BytesN<4>) -> (Bytes, u32, u32, Val)
+        reads {}
+        ensures { result.0 == data.to_bytes() }
+        ensures { result.1 == result.2 }
+    {
+        let bytes = Bytes::from(&data);
+        let first = <[u8; 4]>::from(&data);
+        let second: [u8; 4] = data.clone().into();
+        let word: Val = data.into();
+        (bytes, u32::from_be_bytes(first), u32::from_be_bytes(second), word)
+    }
+
+    pub fn checked(data: Bytes) -> BytesN<4>
+        reads {}
+        requires { data.len() == 4 }
+        traps_if { data.len() != 4 }
+        ensures { result.to_bytes() == data }
+    {
+        data.try_into().unwrap()
+    }
+
+    pub fn text(data: Bytes) -> (String, Bytes, Val)
+        reads {}
+        ensures { result.2 == result.0.to_val() }
+    {
+        let s = String::from(&data);
+        let copied = Bytes::from(&s);
+        let word: Val = s.clone().into();
+        (s, copied, word)
     }
 }

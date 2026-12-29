@@ -1,6 +1,11 @@
 use crate::{contract, error, model, rejected};
 use rattle_soroban::{compile_unverified, interface};
 
+#[path = "storage/borrowed.rs"]
+mod borrowed;
+#[path = "storage/byte_arrays.rs"]
+mod byte_arrays;
+
 #[test]
 fn a_symbol_and_an_enum_with_the_same_spelling_are_different_ledger_keys() {
     let proof = model(
@@ -267,28 +272,42 @@ fn direct_keys_and_embedded_payloads_are_not_interchangeable() {
 }
 
 #[test]
-fn conflicting_value_types_cannot_alias_through_two_enums() {
-    let msg = error(
-        r#"#[contracttype] enum A{Votes(Address)} #[contracttype] enum B{Votes(Address)}
-        #[contractimpl] impl Test{pub fn set(e:Env,a:Address){
-         let s=e.storage().persistent();
-         s.set(&A::Votes(a),&true);
-         let _:Option<u32>=s.get(&B::Votes(a));
-        }}"#,
+fn incompatible_typed_read_through_an_equivalent_enum_key_traps() {
+    let source = r#"#[contracttype] enum A{Votes(Address)} #[contracttype] enum B{Votes(Address)}
+        #[contractimpl] impl Test{
+          pub fn set(e:Env,a:Address,bad:bool) -> u32
+            reads {persistent[B::Votes(a)]} modifies {persistent[A::Votes(a)]}
+            requires {!bad} traps_if {bad} ensures {result == 7}
+          {
+            let s=e.storage().persistent();
+            if bad {s.set(&A::Votes(a),&true);} else {s.set(&A::Votes(a),&7u32);}
+            let got:Option<u32>=s.get(&B::Votes(a));
+            got.unwrap()
+          }
+        }"#;
+    model(source);
+    assert!(
+        rejected(&source.replace("requires {!bad}", "requires {true}"))
+            .contains("Verification failed")
     );
-    assert!(msg.contains("stores Bool"), "{msg}");
 }
 
 #[test]
-fn conflicting_payloads_on_the_same_tag_are_rejected() {
-    let msg = error(
-        r#"#[contracttype] enum A { P(u32) } #[contracttype] enum B { P(i32) }
-        #[contractimpl] impl Test{pub fn put(env:Env){
-            env.storage().persistent().set(&A::P(0),&7);
-            env.storage().persistent().set(&B::P(0),&8);
-        }}"#,
-    );
-    assert!(msg.contains("conflicting key types"), "{msg}");
+fn different_payload_types_on_one_tag_use_the_serialized_key() {
+    let src = r#"#[contracttype] enum A { P(u32) } #[contracttype] enum B { P(i32) }
+        #[contractimpl] impl Test{
+           pub fn put(env:Env) -> u32
+            reads {persistent[B::P(0)]} modifies {persistent[A::P(0)],persistent[B::P(0)]}
+            requires {true} ensures {result == 8}
+           {
+              let db=env.storage().persistent();
+              db.set(&A::P(0),&7u32);
+              db.set(&B::P(0),&8u32);
+              db.get::<_,u32>(&B::P(0)).unwrap()
+           }
+        }"#;
+    model(src);
+    assert!(rejected(&src.replace("result == 8", "result == 7")).contains("ensures"));
 }
 
 #[test]
@@ -325,23 +344,36 @@ fn a_symbol_guard_can_prove_that_writes_do_not_overlap() {
 }
 
 #[test]
-fn a_dynamic_symbol_cannot_share_a_domain_with_incompatible_symbol_payloads() {
-    let s = r#"#[contractimpl] impl Test {
-        pub fn put(e:Env){e.storage().temporary().set(&symbol_short!("X"),&true);}
-        pub fn write(e:Env,k:Symbol){e.storage().temporary().set(&k,&1u64);}
+fn a_dynamic_symbol_can_replace_a_differently_typed_literal() {
+    let s = r#"const X:Symbol=symbol_short!("X");
+       #[contractimpl] impl Test {
+        pub fn put(e:Env) modifies {temporary[X]} {e.storage().temporary().set(&X,&true);}
+        pub fn write(e:Env,k:Symbol) -> u64
+            reads {temporary[k]} modifies {temporary[k]} requires {true} ensures {result==1}
+        {
+            let db=e.storage().temporary();
+            db.set(&k,&1u64);
+            db.get::<_,u64>(&k).unwrap()
+        }
     }"#;
-    assert!(error(s).contains("expected Bool, got U64"));
+    model(s);
+    let wrong = s.replace("db.set(&k,&1u64)", "db.set(&k,&true)");
+    assert!(rejected(&wrong).contains("No successful execution"));
 }
 
 #[test]
 fn a_raw_val_key_cannot_hide_an_alias_with_a_typed_key() {
     let s = r#"#[contractimpl] impl Test {
-        pub fn put(e:Env,k:Val){
-            e.storage().instance().set(&k,&true);
+        pub fn put(e:Env,k:Val)
+            modifies { instance[k], instance[1u32] }
+            ensures { instance[k] == Some(false) }
+        {
+            e.storage().instance().set(&k,&false);
             e.storage().instance().set(&1u32,&true);
         }
     }"#;
-    assert!(error(s).contains("dynamic Val"));
+    assert!(rejected(s).contains("Verification failed"));
+    model(&s.replace("instance[k] == Some(false)", "instance[1u32] == Some(true)"));
 }
 
 #[test]
@@ -566,18 +598,20 @@ fn bytes_and_fixed_bytes_can_read_the_same_ledger_key() {
 }
 
 #[test]
-fn variable_and_fixed_bytes_cannot_store_incompatible_types() {
-    let msg = error(
-        r#"
-        #[contractimpl] impl Test {
-            pub fn save(e:Env,key:BytesN<32>) {
-                let storage=e.storage().persistent();
-                storage.set(&key,&true);
-                storage.set(&key.to_bytes(),&7u32);
-            }
-        }"#,
-    );
-    assert!(msg.contains("expected Bool"), "{msg}");
+fn variable_and_fixed_bytes_share_the_same_wire_key_when_values_change_type() {
+    let src = r#"#[contractimpl] impl Test {
+        pub fn save(e:Env,key:BytesN<32>) -> u32
+            reads {persistent[key]} modifies {persistent[key]} requires {true} ensures {result==7}
+        {
+            let storage=e.storage().persistent();
+            storage.set(&key,&true);
+            storage.set(&key.to_bytes(),&7u32);
+            storage.get::<_,u32>(&key).unwrap()
+        }
+    }"#;
+    model(src);
+    let stale = src.replace("storage.set(&key.to_bytes(),&7u32);", "");
+    assert!(rejected(&stale).contains("No successful execution"));
 }
 
 #[test]
@@ -638,7 +672,9 @@ fn a_later_known_storage_read_cannot_silently_retype_an_independent_write() {
         pub fn read(e:Env) -> Option<u32> {e.storage().persistent().get(&symbol_short!("slot"))}
         pub fn store(e:Env) {e.storage().persistent().set(&symbol_short!("slot"), &5);}
     }"#;
-    assert!(error(text).contains("expected U32, got I32"));
+    let wasm = |s: &str| compile_unverified(&contract(s)).unwrap().wasm;
+    assert_eq!(wasm(text), wasm(&text.replace("&5", "&5i32")));
+    assert_ne!(wasm(text), wasm(&text.replace("&5", "&5u32")));
 }
 
 #[test]
@@ -671,16 +707,23 @@ fn a_typed_fallback_selects_the_schema_for_an_unannotated_local() {
 
 #[test]
 fn a_prior_write_does_not_select_a_different_type_for_an_unsuffixed_fallback() {
-    let message = error(
-        r#"#[contractimpl] impl Test {
-        pub fn save(e:Env){e.storage().instance().set(&symbol_short!("A"),&7u32);}
-        pub fn positive(e:Env) -> bool {
-            let n = e.storage().instance().get(&symbol_short!("A")).unwrap_or(0);
+    let src = r#"const A:Symbol=symbol_short!("A"); #[contractimpl] impl Test {
+        pub fn positive(e:Env,write:bool) -> bool
+            reads {instance[A]} modifies {instance[A]}
+            requires {!write} traps_if {write} ensures {!result}
+        {
+            let s=e.storage().instance();
+            s.remove(&A);
+            if write { s.set(&A,&7u32); }
+            let n = s.get(&A).unwrap_or(0);
             n > 0
         }
-    }"#,
-    );
-    assert!(message.contains("stores U32, got I32"), "{message}");
+    }"#;
+    model(src);
+    let wasm = |s: &str| compile_unverified(&contract(s)).unwrap().wasm;
+    assert_eq!(wasm(src), wasm(&src.replace("or(0)", "or(0i32)")));
+    assert_ne!(wasm(src), wasm(&src.replace("or(0)", "or(0u32)")));
+    assert!(rejected(&src.replace("or(0)", "or(0u32)")).contains("traps_if"));
 }
 
 #[test]
@@ -720,4 +763,320 @@ fn a_ledger_timestamp_determines_an_unannotated_fallback_type() {
             {e.storage().persistent().get(&K).unwrap_or(0) > e.ledger().timestamp()}
         }"#,
     );
+}
+
+#[test]
+fn explicit_key_parameters_preserve_the_key_width_and_stored_value() {
+    let src = r#"#[contractimpl] impl Test {pub fn save(e:Env,n:i128)->i128
+        modifies { persistent[1u32] }
+        ensures { result == n }
+        {
+            let cache=e.storage().persistent();
+            cache.set::<u32,_>(&1,&n);
+            cache.get::<u32,i128>(&1).unwrap()
+        }}"#;
+    model(src);
+    assert!(error(&src.replace("::<u32,_>(&1", "::<u32,_>(&1i32")).contains("U32"));
+    let other = r#"#[contractimpl]impl Test{pub fn remove(e:Env,x:u32) {
+        let s=e.storage().temporary();
+        if s.has::<u32>(&x){s.remove::<u32>(&x);}
+    }}"#;
+    compile_unverified(&contract(other)).unwrap();
+    assert!(error(
+        "#[contractimpl] impl Test{pub fn probe(e:Env)->bool{e.executable_refs().has::<u32>(&0)}}"
+    )
+    .contains("String"));
+}
+
+#[test]
+fn token_metadata_and_standard_events_have_the_sdk_shapes() {
+    let src = r#"
+        use soroban_token_sdk::{metadata::{Metadata, TokenMetadata},TokenUtils,events};
+        #[contractimpl]impl Test{
+            pub fn initialize(e:Env,name:String, symbol:String)->u32
+             modifies {instance[symbol_short!("METADATA")]}
+             ensures {result==7}
+            {
+                let data=TokenMetadata{decimal:7,name,symbol};
+                Metadata::new(&e).set_metadata(&data);
+                TokenUtils::new(&e).metadata().get_metadata().decimal
+            }
+        }"#;
+    model(src);
+    assert!(error(&src.replace(".get_metadata()", ".get_metadata(&e)")).contains("token metadata"));
+    assert!(error("use soroban_token_sdk::events::Unknown;").contains("supported SDK"));
+    for (kind, fields) in [
+        ("Approve", "from,spender:to,amount,live_until_ledger:200"),
+        ("Transfer", "from,to,amount,to_muxed_id:None"),
+        ("TransferWithAmountOnly", "from,to,amount"),
+        ("Mint", "to,to_muxed_id:Some(5),amount"),
+        ("MintWithAmountOnly", "to,amount"),
+        ("Burn", "from,amount"),
+        ("Clawback", "from,amount"),
+    ] {
+        let body=format!("use soroban_token_sdk::events; #[contractimpl] impl Test{{pub fn run(e:Env,from:Address,to:Address,amount:i128){{events::{kind}{{{fields}}}.publish(&e);}}}}");
+        compile_unverified(&contract(&body)).unwrap_or_else(|e| panic!("{kind}: {e}"));
+    }
+}
+
+#[test]
+fn broadening_a_domain_replays_earlier_keys_and_allows_aliases() {
+    for typed in ["42u32", "symbol_short!(\"T\")", "Key::Seat(n)", "(n, 7u32)"] {
+        let source = format!(
+            r#"#[contracttype] enum Key {{ Seat(u32) }}
+            #[contractimpl] impl Test {{
+                pub fn store(e:Env, n:u32, raw:Val)
+                    modifies {{ persistent[{typed}], persistent[raw] }}
+                    ensures {{ persistent[raw] == Some(9u32) }}
+                {{
+                    let s=e.storage().persistent();
+                    s.set(&{typed}, &3u32);
+                    s.set(&raw, &9u32);
+                }}
+            }}"#
+        );
+        model(&source);
+        let alias = source.replace(
+            "persistent[raw] == Some(9u32)",
+            &format!("persistent[{typed}] == Some(3u32)"),
+        );
+        assert!(rejected(&alias).contains("Verification failed"), "{typed}");
+        let frame = source.replace(", persistent[raw]", "");
+        assert!(rejected(&frame).contains("Verification failed"), "{typed}");
+    }
+}
+
+#[test]
+fn a_tagged_key_and_the_equivalent_tuple_share_the_wire_entry() {
+    let source = r#"#[contracttype] enum Key { Seat(u32), Open }
+        #[contractimpl] impl Test {
+            pub fn store(e:Env,n:u32) -> u32
+                reads{persistent[(symbol_short!("Seat"),n)]}
+                modifies{persistent[(symbol_short!("Seat"),n)],persistent[Key::Open]}
+                ensures{persistent[Key::Seat(n)] == Some(n)}
+                ensures{persistent[(symbol_short!("Open"),)].is_none()}
+                ensures{result == n}
+            {
+                let s=e.storage().persistent();
+                let key=Key::Seat(n);
+                s.remove(&(symbol_short!("Open"),));
+                s.set(&key,&n);
+                s.get(&(symbol_short!("Seat"),n)).unwrap()
+            }
+        }"#;
+    model(source);
+    let wrong = source.replace("s.set(&key", "s.set(&(symbol_short!(\"seat\"),n)");
+    assert!(rejected(&wrong).contains("Verification failed"));
+}
+
+#[test]
+fn identical_records_and_collections_are_valid_storage_keys() {
+    for (key, ty) in [
+        ("row", "Row"),
+        ("row", "(Symbol,u32)"),
+        ("row", "Map<Symbol,u32>"),
+        ("row", "Vec<u32>"),
+        ("row", "Pair"),
+        ("row", "Ticket"),
+        ("row", "Flag"),
+        ("row", "Option<u32>"),
+    ] {
+        let src = format!(
+            r#"#[contracttype] struct Row {{ value:u32 }}
+            #[contracttype] struct Pair(Symbol,u32);
+            #[contracttype] enum Ticket{{ Line(u32), Empty }}
+            #[contracttype] #[repr(u32)] enum Flag{{ One=1, Two=2 }}
+            #[contractimpl] impl Test {{
+                pub fn store(e:Env,row:{ty},n:u32)->u32
+                    reads{{temporary[{key}]}}
+                    modifies{{temporary[{key}]}}
+                    ensures{{result==n && temporary[{key}]==Some(n)}}
+                {{
+                    let s=e.storage().temporary();
+                    s.set(&{key},&n);
+                    s.get(&{key}).unwrap()
+                }}
+            }}"#
+        );
+        model(&src);
+        assert!(rejected(&src.replace("result==n", "result!=n")).contains("Verification failed"));
+    }
+}
+
+#[test]
+fn only_the_complete_byte_view_can_name_the_entire_stored_key() {
+    let source = r#"#[contractimpl] impl Test {
+        pub fn run(e: Env, key: BytesN<4>, value: u32)->u32
+           reads { temporary[key] }
+           modifies { temporary[key] }
+           ensures { result == value }
+        {
+            let data=key.to_array();
+            let s=e.storage().temporary();
+            s.set(&data,&value);
+            s.get(&&data[..]).unwrap()
+        }
+    }"#;
+    model(source);
+    for part in ["[..3]", "[1..]", "[1..3]", "[0..0]"] {
+        let wrong = source.replace("[..]", part);
+        assert!(rejected(&wrong).contains("Verification failed"), "{part}");
+    }
+}
+
+#[test]
+fn a_dynamic_vector_key_can_hit_a_tagged_entry_but_a_map_cannot() {
+    let source = r#"#[contracttype] enum Key { Paid(u32) }
+        #[contractimpl] impl Test {
+            pub fn run(e: Env, row:Vec<Val>, m:Map<Symbol,Val>, n:u32)
+                modifies { temporary[Key::Paid(n)], temporary[row], temporary[m] }
+                ensures { temporary[row]==Some(n) }
+                ensures { temporary[m]==Some(false) }
+            {
+                let cache=e.storage().temporary();
+                cache.set(&Key::Paid(n), &1u32);
+                cache.set(&row,&n);
+                cache.set(&m,&false);
+            }
+        }"#;
+    model(source);
+    let collision = source.replace(
+        "temporary[row]==Some(n)",
+        "temporary[Key::Paid(n)]==Some(1u32)",
+    );
+    assert!(rejected(&collision).contains("Verification failed"));
+    for typed in ["12u32", "symbol_short!(\"Paid\")"] {
+        let s = format!(
+            r#"#[contractimpl] impl Test {{
+          pub fn f(e:Env,key:Val) -> u32
+             reads {{persistent[{typed}]}} modifies {{persistent[key],persistent[{typed}]}}
+             requires {{true}} ensures {{result==1}}
+          {{
+            let s=e.storage().persistent();
+            s.set(&key,&true);
+            s.set(&{typed},&1u32);
+            s.get::<_,u32>(&{typed}).unwrap()
+          }}
+        }}"#
+        );
+        model(&s);
+        let conflict = s
+            .replace("s.set(&key,&true);", "")
+            .replace("s.get::<_", "s.set(&key,&true); s.get::<_");
+        assert!(rejected(&conflict).contains("Verification failed"));
+    }
+}
+
+#[test]
+fn specializing_a_generic_cannot_keep_stale_literal_storage_slots() {
+    let source = r#"fn ident<T:Copy>(v:T)->T {v}
+        #[contractimpl] impl Test {
+            pub fn put(e:Env, raw:Val)
+                modifies { instance[symbol_short!("A")], instance[raw] }
+                ensures { A == old(A) }
+            {
+                let s=e.storage().instance();
+                s.set(&symbol_short!("A"), &ident(1u32));
+                s.set(&raw,&2u32);
+            }
+        }"#;
+    // The shorthand must disappear as soon as the domain accepts arbitrary
+    // keys. A second pass used to leave A behind as an unwritten slot.
+    for call in ["ident(1u32)", "1u32"] {
+        let case = source.replace("ident(1u32)", call);
+        let why = error(&case);
+        assert!(why.contains("unknown value A"), "{why}");
+        let check = |claim: &str| case.replace("A == old(A)", claim);
+        model(&check("instance[raw] == Some(2u32)"));
+        let wrong = check(r#"instance[symbol_short!("A")] == Some(1u32)"#);
+        assert!(rejected(&wrong).contains("Verification failed"));
+    }
+}
+
+#[test]
+fn sdk_string_literals_and_rust_text_share_a_key_but_bytes_do_not() {
+    let source = r#"#[contractimpl] impl Test {
+        pub fn store(e:Env, n:u32)->u32
+            reads { instance["Code"] }
+            modifies { instance["Code"], instance[b"Code"] }
+            ensures { result == n }
+        {
+            let s=e.storage().instance();
+            s.set(&"Code",&n);
+            s.set(&b"Code",&7u32);
+            s.get(&String::from_str(&e,"Code")).unwrap()
+        }
+    }"#;
+    model(source);
+    let wrong = source.replace(r#"&e,"Code""#, r#"&e,"code""#);
+    assert!(rejected(&wrong).contains("Verification failed"));
+
+    let dynamic = r#"#[contractimpl] impl Test {
+        pub fn round_trip(s:String, b:Bytes)
+            reads {}
+            ensures { s.to_bytes().to_string() == s }
+            ensures { b.to_string().to_bytes() == b }
+        {}
+    }"#;
+    model(dynamic);
+    assert!(rejected(&dynamic.replace("== b", "!= b")).contains("Verification failed"));
+}
+
+#[test]
+fn wire_presence_survives_unwrap_or_after_a_conditional_write() {
+    let source = r#"const FLAG: Symbol=symbol_short!("FLAG");
+    #[contractimpl] impl Test {
+        pub fn keep(e:Env, seed:u32)->(bool,bool)
+            reads{temporary[FLAG]} modifies{temporary[FLAG]}
+            ensures { result.0 == (seed!=1) }
+            ensures { result.1 == (seed>=2) }
+        {
+            let s=e.storage().temporary();
+            if seed==0 {
+                s.remove(&FLAG);
+            } else if seed==1 {
+                s.set(&FLAG,&Some(Val::from_void().to_val()));
+            } else {
+                s.set(&FLAG,&Some(Val::from_u32(seed).to_val()));
+            }
+            let saved=s.update::<_,Option<Val>>(&FLAG, |old| {
+                old.unwrap_or(Some(Val::from_void().to_val()))
+            });
+            let now:Option<Option<Val>>=s.get(&FLAG);
+            (saved.is_some(),now.unwrap().is_some())
+        }
+    }"#;
+    model(source);
+    for wrong in ["seed==0", "seed>2", "seed>=1"] {
+        assert!(rejected(&source.replace("seed>=2", wrong)).contains("Verification failed"));
+    }
+}
+
+#[test]
+fn a_host_read_can_reissue_an_object_handle_for_the_same_val() {
+    let source = r#"#[contractimpl] impl Test {
+        pub fn read(e:Env,x:Val)->(bool,bool)
+            reads{instance[1u32]} modifies{instance[1u32]}
+            ensures{result.0}
+        {
+            let s=e.storage().instance();
+            s.set(&1u32,&x);
+            let y:Val=s.get(&1u32).unwrap();
+            (x.is_object()==y.is_object(),x.shallow_eq(&y))
+        }
+    }"#;
+    model(source);
+    assert!(rejected(&source.replace("result.0", "result.1")).contains("Verification failed"));
+}
+
+#[test]
+fn executable_reference_reads_must_request_a_full_hash() {
+    let source = r#"#[contractimpl] impl Test {
+        pub fn version(e:Env,tag:String)->Option<BytesN<16>> {
+            e.executable_refs().get(&tag)
+        }
+    }"#;
+    let why = error(source);
+    assert!(why.contains("stores BytesN(32), got BytesN(16)"), "{why}");
+    compile_unverified(&contract(&source.replace("<16>", "<32>"))).unwrap();
 }

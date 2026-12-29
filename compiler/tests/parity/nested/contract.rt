@@ -14,7 +14,7 @@ impl Nested {
         authorizes { e.authorize_as_current_contract(vec![&e, InvokerContractAuthEntry::Contract(SubContractInvocation { context: ContractContext { contract: target, fn_name: symbol_short!("store"), args: vec![&e, e.current_contract_address().into_val(&e), allowed.into_val(&e)] }, sub_invocations: Vec::new(&e) })]) }
         calls { e.invoke_contract::<()>(&bridge, &symbol_short!("relay"), vec![&e, target.into_val(&e), symbol_short!("store").into_val(&e), vec![&e, e.current_contract_address().into_val(&e), actual.into_val(&e)].into_val(&e)]) }
     {
-        let owner = e.current_contract_address();
+        let owner = Env::current_contract_address(&e);
         let method = symbol_short!("store");
         let context = ContractContext {
             contract: target.clone(),
@@ -23,7 +23,7 @@ impl Nested {
         };
         let invocation = SubContractInvocation { context, sub_invocations: Vec::new(&e) };
         let entry = InvokerContractAuthEntry::Contract(invocation);
-        e.authorize_as_current_contract(vec![&e, entry]);
+        Env::authorize_as_current_contract(&e, vec![&e, entry]);
         let payload: Vec<Val> = vec![&e, owner.into_val(&e), actual.into_val(&e)];
         let args = vec![&e, target.into_val(&e), method.into_val(&e), payload.into_val(&e),];
         e.invoke_contract::<()>(&bridge, &symbol_short!("relay"), args);

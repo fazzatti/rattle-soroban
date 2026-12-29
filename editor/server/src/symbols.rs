@@ -2,7 +2,7 @@
 //! Avoid text searches so comments and string literals cannot declare symbols.
 use crate::{
     source::Source,
-    structure::{Function, Group},
+    structure::{after_generics, Function, Group},
 };
 use lsp_types::SymbolKind;
 use serde_json::{json, Value};
@@ -108,6 +108,7 @@ impl Decl {
 
 #[derive(Default)]
 pub struct Index {
+    pub sources: crate::reference::Names,
     pub entries: BTreeMap<usize, Decl>,
     names: HashMap<String, Vec<usize>>,
     children: HashMap<usize, Vec<usize>>,
@@ -115,7 +116,10 @@ pub struct Index {
 
 impl Index {
     pub fn new(s: &Source, functions: &[Function], groups: &[Group]) -> Self {
-        let mut index = Index::default();
+        let mut index = Index {
+            sources: crate::reference::Names::new(s),
+            ..Index::default()
+        };
         for g in groups {
             let name = g.keyword + 1;
             let mut d = Decl::new(s, Kind::Conditions, name, g.keyword..g.end);
@@ -130,18 +134,34 @@ impl Index {
         for i in 0..s.tokens.len() {
             let owner = s.parent(i).and_then(|p| owners.get(&p).copied());
             match s.word(i) {
-                "struct" | "enum" | "trait" | "impl" if is_name(s, i + 1) => {
-                    let d = index.container(s, i, &mut owners);
+                "struct" | "enum" | "trait" | "impl" => {
+                    let Some(name) = container_name(s, i) else {
+                        continue;
+                    };
+                    let d = index.container(s, i, name, &mut owners);
+                    let params = if d.kind == Kind::Impl {
+                        i + 1
+                    } else {
+                        name + 1
+                    };
+                    index.generics(s, params, d.span.end);
                     index.entries.insert(d.name, d);
                 }
                 "fn" if functions.peek().is_some_and(|f| f.keyword == i) => {
                     let f = functions.next().unwrap();
                     index.method(s, f, owner);
                 }
-                "let" if i > 0 && s.word(i - 1) == "if" => index.conditional(s, i),
-                "let" if s.word(i + 1) == "(" => index.destructure(s, i),
+                "let" if i > 0 && matches!(s.word(i - 1), "if" | "while" | "&") => {
+                    index.conditional(s, i)
+                }
+                "let" if matches!(s.word(i + 1), "(" | "[") || s.word(i + 2) == "(" => {
+                    index.destructure(s, i)
+                }
                 "match" => index.match_arms(s, i),
-                "|" if i > 0 && matches!(s.word(i - 1), "(" | ",") => index.closure(s, i),
+                "|" if i > 0 && matches!(s.word(i - 1), "(" | "," | "move" | "=") => {
+                    index.closure(s, i)
+                }
+                "const" if index.entries.contains_key(&(i + 1)) => {}
                 "let" | "const" | "static" | "type" => index.binding(s, i),
                 "for" => index.for_loop(s, i),
                 _ => {}
@@ -160,7 +180,32 @@ impl Index {
         index
     }
 
-    fn container(&mut self, s: &Source, i: usize, owners: &mut HashMap<usize, usize>) -> Decl {
+    fn generics(&mut self, s: &Source, start: usize, end: usize) {
+        if s.word(start) != "<" {
+            return;
+        }
+        let Some(close) = after_generics(s, start) else {
+            return;
+        };
+        for part in split_arguments(s, start + 1..close - 1) {
+            let constant = s.word(part.start) == "const";
+            let name = part.start + usize::from(constant);
+            if name < part.end && is_name(s, name) {
+                let mut d = Decl::new(s, Kind::Local, name, part.clone());
+                d.label = format!("{}{}", if constant { "" } else { "type " }, label(s, part));
+                d.scope = start + 1..end;
+                self.entries.insert(name, d);
+            }
+        }
+    }
+
+    fn container(
+        &mut self,
+        s: &Source,
+        i: usize,
+        name: usize,
+        owners: &mut HashMap<usize, usize>,
+    ) -> Decl {
         let start = header_start(s, i);
         let attr = (start..i)
             .filter(|&j| s.word(j) == "[")
@@ -172,7 +217,6 @@ impl Index {
             "trait" => Kind::Trait,
             _ => Kind::Impl,
         };
-        let name = i + 1;
         let open = until(s, name + 1, &["{", ";", "}", "fn"]);
         let block = s.word(open) == "{";
         let end = if block {
@@ -190,7 +234,13 @@ impl Index {
         if kind == Kind::Trait && attr.clone().any(|n| n == "contractclient") {
             d.client = Some(
                 (start..i)
-                    .find(|&j| s.word(j) == "name" && s.word(j + 1) == "=")
+                    .find(|&j| {
+                        s.word(j) == "name"
+                            && s.word(j + 1) == "="
+                            && s.parent(j).is_some_and(|p| {
+                                crate::language::attribute_owner(s, p) == "contractclient"
+                            })
+                    })
                     .map_or_else(
                         || s.word(name).to_owned(),
                         |j| s.word(j + 2).trim_matches('"').to_owned(),
@@ -204,7 +254,24 @@ impl Index {
                 Kind::Struct | Kind::Event => Some(Kind::Field),
                 _ => None,
             };
-            if let Some(child) = child {
+            if child == Some(Kind::Field)
+                && s.parent(i)
+                    .is_some_and(|p| p >= 2 && s.word(p - 2) == "sol" && s.word(p - 1) == "!")
+            {
+                // Solidity ABI fields put the type before the name.
+                let mut field = open + 1;
+                while field + 1 < end {
+                    let semi = until(s, field, &[";", "}"]).min(end);
+                    if semi > field + 1 && is_name(s, semi - 1) {
+                        let mut d = Decl::new(s, Kind::Field, semi - 1, field..semi);
+                        d.owner = Some(name);
+                        d.label = label(s, field..semi);
+                        d.ty = label(s, field..semi - 1);
+                        self.entries.insert(d.name, d);
+                    }
+                    field = semi + 1;
+                }
+            } else if let Some(child) = child {
                 self.members(s, open, end, name, child);
             }
         }
@@ -223,10 +290,14 @@ impl Index {
         d.label = label(s, f.keyword..f.signature_end);
         let close = s.pair(f.args).unwrap();
         d.ty = if s.word(close + 1) == "-" && close + 3 < f.signature_end {
-            label(s, close + 3..f.signature_end)
+            let end = (close + 3..f.signature_end)
+                .find(|&j| s.word(j) == "where")
+                .unwrap_or(f.signature_end);
+            label(s, close + 3..end)
         } else {
             "()".into()
         };
+        self.generics(s, name + 1, f.end);
         self.entries.insert(name, d);
         self.members(s, f.args, close, name, Kind::Param);
     }
@@ -254,9 +325,16 @@ impl Index {
             }
             if s.word(name + 1) == ":" {
                 d.ty = label(s, name + 2..part.end);
+            } else if s.word(name) == "self" && kind == Kind::Param {
+                if let Some(parent) = self.entries[&owner].owner {
+                    d.ty = s.word(parent).into();
+                }
             }
             if kind == Kind::Variant {
                 d.ty = s.word(owner).into();
+                if s.word(name + 1) == "{" {
+                    self.members(s, name + 1, part.end - 1, name, Kind::Field);
+                }
             }
             self.entries.insert(name, d);
         }
@@ -296,6 +374,9 @@ impl Index {
             }
         }
         d.label = label(s, i..if kind == Kind::Local { eq } else { end });
+        if kind == Kind::Type {
+            self.generics(s, name + 1, end);
+        }
         self.entries.insert(name, d);
     }
 
@@ -345,6 +426,19 @@ impl Index {
             "range":s.range(s.start(d.span.start)..s.end(d.span.end-1)),
             "selectionRange":s.range(s.tokens[d.name].span.clone()),"children":children})
     }
+}
+
+// In impl<T> Trait for Record<T>, Self and method lookups use Record.
+fn container_name(s: &Source, i: usize) -> Option<usize> {
+    let mut name = i + 1;
+    if s.word(i) == "impl" {
+        name = after_generics(s, name)?;
+        let keyword = until(s, name, &["for", "{", "}", ";", "fn"]);
+        if s.word(keyword) == "for" {
+            name = keyword + 1;
+        }
+    }
+    is_name(s, name).then_some(name)
 }
 
 fn is_name(s: &Source, i: usize) -> bool {
@@ -404,7 +498,7 @@ pub fn split_arguments(s: &Source, span: Range<usize>) -> Vec<Range<usize>> {
                 start = i + 1;
             }
             "<" => angles += 1,
-            ">" => angles = angles.saturating_sub(1),
+            ">" if i == 0 || s.word(i - 1) != "-" => angles = angles.saturating_sub(1),
             _ => {}
         }
         i = s.pair(i).filter(|&p| p > i).unwrap_or(i) + 1;

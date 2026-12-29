@@ -97,6 +97,7 @@ pub(crate) fn observer(id: &str) -> bool {
             | "serialize_to_bytes"
             | "address_to_strkey"
             | "string_to_bytes"
+            | "bytes_to_string"
             | "i256_val_to_be_bytes"
             | "u256_val_to_be_bytes"
     )

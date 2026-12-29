@@ -1,0 +1,20 @@
+[package]
+name = "sep41-testnet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Off-chain only. The contracts have separate builds and feature graphs.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+stellar-colibri = "=1.0.0"
+stellar-xdr = { version = "=30.0.0", features = ["base64", "std", "serde"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[profile.dev]
+debug = false
+incremental = false

@@ -84,6 +84,12 @@ impl Pair {
 
 pub(super) fn report(dir: &Path, exports: &BTreeSet<String>) {
     shapes::report(dir);
+    report_parameters(dir, exports);
+}
+
+// A separate suite with exclusively scalar inputs still checks every
+// argument mutation and arity. Only compound inputs yield nested shapes.
+pub(super) fn report_parameters(dir: &Path, exports: &BTreeSet<String>) {
     let mut rows = vec!["guest,method,parameters,wrong_types,wrong_arities".to_string()];
     let mut count = 0;
     for export in exports {

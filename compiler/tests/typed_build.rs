@@ -6,6 +6,69 @@ use case::{Case, CLI};
 use std::{fs, process::Command};
 
 #[test]
+fn memory_build_replay_binds_the_selected_plan_to_the_exact_module() {
+    let source = include_str!("../../examples/sep41/token.rt");
+    let c = Case::new();
+    c.build(
+        source,
+        &["--optimize-for", "memory", "--smt-dir", "proof"],
+        None,
+    );
+    let wasm = fs::read(c.out()).unwrap();
+    let original = c.0.join("proof/spec.json");
+    let mut spec: serde_json::Value =
+        serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    assert_eq!(spec[0]["optimization"], "memory");
+    assert_eq!(spec[0]["typed"], source);
+    let replay = || {
+        let mut cmd = Command::new(CLI);
+        cmd.args(["verify", "proof/spec.json", "out/test.wasm"]);
+        cmd
+    };
+    c.run(&mut replay(), None);
+    spec[0].as_object_mut().unwrap().remove("optimization");
+    fs::write(&original, serde_json::to_vec(&spec).unwrap()).unwrap();
+    c.run(&mut replay(), Some("canonical module"));
+    let result = Command::new(CLI)
+        .current_dir(&c.0)
+        .args(["build", "test.rt", "--optimize-for", "cpu", "--unverified"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    // An unverified build must leave the verified memory artifact intact.
+    let cpu_path = "out/unverified/test.wasm";
+    let cpu = fs::read(c.0.join(cpu_path)).unwrap();
+    assert!(cpu == rattle_soroban::compile_unverified(source).unwrap().wasm);
+    assert_ne!(cpu, wasm);
+    assert!(fs::read(c.out()).unwrap() == wasm);
+    c.run(
+        Command::new(CLI).args(["verify", "proof/spec.json", cpu_path]),
+        None,
+    );
+    spec[0]["optimization"] = "memory".into();
+    spec[0].as_object_mut().unwrap().remove("typed");
+    fs::write(&original, serde_json::to_vec(&spec).unwrap()).unwrap();
+    c.run(
+        &mut replay(),
+        Some("requires a typed Soroban specification"),
+    );
+    c.build(
+        source,
+        &["--optimize-for", "gas"],
+        Some("Choose cpu or memory"),
+    );
+    c.build(
+        source,
+        &["--optimize-for", "cpu", "--optimize-for", "memory"],
+        Some("Rattle Soroban"),
+    );
+}
+
+#[test]
 fn the_rwa_prover_checks_both_sides_of_a_transfer() {
     let c = Case::new();
     let output = c.build(
@@ -40,6 +103,22 @@ fn the_rwa_prover_checks_both_sides_of_a_transfer() {
         let before = fs::read_to_string(c.0.join("proof").join(name)).unwrap();
         let after = fs::read_to_string(c.0.join("replay").join(name)).unwrap();
         assert!(before.contains("check-sat") && after.contains("check-sat"));
+        let stem = name.strip_suffix(".smt2").unwrap();
+        for (folder, body) in [("proof", &before), ("replay", &after)] {
+            let path = c.0.join(folder);
+            let index: serde_json::Value =
+                serde_json::from_slice(&fs::read(path.join("queries.json")).unwrap()).unwrap();
+            let sha = rattle_soroban::verifier::digest;
+            let digest = sha(&fs::read(c.0.join("out/test.wasm")).unwrap());
+            assert!(body.starts_with(&format!("; {stem} counterexample, wasm sha256 {digest}\n")));
+            assert_eq!(index["format"], 1);
+            assert_eq!(index["wasm_sha256"], digest);
+            assert_eq!(
+                index["spec_sha256"],
+                sha(&fs::read(path.join("spec.json")).unwrap())
+            );
+            assert_eq!(index["queries"][name], sha(body.as_bytes()));
+        }
         assert_eq!(before.contains("arg_i "), name.contains(".item."));
         assert_eq!(after.contains("arg_i "), name.contains(".item."));
     }
@@ -61,6 +140,10 @@ fn the_vault_build_proves_the_share_transition_and_saves_the_price_checks() {
     let query = fs::read_to_string(c.0.join("proof/preview_deposit.smt2")).unwrap();
     assert!(query.contains("host_call"));
     assert!(query.contains("check-sat"));
+    let replay = z3::Solver::new();
+    replay.load_smtlib2(query).unwrap();
+    assert_eq!(replay.get_assertions().len(), 1);
+    assert_eq!(replay.check(), z3::SatResult::Unsat);
 }
 
 #[test]
@@ -311,4 +394,41 @@ fn a_failed_group_names_the_source_and_the_use_and_does_not_write_wasm() {
         "{rejected}"
     );
     assert!(!c.out().exists());
+}
+
+#[test]
+fn proof_export_propagates_an_index_write_error_and_retries_in_a_fresh_directory() {
+    let c = Case::new();
+    let program = rattle_soroban::compile(
+        r#"#![no_std]
+            use soroban_sdk::{contract, contractimpl};
+            #[contract] pub struct Read;
+            #[contractimpl] impl Read {
+                pub fn echo(n:u32)->u32 ensures { result == n } { n }
+            }"#,
+        true,
+    )
+    .unwrap();
+    let checks = program.checks.unwrap();
+    let blocked = c.0.join("queries.json");
+    fs::create_dir(&blocked).unwrap();
+    assert!(checks.verify_wasm(&program.wasm, Some(&c.0), None).is_err());
+    assert!(blocked.is_dir());
+    assert!(c.0.join("echo.smt2").is_file());
+    assert!(c.0.join("spec.json").is_file());
+
+    let retry = c.0.join("retry");
+    checks
+        .verify_wasm(&program.wasm, Some(&retry), None)
+        .unwrap();
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(retry.join("queries.json")).unwrap()).unwrap();
+    assert_eq!(
+        index["wasm_sha256"],
+        rattle_soroban::verifier::digest(&program.wasm)
+    );
+    assert_eq!(
+        index["queries"]["echo.smt2"],
+        rattle_soroban::verifier::digest(&fs::read(retry.join("echo.smt2")).unwrap())
+    );
 }

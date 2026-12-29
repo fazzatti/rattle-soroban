@@ -1,17 +1,18 @@
 #![no_std]
+use soroban_sdk as sdk;
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
-    panic_with_error, symbol_short, Env, Symbol,
+    contractevent, contractmeta, contracttype, panic_with_error, symbol_short, Env, Symbol,
 };
 
 contractmeta!(key = "description", val = "Ledger credits");
 contractmeta!(key = "asset", val = "Units");
+contractmeta!(key = "schema", val = concat!(stringify!(Receipt), "-v", 2));
 
 pub type Credit = Units;
 type Units = u32;
 const TOTAL: Symbol = symbol_short!("TOTAL");
 
-#[contracttype]
+#[contracttype(crate_path = "sdk")]
 pub struct Receipt {
     pub total: Credit,
     pub ledger: u32,
@@ -22,14 +23,14 @@ pub struct Draft {
     pub name: Symbol,
 }
 
-#[contracterror]
+#[sdk::contracterror(crate_path = "sdk")]
 #[derive(Copy, Clone)]
 #[repr(u32)]
 pub enum Error {
     Limit = 7,
 }
 
-#[contractevent]
+#[contractevent(crate_path = "sdk", topics = ["credited"])]
 pub struct Credited {
     pub units: Credit,
 }
@@ -39,10 +40,10 @@ pub struct Cancelled {
     pub id: u32,
 }
 
-#[contract]
+#[sdk::contract(crate_path = "sdk")]
 pub struct Journal;
 
-#[contractimpl]
+#[sdk::contractimpl(crate_path = "sdk")]
 impl Journal {
     /// Records a credit in the current ledger.
     pub fn credit(env: Env, units: Credit) -> Receipt {

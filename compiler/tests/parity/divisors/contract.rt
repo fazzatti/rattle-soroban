@@ -1,0 +1,205 @@
+#![dialect(Rust)]
+#![soroban]
+use core::num::{NonZero, NonZeroI32, NonZeroI64, NonZeroU32, NonZeroU64};
+use soroban_sdk::{contract, contractimpl};
+
+#[contract]
+pub struct Divisors;
+
+#[contractimpl]
+impl Divisors {
+    /// Return each member's share and the number of undistributed units.
+    pub fn split(total: u64, members: u32) -> (u64, u64)
+        reads {}
+        requires { members > 0 }
+        traps_if { members == 0 }
+        ensures { result.0 == total / (members as u64) }
+        ensures { result.1 == total % (members as u64) }
+    {
+        let count = NonZeroU32::new(members).unwrap();
+        let divisor = NonZeroU64::from(count);
+        (total / divisor, total % divisor)
+    }
+
+    /// Plan only nonempty batches with a positive capacity.
+    pub fn batches(items: u32, capacity: u32) -> Option<u32>
+        reads {}
+        requires { true }
+        ensures { result.is_none() == (items == 0 || capacity == 0) }
+        ensures { result.is_none() || result.unwrap() == (items - 1) / capacity + 1 }
+    {
+        let limit = NonZeroU32::new(capacity)?;
+        let count = NonZero::new(items)?;
+        Some(count.div_ceil(limit).get())
+    }
+
+    /// Accept only positive lot sizes that fit a 32-bit order.
+    pub fn lot(units: u64) -> Option<u32>
+        reads {}
+        requires { true }
+        ensures { result.is_none() == (units == 0 || units > u32::MAX as u64) }
+        ensures { result.is_none() || result.unwrap() as u64 == units }
+    {
+        let size = NonZero::<u64>::new(units)?;
+        let lot = NonZeroU32::try_from(size).ok()?;
+        Some(lot.get())
+    }
+
+    /// Reject both a zero adjustment and an unrepresentable reversal.
+    pub fn reverse(delta: i64) -> Option<i64>
+        reads {}
+        requires { true }
+        ensures { result.is_none() == (delta == 0 || delta == i64::MIN) }
+        ensures { result.is_none() || result.unwrap() == -delta }
+    {
+        let change = NonZeroI64::new(delta)?;
+        Some(change.checked_neg()?.get())
+    }
+
+    /// Count occupied slots and locate the outermost bits of a nonempty mask.
+    pub fn mask(flags: u32) -> (u32, u32, u32, bool, i32)
+        reads {}
+        requires { flags != 0 }
+        traps_if { flags == 0 }
+        ensures { result.0 == flags.leading_zeros() && result.1 == flags.trailing_zeros() }
+        ensures { result.2 == flags.count_ones() && result.3 == flags.is_power_of_two() }
+        ensures { result.4 == flags as i32 }
+    {
+        let bits = NonZeroU32::new(flags).unwrap();
+        (
+            bits.leading_zeros(),
+            bits.trailing_zeros(),
+            bits.count_ones().get(),
+            bits.is_power_of_two(),
+            bits.cast_signed().get(),
+        )
+    }
+
+    /// Estimate storage, binary and decimal depth, square grid width and a midpoint target.
+    pub fn capacity(units: u32, goal: u32) -> (Option<u32>, u32, u32, u32, u32)
+        reads {}
+        requires { units > 0 && goal > 0 }
+        traps_if { units == 0 || goal == 0 }
+        ensures { result.0.is_none() == (units > 2147483648u32) }
+        ensures { result.1 == units.checked_ilog2().unwrap() }
+        ensures { result.2 == units.checked_ilog10().unwrap() }
+        ensures { result.3 == units.isqrt() }
+        ensures { result.4 == (units + goal) / 2 }
+    {
+        let size = NonZeroU32::new(units).unwrap();
+        let target = NonZeroU32::new(goal).unwrap();
+        (
+            size.checked_next_power_of_two().map(NonZeroU32::get),
+            size.ilog2(),
+            size.ilog10(),
+            size.isqrt().get(),
+            size.midpoint(target).get(),
+        )
+    }
+
+    /// Show the exact total when it fits, alongside a capped display value.
+    pub fn quote(price: u32, count: u32, fee: u32) -> (Option<u32>, u32)
+        reads {}
+        requires { price > 0 && count > 0 }
+        traps_if { price == 0 || count == 0 }
+        ensures { result.0.is_some() == (price * count + fee <= u32::MAX) }
+        ensures { result.1 == if price * count + fee > u32::MAX { u32::MAX } else { price * count + fee } }
+    {
+        let unit = NonZeroU32::new(price).unwrap();
+        let quantity = NonZeroU32::new(count).unwrap();
+        let exact = match unit.checked_mul(quantity) {
+            Some(subtotal) => subtotal.checked_add(fee).map(NonZeroU32::get),
+            None => None,
+        };
+        let capped = unit.saturating_mul(quantity).saturating_add(fee);
+        (exact, capped.get())
+    }
+
+    /// Report how many slots fit in a square layout, with an explicit cap.
+    pub fn square(side: u32) -> (Option<u32>, u32)
+        reads {}
+        requires { side > 0 }
+        traps_if { side == 0 }
+        ensures { result.0.is_some() == (side * side <= u32::MAX) }
+        ensures { result.1 == if side * side > u32::MAX { u32::MAX } else { side * side } }
+    {
+        let width = NonZeroU32::new(side).unwrap();
+        (
+            width.checked_pow(2).map(NonZeroU32::get),
+            width.saturating_pow(2).get(),
+        )
+    }
+
+    /// Compare magnitude policies for adjustments, including the most negative word.
+    pub fn magnitude(delta: i32) -> (Option<i32>, i32, bool, i32, i32, u32)
+        reads {}
+        requires { delta != 0 }
+        traps_if { delta == 0 }
+        ensures { result.0.is_none() == (delta == i32::MIN) }
+        ensures { result.2 == (delta == i32::MIN) && result.1 == result.4 }
+        ensures { result.3 == if delta == i32::MIN { i32::MAX } else { result.1 } }
+        ensures { result.5 as i64 == if delta < 0 { -(delta as i64) } else { delta as i64 } }
+    {
+        let change = NonZeroI32::new(delta).unwrap();
+        let (amount, overflow) = change.overflowing_abs();
+        (
+            change.checked_abs().map(NonZeroI32::get),
+            amount.get(),
+            overflow,
+            change.saturating_abs().get(),
+            change.wrapping_abs().get(),
+            change.unsigned_abs().get(),
+        )
+    }
+
+    /// Classify a reversible change and preserve its raw bit pattern for export.
+    pub fn direction(delta: i32) -> (bool, bool, u32, i32)
+        reads {}
+        requires { delta != 0 && delta != i32::MIN }
+        traps_if { delta == 0 || delta == i32::MIN }
+        ensures { result.0 == (delta > 0) && result.1 == (delta < 0) }
+        ensures { result.2 == delta as u32 }
+        ensures { result.3 == if delta < 0 { -delta } else { delta } }
+    {
+        let change = NonZeroI32::new(delta).unwrap();
+        (
+            change.is_positive(),
+            change.is_negative(),
+            change.cast_unsigned().get(),
+            change.abs().get(),
+        )
+    }
+
+    /// Compare reversal policies before deciding whether to accept an adjustment.
+    pub fn reversal(delta: i32) -> (i32, bool, i32, i32)
+        reads {}
+        requires { delta != 0 }
+        traps_if { delta == 0 }
+        ensures { result.1 == (delta == i32::MIN) }
+        ensures { result.0 == result.3 && result.0 == if result.1 { i32::MIN } else { -delta } }
+        ensures { result.2 == if result.1 { i32::MAX } else { -delta } }
+    {
+        let change = NonZeroI32::new(delta).unwrap();
+        let (reversed, overflow) = change.overflowing_neg();
+        (
+            reversed.get(),
+            overflow,
+            change.saturating_neg().get(),
+            change.wrapping_neg().get(),
+        )
+    }
+
+    /// Price one line of a compact order with an optional one-unit rush fee.
+    pub fn order(price: u32, lots: u32, rush: u32) -> Option<u32>
+        reads {}
+        requires { true }
+        ensures { result.is_none() == (price > 65535 || lots > 255 || rush > 1) }
+        ensures { result.is_none() || result.unwrap() == price * lots + rush }
+    {
+        let cents = u16::try_from(price).ok()?;
+        let quantity: Result<u8, _> = lots.try_into();
+        let units: u32 = quantity.ok()?.into();
+        let priority = bool::try_from(rush).ok()?;
+        Some(u32::from(cents) * units + u32::from(priority))
+    }
+}

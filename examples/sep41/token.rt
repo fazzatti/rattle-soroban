@@ -1,0 +1,448 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    assert_with_error, contract, contracterror, contractevent, contractimpl, contractmeta,
+    contracttype, panic_with_error, Address, Env, MuxedAddress, String,
+};
+
+contractmeta!(key = "description", val = "Fixed issuance for SEP-41 Testnet comparisons.");
+
+const ISSUANCE: i128 = 1_000_000_000_000;
+// OpenZeppelin Base renews an existing balance from 29 to 30 days.
+const BALANCE_TTL_THRESHOLD: u32 = 501_120;
+const BALANCE_EXTEND_AMOUNT: u32 = 518_400;
+
+#[contracttype]
+pub struct AllowanceKey {
+    pub owner: Address,
+    pub spender: Address,
+}
+
+#[contracttype]
+pub struct AllowanceData {
+    pub amount: i128,
+    pub live_until_ledger: u32,
+}
+
+#[contracttype]
+pub struct Metadata {
+    pub decimals: u32,
+    pub name: String,
+    pub symbol: String,
+}
+
+#[contracttype]
+pub enum FungibleStorageKey {
+    Meta,
+    Balance(Address),
+    Allowance(AllowanceKey),
+}
+
+#[contracterror]
+#[derive(Copy, Clone)]
+#[repr(u32)]
+pub enum FungibleTokenError {
+    /// Indicates an error related to the current balance of account from which
+    /// tokens are expected to be transferred.
+    InsufficientBalance = 100,
+    /// Indicates a failure with the allowance mechanism when a given spender
+    /// doesn't have enough allowance.
+    InsufficientAllowance = 101,
+    /// Indicates an invalid value for `live_until_ledger` when setting an
+    /// allowance.
+    InvalidLiveUntilLedger = 102,
+    /// Indicates an error when an input that must be >= 0
+    LessThanZero = 103,
+    /// Indicates an overflow or underflow in an arithmetic operation
+    MathOverflow = 104,
+    /// Indicates access to uninitialized metadata
+    UnsetMetadata = 105,
+    /// Indicates that the operation would have caused `total_supply` to exceed
+    /// the `cap`.
+    ExceededCap = 106,
+    /// Indicates the supplied `cap` is not a valid cap value.
+    InvalidCap = 107,
+    /// Indicates the Cap was not set.
+    CapNotSet = 108,
+    /// Indicates the SAC address was not set.
+    SACNotSet = 109,
+    /// Indicates a SAC address different than expected.
+    SACAddressMismatch = 110,
+    /// Indicates a missing function parameter in the SAC contract context.
+    SACMissingFnParam = 111,
+    /// Indicates an invalid function parameter in the SAC contract context.
+    SACInvalidFnParam = 112,
+    /// The user is not allowed to perform this operation
+    UserNotAllowed = 113,
+    /// The user is blocked and cannot perform this operation
+    UserBlocked = 114,
+}
+
+/// Event emitted when tokens are transferred between addresses without a
+/// muxed destination.
+///
+/// Per SEP-41, the event data is a bare `i128` when no muxed address is
+/// involved. The `data_format = "single-value"` attribute ensures the
+/// `amount` field is serialized as a bare value rather than a map.
+#[contractevent(data_format = "single-value")]
+pub struct Transfer {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+}
+
+/// Event emitted when tokens are transferred to a muxed address.
+///
+/// Per SEP-41, when the destination is a [`MuxedAddress`] the event data
+/// carries both the amount and the muxed identifier so that off-chain
+/// consumers can attribute the transfer to the correct sub-account.
+///
+/// Uses `topics = ["transfer"]` so that both [`Transfer`] and
+/// [`MuxedTransfer`] share the same `"transfer"` event symbol, as required
+/// by SEP-41.
+#[contractevent(topics = ["transfer"])]
+pub struct MuxedTransfer {
+    #[topic]
+    pub from: Address,
+    #[topic]
+    pub to: Address,
+    pub to_muxed_id: Option<u64>,
+    pub amount: i128,
+}
+
+/// Event emitted when an allowance is approved.
+#[contractevent]
+pub struct Approve {
+    #[topic]
+    pub owner: Address,
+    #[topic]
+    pub spender: Address,
+    pub amount: i128,
+    pub live_until_ledger: u32,
+}
+
+/// Event emitted when tokens are minted.
+#[contractevent]
+pub struct Mint {
+    #[topic]
+    pub to: Address,
+    pub amount: i128,
+}
+
+/// Event emitted when tokens are burned.
+#[contractevent]
+pub struct Burn {
+    #[topic]
+    pub from: Address,
+    pub amount: i128,
+}
+
+#[contract]
+pub struct Token;
+
+#[view]
+fn pair(owner: Address, spender: Address) -> AllowanceKey {
+    AllowanceKey { owner, spender }
+}
+
+fn allowance_data(env: &Env, owner: Address, spender: Address) -> AllowanceData {
+    let key = FungibleStorageKey::Allowance(pair(owner, spender));
+    let data = env.storage().temporary().get::<_, AllowanceData>(&key)
+        .unwrap_or(AllowanceData { amount: 0, live_until_ledger: 0 });
+    if data.live_until_ledger < env.ledger().sequence() {
+        AllowanceData { amount: 0, live_until_ledger: 0 }
+    } else {
+        data
+    }
+}
+
+fn set_allowance(
+    env: &Env, owner: Address, spender: Address, amount: i128, live_until_ledger: u32,
+) {
+    assert_with_error!(env, amount >= 0, FungibleTokenError::LessThanZero);
+    let current = env.ledger().sequence();
+    assert_with_error!(
+        env,
+        live_until_ledger <= env.ledger().max_live_until_ledger()
+            && (amount == 0 || live_until_ledger >= current),
+        FungibleTokenError::InvalidLiveUntilLedger
+    );
+    let key = FungibleStorageKey::Allowance(pair(owner, spender));
+    let store = env.storage().temporary();
+    store.set(&key, &AllowanceData { amount, live_until_ledger });
+    if amount > 0 {
+        // The expiry ledger itself is usable. Base passes the exact difference.
+        let live_for = live_until_ledger - current;
+        store.extend_ttl(&key, live_for, live_for);
+    }
+}
+
+fn spend(env: &Env, owner: Address, spender: Address, amount: i128) {
+    assert_with_error!(env, amount >= 0, FungibleTokenError::LessThanZero);
+    let data = allowance_data(env, owner.clone(), spender.clone());
+    assert_with_error!(env, data.amount >= amount, FungibleTokenError::InsufficientAllowance);
+    // A zero spend leaves even a missing or expired entry untouched.
+    if amount > 0 {
+        set_allowance(env, owner, spender, data.amount - amount, data.live_until_ledger);
+    }
+}
+
+fn read_balance(env: &Env, id: Address) -> i128 {
+    let key = FungibleStorageKey::Balance(id);
+    let store = env.storage().persistent();
+    if let Some(value) = store.get::<_, i128>(&key) {
+        store.extend_ttl(&key, BALANCE_TTL_THRESHOLD, BALANCE_EXTEND_AMOUNT);
+        value
+    } else {
+        0
+    }
+}
+
+fn debit(env: &Env, from: Address, amount: i128) {
+    assert_with_error!(env, amount >= 0, FungibleTokenError::LessThanZero);
+    let balance = read_balance(env, from.clone());
+    assert_with_error!(env, balance >= amount, FungibleTokenError::InsufficientBalance);
+    env.storage().persistent().set(&FungibleStorageKey::Balance(from), &(balance - amount));
+}
+
+fn credit(env: &Env, to: Address, amount: i128) {
+    // Read after the debit, so a transfer to the same address restores its balance.
+    let balance = read_balance(env, to.clone());
+    // Both callers pass a nonnegative amount (fixed issuance or a checked
+    // debit). Keep the checked addition visible to the arithmetic proof.
+    assert_with_error!(env, balance <= i128::MAX - amount, FungibleTokenError::MathOverflow);
+    env.storage().persistent().set(&FungibleStorageKey::Balance(to), &(balance + amount));
+}
+
+fn metadata(env: &Env) -> Metadata {
+    env.storage().instance().get::<_, Metadata>(&FungibleStorageKey::Meta)
+        .unwrap_or_else(|| panic_with_error!(env, FungibleTokenError::UnsetMetadata))
+}
+
+#[contractimpl]
+impl Token {
+    /// Issue 100,000 tokens to the owner at seven decimal places.
+    pub fn __constructor(env: Env, owner: Address)
+        requires { Balance[owner] <= i128::MAX - ISSUANCE }
+        reads { Balance[owner] }
+        modifies { Meta, Balance[owner] }
+        traps_if { Balance[owner] > i128::MAX - ISSUANCE }
+        ensures { Meta.decimals == 7 }
+        ensures { Meta.name == String::from_str(&env, "SEP-41 Test Units") }
+        ensures { Meta.symbol == String::from_str(&env, "TST41") }
+        ensures { Balance[owner] == old(Balance[owner]) + ISSUANCE }
+        emits { Mint(owner, ISSUANCE) }
+    {
+        let data = Metadata {
+            decimals: 7,
+            name: String::from_str(&env, "SEP-41 Test Units"),
+            symbol: String::from_str(&env, "TST41"),
+        };
+        env.storage().instance().set(&FungibleStorageKey::Meta, &data);
+        credit(&env, owner.clone(), ISSUANCE);
+        Mint { to: owner, amount: ISSUANCE }.publish(&env);
+    }
+
+    /// Return the unexpired amount the spender may use.
+    pub fn allowance(env: Env, from: Address, spender: Address) -> i128
+        requires { true }
+        reads { Allowance[pair(from, spender)] }
+        ensures {
+            result == if Allowance.has(pair(from, spender))
+                && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence() {
+                Allowance[pair(from, spender)].amount
+            } else {
+                0
+            }
+        }
+    {
+        allowance_data(&env, from, spender).amount
+    }
+
+    /// Set the spender's allowance through the specified ledger.
+    pub fn approve(
+        env: Env, from: Address, spender: Address, amount: i128, live_until_ledger: u32,
+    )
+        requires_auth { from }
+        requires { amount >= 0 && live_until_ledger <= env.ledger().max_live_until_ledger() }
+        requires { amount == 0 || live_until_ledger >= env.ledger().sequence() }
+        reads { }
+        modifies { Allowance[pair(from, spender)] }
+        traps_if { amount < 0 || live_until_ledger > env.ledger().max_live_until_ledger() }
+        traps_if { amount > 0 && live_until_ledger < env.ledger().sequence() }
+        ensures { Allowance.has(pair(from, spender)) }
+        ensures { Allowance[pair(from, spender)].amount == amount }
+        ensures { Allowance[pair(from, spender)].live_until_ledger == live_until_ledger }
+        emits { Approve(from, spender, amount, live_until_ledger) }
+    {
+        from.require_auth();
+        set_allowance(&env, from.clone(), spender.clone(), amount, live_until_ledger);
+        Approve { owner: from, spender, amount, live_until_ledger }.publish(&env);
+    }
+
+    /// Return the balance of the given address.
+    pub fn balance(env: Env, id: Address) -> i128
+        requires { true }
+        reads { Balance[id] }
+        modifies {
+            env.storage().persistent().extend_ttl(
+                &FungibleStorageKey::Balance(id), BALANCE_TTL_THRESHOLD, BALANCE_EXTEND_AMOUNT
+            )
+        }
+        ensures { result == old(Balance[id]) }
+    {
+        read_balance(&env, id)
+    }
+
+    /// Transfer units to a plain or muxed destination.
+    pub fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128)
+        requires_auth { from }
+        requires { amount >= 0 && amount <= Balance[from] }
+        requires { from == to.address() || amount == 0 || Balance[to.address()] <= i128::MAX - amount }
+        reads { Balance[from], Balance[to.address()] }
+        modifies { Balance[from], Balance[to.address()] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        traps_if { from != to.address() && amount > 0 && Balance[to.address()] > i128::MAX - amount }
+        ensures { from == to.address() || Balance[from] == old(Balance[from]) - amount }
+        ensures { from == to.address() || Balance[to.address()] == old(Balance[to.address()]) + amount }
+        ensures { from != to.address() || Balance[from] == old(Balance[from]) }
+        ensures { Balance[from] >= 0 }
+        ensures { from == to.address() || Balance[from] + Balance[to.address()] == old(Balance[from]) + old(Balance[to.address()]) }
+        emits {
+            if to.id().is_some() { MuxedTransfer(from, to.address(), to.id(), amount) },
+            if to.id().is_none() { Transfer(from, to.address(), amount) }
+        }
+    {
+        from.require_auth();
+        let destination = to.address();
+        debit(&env, from.clone(), amount);
+        credit(&env, destination.clone(), amount);
+        let muxed_id = to.id();
+        if muxed_id.is_some() {
+            MuxedTransfer { from, to: destination, to_muxed_id: muxed_id, amount }.publish(&env);
+        } else {
+            Transfer { from, to: destination, amount }.publish(&env);
+        }
+    }
+
+    /// Spend an allowance to transfer units.
+    pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128)
+        requires_auth { spender }
+        requires { amount >= 0 && amount <= Balance[from] }
+        requires { from == to || amount == 0 || Balance[to] <= i128::MAX - amount }
+        requires { amount == 0 || (Allowance.has(pair(from, spender))
+            && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence()
+            && Allowance[pair(from, spender)].live_until_ledger <= env.ledger().max_live_until_ledger()
+            && Allowance[pair(from, spender)].amount >= amount) }
+        requires { !Allowance.has(pair(from, spender))
+            || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
+            || Allowance[pair(from, spender)].amount >= 0 }
+        reads { Allowance[pair(from, spender)], Balance[from], Balance[to] }
+        modifies { Allowance[pair(from, spender)], Balance[from], Balance[to] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        traps_if { from != to && amount > 0 && Balance[to] > i128::MAX - amount }
+        traps_if {
+            amount > 0 && (!Allowance.has(pair(from, spender))
+                || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
+                || amount > Allowance[pair(from, spender)].amount)
+        }
+        ensures { amount == 0 || Allowance.has(pair(from, spender)) }
+        ensures { amount != 0 || Allowance.has(pair(from, spender)) == old(Allowance.has(pair(from, spender))) }
+        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].amount == old(Allowance[pair(from, spender)].amount) - amount }
+        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].live_until_ledger == old(Allowance[pair(from, spender)].live_until_ledger) }
+        ensures { from == to || Balance[from] == old(Balance[from]) - amount }
+        ensures { from == to || Balance[to] == old(Balance[to]) + amount }
+        ensures { from != to || Balance[from] == old(Balance[from]) }
+        ensures { Balance[from] >= 0 }
+        ensures { from == to || Balance[from] + Balance[to] == old(Balance[from]) + old(Balance[to]) }
+        emits { Transfer(from, to, amount) }
+    {
+        spender.require_auth();
+        spend(&env, from.clone(), spender, amount);
+        debit(&env, from.clone(), amount);
+        credit(&env, to.clone(), amount);
+        Transfer { from, to, amount }.publish(&env);
+    }
+
+    /// Burn units from the caller's balance.
+    pub fn burn(env: Env, from: Address, amount: i128)
+        requires_auth { from }
+        requires { amount >= 0 && amount <= Balance[from] }
+        reads { Balance[from] }
+        modifies { Balance[from] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        ensures { Balance[from] == old(Balance[from]) - amount }
+        ensures { Balance[from] >= 0 }
+        emits { Burn(from, amount) }
+    {
+        from.require_auth();
+        debit(&env, from.clone(), amount);
+        Burn { from, amount }.publish(&env);
+    }
+
+    /// Spend an allowance to burn units.
+    pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128)
+        requires_auth { spender }
+        requires { amount >= 0 && amount <= Balance[from] }
+        requires { amount == 0 || (Allowance.has(pair(from, spender))
+            && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence()
+            && Allowance[pair(from, spender)].live_until_ledger <= env.ledger().max_live_until_ledger()
+            && Allowance[pair(from, spender)].amount >= amount) }
+        requires { !Allowance.has(pair(from, spender))
+            || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
+            || Allowance[pair(from, spender)].amount >= 0 }
+        reads { Allowance[pair(from, spender)], Balance[from] }
+        modifies { Allowance[pair(from, spender)], Balance[from] }
+        traps_if { amount < 0 || amount > Balance[from] }
+        traps_if {
+            amount > 0 && (!Allowance.has(pair(from, spender))
+                || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
+                || amount > Allowance[pair(from, spender)].amount)
+        }
+        ensures { amount == 0 || Allowance.has(pair(from, spender)) }
+        ensures { amount != 0 || Allowance.has(pair(from, spender)) == old(Allowance.has(pair(from, spender))) }
+        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].amount == old(Allowance[pair(from, spender)].amount) - amount }
+        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].live_until_ledger == old(Allowance[pair(from, spender)].live_until_ledger) }
+        ensures { Balance[from] == old(Balance[from]) - amount }
+        ensures { Balance[from] >= 0 }
+        emits { Burn(from, amount) }
+    {
+        spender.require_auth();
+        spend(&env, from.clone(), spender, amount);
+        debit(&env, from.clone(), amount);
+        Burn { from, amount }.publish(&env);
+    }
+
+    /// Return the number of decimal places.
+    pub fn decimals(env: Env) -> u32
+        requires { Meta.has() }
+        reads { Meta }
+        traps_if { !Meta.has() }
+        ensures { result == Meta.decimals }
+    {
+        metadata(&env).decimals
+    }
+
+    /// Return the token name.
+    pub fn name(env: Env) -> String
+        requires { Meta.has() }
+        reads { Meta }
+        traps_if { !Meta.has() }
+        ensures { result == Meta.name }
+    {
+        metadata(&env).name
+    }
+
+    /// Return the token symbol.
+    pub fn symbol(env: Env) -> String
+        requires { Meta.has() }
+        reads { Meta }
+        traps_if { !Meta.has() }
+        ensures { result == Meta.symbol }
+    {
+        metadata(&env).symbol
+    }
+}

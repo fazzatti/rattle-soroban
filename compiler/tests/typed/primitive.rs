@@ -1,6 +1,65 @@
 use crate::{diagnostic, model, proof_error};
 
 #[test]
+fn carry_products_have_exact_high_and_low_halves() {
+    // a * MAX + a = a * 2^width. Adding MAX fills the low half.
+    for ty in ["u32", "u64", "u128"] {
+        let source = format!(
+            r#"#[contract] pub fn pair(a:{ty})->({ty},{ty})
+                ensures{{result.0=={ty}::MAX && result.1==a}}
+            {{a.carrying_mul_add({ty}::MAX,a,{ty}::MAX)}}"#
+        );
+        model(&source);
+        assert!(!proof_error(&source.replace("result.0==", "result.0!=")).is_empty());
+        model(&format!(
+            r#"#[contract] pub fn scalar(a:{ty})->bool ensures{{result}} {{
+                let (low,high)=a.carrying_mul({ty}::MAX,a);
+                low==0 && high==a
+            }}"#
+        ));
+    }
+}
+
+#[test]
+fn carrying_product_arguments_run_once_in_order_before_either_half_is_used() {
+    model(
+        r#"#[contract] pub fn capture()->bool ensures{result}{
+            let mut order=0u32;
+            let (lo,hi)=({order=order*10+1; 255u8}).carrying_mul_add(
+                {order=order*10+2; 255u8},
+                {order=order*10+3; 254u8},
+                {order=order*10+4; 255u8}
+            );
+            order==1234 && lo==254 && hi==255
+        }"#,
+    );
+    model(
+        r#"#[contract] pub fn split(n:u32)->u32 traps_if{n==0} ensures{result==0} {
+            let (low,_)=0u32.carrying_mul_add(0,0,0u32/n);
+            low
+        }"#,
+    );
+}
+
+#[test]
+fn carrying_products_require_the_stable_unsigned_signature() {
+    // signed_bigint_helpers is still nightly-only in Rust 1.96.
+    for call in [
+        "i32::MIN.carrying_mul(1,2)",
+        "i128::MAX.carrying_mul_add(1,2,3)",
+        "1u32.carrying_mul(1)",
+        "1u32.carrying_mul_add(1,2)",
+        "1u32.carrying_mul(2u64,3)",
+    ] {
+        let error = diagnostic(&format!("#[contract] pub fn run(){{let _={call};}}"));
+        assert!(
+            error.contains("carrying_mul") || error.contains("expected"),
+            "{call}: {error}"
+        );
+    }
+}
+
+#[test]
 fn primitive_remainder_matches_rust_on_positive_and_negative_divisors() {
     assert!(model(
         r#"#[contract] pub fn signs()->bool ensures { result }
@@ -114,4 +173,111 @@ fn the_prover_rejects_a_wrong_unsigned_wrapping_result() {
 fn an_unsigned_wrap_can_return_zero_without_trapping() {
     let src = "#[contract] pub fn power()->u32 ensures { result == 0 } { 2u32.wrapping_pow(32) }";
     assert!(model(src).contains("power"));
+}
+
+#[test]
+fn boolean_conversions_and_associated_functions_use_rust_values() {
+    model(
+        r#"#[contract] pub fn cast(flag:bool)->(u32,i128,u32)
+        ensures { result.0 == if flag { 1u32 } else { 0u32 } }
+        ensures { result.1 == if flag { 1i128 } else { 0i128 } }
+        ensures { result.2 == result.0 }
+        { (u32::from(flag), flag as i128, flag as u8) }"#,
+    );
+    model("#[contract] pub fn sum(x:u64)->Option<u64> ensures { result.is_none() == (x == u64::MAX) } { u64::checked_add(x,1) }");
+}
+
+#[test]
+fn literal_radix_failures_remain_local_conversion_errors() {
+    model(
+        r#"#[contract] pub fn test()->bool ensures { result }
+        { u128::from_str_radix("no", 10).is_err() &&
+          u32::from_str_radix("fffffffff", 16).ok().is_none() &&
+          i64::from_str_radix("-80",16).unwrap() == -128 }"#,
+    );
+    for radix in [1, 37] {
+        let err = diagnostic(&format!(
+            r#"#[contract] pub fn test()->i64 {{ i64::from_str_radix("8",{radix}).unwrap() }}"#
+        ));
+        assert!(err.contains("2..=36"), "{err}");
+    }
+    assert!(diagnostic(
+        "#[contract] pub fn test(x:String)->u32 { u32::from_str_radix(x,10).unwrap() }"
+    )
+    .contains("string literal"));
+}
+
+#[test]
+fn unsupported_mixed_arithmetic_is_not_silently_coerced() {
+    for expr in [
+        "1u32.unknown_add_signed(1)",
+        "1i64.strict_add_unsigned(1i64)",
+        "1u32.wrapping_add_signed(1u32)",
+        "1u64.saturating_neg()",
+        "1u64.unsigned_abs()",
+        "1u32.checked_isqrt()",
+    ] {
+        diagnostic(&format!("#[contract] pub fn test() {{ let x={expr}; }}"));
+    }
+}
+
+#[test]
+fn primitive_bounds_propagate_from_the_actual_operands() {
+    model(
+        r#"#[contract] pub fn limit(x:i64, lower:i64, upper:i64)->i64
+        traps_if { lower > upper }
+        ensures { result >= lower && result <= upper }
+        { x.clamp(lower,upper) }"#,
+    );
+    model("#[contract] pub fn root(n:u32)->u32 ensures { result * result <= n } { n.isqrt() }");
+    model("#[contract] pub fn log()->u32 ensures { result == 38 } { u128::MAX.ilog10() }");
+    assert!(proof_error(
+        "#[contract] pub fn root()->u32 ensures { result == 11 } { 120u32.isqrt() }"
+    )
+    .contains("Verification failed"));
+}
+
+#[test]
+fn fixed_base_logs_keep_the_signed_domain_in_proofs() {
+    model("#[contract] pub fn checked(x:i32)->Option<u32> ensures { result.is_none() == (x <= 0) } { x.checked_ilog10() }");
+    model("#[contract] pub fn log(x:i32)->u32 traps_if { x <= 0 } ensures { result <= 9 } { x.ilog(10) }");
+    assert!(
+        proof_error("#[contract] pub fn wrong()->u32 ensures {result==1} {100u32.ilog(10)}")
+            .contains("Verification failed")
+    );
+}
+
+#[test]
+fn the_byte_model_accounts_for_endianness_and_signed_truncation() {
+    model("#[contract] pub fn decode()->i32 ensures { result == -128 } { i32::from_be_bytes([255,255,255,128]) }");
+    model("#[contract] pub fn read()->u32 ensures { result == 52 } { 0x12345678u32.to_be_bytes().get(1).unwrap() }");
+    model("#[contract] pub fn value()->u64 ensures { result == 7 } { u64::from_ne_bytes(7u64.to_le_bytes()) }");
+    assert!(
+        diagnostic("#[contract] pub fn fail()->u32 { u32::from_le_bytes([255,0]) }")
+            .contains("BytesN")
+    );
+}
+
+#[test]
+fn mixed_products_share_the_upper_limb_independently_of_method_order() {
+    // A scalar product needs only the low half. The separate carrying
+    // operation also needs the upper limb of a full 64-bit product.
+    let ordinary = r#"#[contract] pub fn price(n:u128)->u128
+        ensures {result==n.wrapping_mul(n)}
+        {n.wrapping_mul(n)}"#;
+    for ty in ["u64", "u128"] {
+        let carried = format!(
+            r#"#[contract] pub fn wide(a:{ty})->({ty},{ty})
+             ensures {{result.0=={ty}::MAX && result.1==a}}
+             {{a.carrying_mul_add({ty}::MAX,a,{ty}::MAX)}}"#
+        );
+        for source in [
+            format!("{ordinary}\n{carried}"),
+            format!("{carried}\n{ordinary}"),
+        ] {
+            model(&source);
+            let failure = proof_error(&source.replace("result.1==a", "result.1!=a"));
+            assert!(failure.contains("ensures"), "{failure}");
+        }
+    }
 }

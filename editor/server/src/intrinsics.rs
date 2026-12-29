@@ -4,6 +4,9 @@
 pub type Operation = (&'static str, &'static str, &'static str);
 
 pub const METHODS: &[Operation] = &[
+    ("char", "fn from_u32(i: u32) -> Option<char>", "Convert a Unicode scalar value. Surrogates and values above U+10FFFF return None."),
+    ("char", "fn from_digit(num: u32, radix: u32) -> Option<char>", "Return the character for a digit in the given radix, or None if the digit is too large."),
+    ("char", "fn to_digit(self, radix: u32) -> Option<u32>", "Convert this character into a digit in the specified radix, or return None."),
     ("Option", "fn is_some(&self) -> bool", "Return true when the option contains a value."),
     ("Option", "fn is_none(&self) -> bool", "Return true when the option is absent."),
     ("Option", "fn unwrap(self) -> T", "Return the value, or trap on None."),
