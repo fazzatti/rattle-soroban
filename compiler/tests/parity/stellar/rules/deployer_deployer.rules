@@ -1,4 +1,0 @@
-fn deploy
-reads { instance[ADMIN] }
-requires_auth { instance[ADMIN].unwrap() }
-uses { env.deployer().with_address(env.current_contract_address(), salt).deploy_contract(ContractExecutable::Wasm(wasm_hash), constructor_args) }

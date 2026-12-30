@@ -13,7 +13,7 @@ const FIRST_BOXED: i128 = 1 << 55;
 const WIDE: i128 = (1 << 108) - 0x0102_0304_0506_0708;
 
 fn seed(p: &Pair, owner: i128, spender: Option<i128>) {
-    for host in [&p.rust, &p.rattle] {
+    for host in [&p.cpu, &p.memory] {
         let e = &host.env;
         e.as_contract(&host.id, || {
             let store = e.storage().persistent();
@@ -27,8 +27,8 @@ fn seed(p: &Pair, owner: i128, spender: Option<i128>) {
 }
 
 pub(super) fn routes(p: Pair) {
-    let owner = &p.rust.owner;
-    let e = &p.rust.env;
+    let owner = &p.cpu.owner;
+    let e = &p.cpu.env;
     let account = ScAddress::Account(AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
         *b"abcdefghijklmnopqrstuvwxyz012345",
     ))));
@@ -39,7 +39,7 @@ pub(super) fn routes(p: Pair) {
     p.event("transfer", &[owner, owner], i128::MAX);
     p.expect("balance", (owner,), i128::MAX);
     let mut remaining = i128::MAX;
-    for dest in [&account, &p.rust.id] {
+    for dest in [&account, &p.cpu.id] {
         let mut credited = 0i128;
         p.expect("transfer", (owner, dest, FIRST_BOXED - 1), ());
         p.event("transfer", &[owner, dest], FIRST_BOXED - 1);
@@ -80,8 +80,8 @@ pub(super) fn routes(p: Pair) {
 }
 
 pub(super) fn spending(p: Pair) {
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
     let start = WIDE * 2 + FIRST_BOXED - 1;
     let credit = i128::MAX - WIDE + 1;
     let quota = start + 1;
@@ -102,7 +102,7 @@ pub(super) fn spending(p: Pair) {
         -WIDE,
         i128::MIN,
     ] {
-        let value: Val = n.into_val(&p.rust.env);
+        let value: Val = n.into_val(&p.cpu.env);
         assert_eq!(value.is_object(), n < -FIRST_BOXED);
         p.reject("approve", (owner, op, n, 1_100u32), 103);
         p.reject("burn_from", (op, owner, n), 103);

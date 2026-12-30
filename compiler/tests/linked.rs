@@ -6,11 +6,11 @@ use directory::{Case, CLI};
 use rattle_soroban::{compile_for, review::linked, verifier::digest, OptimizationGoal};
 use std::{fs, path::Path, process::Command};
 
-const MANIFEST: &str = include_str!("../../examples/regulated-vault.toml");
+const MANIFEST: &str = include_str!("../../regulated-vault.toml");
 
 #[test]
 fn regulated_redemption_requires_fresh_proofs_for_every_role() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/regulated-vault.toml");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../regulated-vault.toml");
     let c = Case::new();
     let bundle = c.0.join("bundle");
     let result = Command::new(CLI)

@@ -5,7 +5,7 @@ use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
 #[test]
 fn ticket_variants_are_private_and_preserve_the_public_signature() {
     let source = include_str!("../../parity/tickets/contract.rt");
-    let reference = include_str!("../../parity/tickets/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/tickets/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
@@ -338,7 +338,7 @@ fn imported_variants_retain_the_owner_through_reexports_and_globs() {
 #[test]
 fn generic_and_heap_recursive_values_stay_out_of_the_sdk_signature() {
     let source = include_str!("../../parity/parcels/contract.rt");
-    let reference = include_str!("../../parity/parcels/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/parcels/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")

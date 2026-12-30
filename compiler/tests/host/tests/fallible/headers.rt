@@ -1,0 +1,38 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Error, Map, Val, Vec};
+
+#[contract]
+pub struct Headers;
+
+#[contractimpl]
+impl Headers {
+    pub fn group(
+        e: Env,
+        maybe: Option<BytesN<4>>,
+        code: Result<BytesN<4>, Error>,
+        label: (u32, BytesN<4>),
+        rows: Map<u32, Vec<BytesN<4>>>,
+    ) -> Vec<BytesN<4>> {
+        let first = maybe.unwrap_or_else(|| BytesN::from_array(&e, &[0xff; 4]));
+        let second =
+            code.unwrap_or_else(|err| BytesN::from_array(&e, &err.get_code().to_be_bytes()));
+        let last = rows.get_unchecked(label.0).get_unchecked(0);
+        Vec::from_array(&e, [first, second, label.1, last])
+    }
+    pub fn read(e: Env, key: BytesN<4>) -> Result<Val, Error> {
+        let n = u32::from_be_bytes(key.to_array());
+        e.storage().instance().set(&1u32, &n);
+        match n {
+            0 => Err(Error::from_contract_error(91)),
+            1 => Ok(Bytes::from_slice(&e, &[1, 2, 3]).to_val()),
+            2 => Ok(Val::from_u32(2).to_val()),
+            4 => Ok(Val::VOID.to_val()),
+            _ => Ok(key.to_val()),
+        }
+    }
+    pub fn last(e: Env) -> u32 {
+        e.storage().instance().get(&1u32).unwrap_or(0)
+    }
+}

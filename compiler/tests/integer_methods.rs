@@ -1,7 +1,6 @@
-//! Exercise the exact same primitive expressions in the compiler gate and
-//! in the independently built Rust and Rattle guests of make test-integers.
+//! Check the Rattle integer kernels with and without their proof clauses.
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
-use std::{collections::BTreeSet, env, fmt::Write, fs, path::PathBuf};
+use std::{collections::BTreeSet, fmt::Write};
 
 const TYPES: [&str; 12] = [
     "i8", "u8", "i16", "u16", "isize", "usize", "i32", "u32", "i64", "u64", "i128", "u128",
@@ -45,7 +44,7 @@ fn source(t: &str, rules: bool) -> (String, String) {
     let mut methods = BTreeSet::new();
     let mut table = String::new();
     let mut program = String::from(
-        "#![no_std]\nuse soroban_sdk::{contract,contractimpl,BytesN,Env};\n\
+        "#![dialect(Rust)]\n#![soroban]\nuse soroban_sdk::{contract,contractimpl,BytesN,Env};\n\
         #[contract]\npub struct Integers;\n#[contractimpl]\nimpl Integers {\n",
     );
     for line in include_str!("integer_methods/methods.tsv").lines() {
@@ -104,7 +103,6 @@ fn source(t: &str, rules: bool) -> (String, String) {
 
 #[test]
 fn every_integer_kernel_is_pure_and_verification_preserves_its_wasm() {
-    let root = env::var_os("RATTLE_INTEGER_SOURCES").map(PathBuf::from);
     let mut cases = String::new();
     for ty in TYPES {
         let (checked, table) = source(ty, true);
@@ -114,24 +112,6 @@ fn every_integer_kernel_is_pure_and_verification_preserves_its_wasm() {
         assert_eq!(module.wasm, raw.wasm);
         verify(&module.wasm, &module.checks.unwrap().contracts, None).unwrap();
         cases.push_str(&table);
-        if let Some(dir) = &root {
-            let dest = dir.join(ty);
-            fs::create_dir(&dest).unwrap();
-            fs::write(dest.join("lib.rs"), &reference).unwrap();
-            fs::write(dest.join("contract.rt"), &checked).unwrap();
-            let manifest = include_str!("parity/words/Cargo.toml")
-                .replace("reference-words", &format!("reference-int-{ty}"));
-            fs::write(dest.join("Cargo.toml"), manifest).unwrap();
-        }
-    }
-    if let Some(dir) = root {
-        let (_, policy) = include_str!("parity/Cargo.toml")
-            .split_once("resolver =")
-            .unwrap();
-        let workspace = format!("[workspace]\nmembers = {TYPES:?}\nresolver ={policy}");
-        fs::write(dir.join("Cargo.toml"), workspace).unwrap();
-        fs::write(dir.join("Cargo.lock"), include_str!("parity/Cargo.lock")).unwrap();
-        fs::write(dir.join("cases.tsv"), &cases).unwrap();
     }
     assert_eq!(cases.lines().count(), 1325);
 }

@@ -5,14 +5,14 @@ use soroban_sdk::{contract, contractfile, contractimpl, Address, Bytes, Env, Int
 mod rates {
     soroban_sdk::contractimport!(
         file = "rates.wasm",
-        sha256 = "a1423e75eff8f2ab5c019b660427fb111ed91d6e39329c86edea56290c1d0086"
+        sha256 = "a56b4ad24c081195aac5c76c14a0606edf20791db7ae7ccc39da9cbb95ae8139"
     );
 }
 use rates::{Args, Client, Quote};
 
 const CODE: &[u8] = contractfile!(
     file = "rates.wasm",
-    sha256 = "a1423e75eff8f2ab5c019b660427fb111ed91d6e39329c86edea56290c1d0086"
+    sha256 = "a56b4ad24c081195aac5c76c14a0606edf20791db7ae7ccc39da9cbb95ae8139"
 );
 
 #[contract]
@@ -22,7 +22,7 @@ pub struct Inspector;
 impl Inspector {
     pub fn code(e: Env) -> (Bytes, bool)
         reads { }
-        ensures { result.0.len() == 1036 && result.1 }
+        ensures { result.0.len() == 698 && result.1 }
     {
         let code = Bytes::from_slice(&e, CODE);
         let imported = Bytes::from_slice(&e, rates::WASM);

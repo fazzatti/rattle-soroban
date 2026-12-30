@@ -11,7 +11,7 @@ repository root. The last command **should fail**.
 
 ```sh
 cd examples/verification-failures
-make build
+rattle-soroban build wrong-increment.rt
 ```
 
 [`wrong-increment.rt`](wrong-increment.rt) adds two. Line 18 promises to
@@ -44,18 +44,13 @@ A failed build leaves any previous Wasm in place.
 Stay in `examples/verification-failures/` and run the unverified build.
 
 ```sh
-make build-unverified
+work=$(mktemp -d)
+rattle-soroban build wrong-increment.rt --unverified -o "$work/wrong-increment.wasm"
+rattle-soroban inspect-sdk "$work/wrong-increment.wasm"
 ```
 
-```text
-Building wrong-increment.rt
-
-  ! Verification skipped (--unverified).
-  ✓ Built out/unverified/wrong-increment.wasm (325 bytes)
-```
-
-The file now exists, and it still adds two. If you have Stellar CLI,
-`make inspect` displays the module's exported functions.
+Look for `Verification skipped (--unverified)`. The module still adds two.
+`inspect-sdk` displays its exported functions without proving their behavior.
 
 ## Compare two counterexamples
 
@@ -63,7 +58,7 @@ The first report used storage values. To see a failure that depends only
 on arguments, try [`wrong-total.rt`](wrong-total.rt).
 
 ```sh
-make build EXAMPLE=wrong-total
+rattle-soroban build wrong-total.rt
 ```
 
 ```text
@@ -88,26 +83,26 @@ for the meaning of each row.
 
 ## Choose a failure
 
-Pass the file name without `.rt` as `EXAMPLE`. Use the same name for each
+Pass a file name from the table to `rattle-soroban build`. Use the same name for each
 command to keep the source and inspected module in sync.
 
 | Source | Rule violated |
 | --- | --- |
-| [wrong-increment](wrong-increment.rt) | `increment` adds two instead of one. This is the default. |
+| [wrong-increment](wrong-increment.rt) | `increment` adds two instead of one. |
 | [wrong-total](wrong-total.rt) | `total` leaves the fee out of its return value. |
 | [extra-read](extra-read.rt) | `get` reads `bonus` outside `reads { instance[COUNT] }`. |
 | [missing-modifies](missing-modifies.rt) | `save` writes `count` without declaring `modifies { instance[COUNT] }`. |
 | [missing-auth](missing-auth.rt) | `reset` writes without calling `owner.require_auth()`. |
 | [wrong-event](wrong-event.rt) | The `Saved` event carries zero even when the method returns a different value. |
 
-For example, run these commands one at a time. The first fails, the second
-builds the unverified Wasm and the third inspects it.
+Run these commands one at a time. The verified build fails. The next build
+writes an unverified Wasm that you can inspect locally.
 
 ```sh
-make build EXAMPLE=extra-read
-make build-unverified EXAMPLE=extra-read
-make inspect EXAMPLE=extra-read
+work=$(mktemp -d)
+rattle-soroban build extra-read.rt
+rattle-soroban build extra-read.rt --unverified -o "$work/extra-read.wasm"
+rattle-soroban inspect-sdk "$work/extra-read.wasm"
 ```
 
-Use `make build VERBOSE=1` for the proof input and diagnostics.
 All examples here run locally.

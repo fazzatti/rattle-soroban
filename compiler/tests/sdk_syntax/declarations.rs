@@ -516,20 +516,12 @@ fn sdk_event_vector_arity_counts_data_and_topics_separately() {
 
 #[test]
 fn sdk_guest_macro_forms_keep_the_executable_bytes() {
-    for (rust, rt) in [
-        (
-            include_str!("../parity/traits/lib.rs"),
-            include_str!("../parity/traits/contract.rt"),
-        ),
-        (
-            include_str!("../parity/account/lib.rs"),
-            include_str!("../parity/account/contract.rt"),
-        ),
-        (
-            include_str!("../parity/routing/lib.rs"),
-            include_str!("../parity/routing/contract.rt"),
-        ),
+    for rt in [
+        include_str!("../parity/traits/contract.rt"),
+        include_str!("../parity/account/contract.rt"),
+        include_str!("../parity/routing/contract.rt"),
     ] {
+        let rust = &crate::plain(rt);
         let annotated = rattle_soroban::compile(rt, true).unwrap();
         assert_eq!(annotated.wasm, compile_unverified(rust).unwrap().wasm);
         rattle_soroban::verifier::verify(
@@ -895,12 +887,14 @@ fn only_known_soroban_target_predicates_enable_the_guest_crate_header() {
 }
 
 #[test]
-fn native_roster_module_has_the_same_soroban_interface_as_the_production_crate() {
-    let guest = include_str!("../../../examples/roster/lib.rs");
-    let plain = guest.replace("cfg_attr(not(test), no_std)", "no_std");
-    assert_ne!(guest, plain);
+fn conditional_no_std_preserves_the_roster_interface() {
+    let guest = include_str!("../../../examples/roster/roster.rt");
+    let plain = crate::plain(guest);
+    let cfg = plain.replacen("#![no_std]", "#![cfg_attr(not(test), no_std)]", 1);
+    assert_ne!(plain, cfg);
     let bytes = compile_unverified(guest).unwrap().wasm;
     assert_eq!(bytes, compile_unverified(&plain).unwrap().wasm);
+    assert_eq!(bytes, compile_unverified(&cfg).unwrap().wasm);
     let api = interface(&bytes, "Tickets").unwrap().source;
     for method in ["locate", "typed", "fingerprint"] {
         assert!(api.contains(&format!("fn {method}(")), "{api}");

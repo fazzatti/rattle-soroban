@@ -211,6 +211,9 @@ Live checks report the first syntax or type error in the current buffer.
 They do not open neighboring Wasm files. In the [file import example](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/files/contract.rt),
 the editor places an informational message on `contractimport!` when
 it needs the external interface for `use rates::{Args, Client, Quote}`.
+In the [implementation](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/files/desk.rt), hovering over
+`result.local` shows the imported `rates::Quote` path. Only the compiler
+can check the field against the external interface.
 Save the file alongside `rates.wasm` and run **Rattle: Verify Current
 Contract** with compiler 0.3.0 or later. The compiler checks the dependency
 and its digest before resolving the generated types. Live editing alone

@@ -1,13 +1,9 @@
 /target/
 __pycache__/
 *.pyc
-/examples/sep41/rust/target/
-/examples/sep41/testnet/target/
 /compiler/tests/host/target/
-/compiler/tests/parity/target/
 /out/
 /examples/*/out/
-/examples/pace/rust/target/
 /.stellar/
 /.soroban/
 
@@ -16,3 +12,22 @@ __pycache__/
 /editor/*.vsix
 /editor/server/target/
 /editor/.vscode-test/
+
+# Exclude local experiments, reference contracts and network runs.
+bench/
+benches/
+benchmark/
+benchmarks/
+benchmark-results/
+measurements/
+comparisons/
+evaluations/
+profiling/
+testnet/
+rust/
+**/bench_*.rs
+**/*_bench.rs
+**/benchmark.*
+**/*-benchmark.*
+/compiler/tests/parity/resources/
+/compiler/tests/host/guest/

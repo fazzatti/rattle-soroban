@@ -28,7 +28,7 @@ export function notices(metadata, bundle) {
   }
   for (const dir of dirs) add(JSON.parse(text(join(dir, 'package.json'))), dir);
 
-  const sdk = text('../compiler/tests/parity/Cargo.lock').match(/name = "soroban-sdk"\nversion = "([^"]+)"/)[1];
+  const sdk = text('../compiler/tests/host/Cargo.lock').match(/name = "soroban-sdk"\nversion = "([^"]+)"/)[1];
   const header = [
     'Third-party notices for Rattle for Soroban',
     '',

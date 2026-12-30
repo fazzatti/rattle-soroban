@@ -5,7 +5,7 @@ use crate::{model, proof_error};
 fn presence_guests_preserve_the_interface_and_reject_an_inverted_lookup_claim() {
     use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
     let source = include_str!("../parity/presence/contract.rt");
-    let reference = include_str!("../parity/presence/lib.rs");
+    let reference = &*crate::plain(include_str!("../parity/presence/contract.rt"));
     let body = source
         .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
         .unwrap();

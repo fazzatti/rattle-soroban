@@ -45,7 +45,7 @@ entry and compares the deadline with the current ledger. The two lines before
 the body are verification rules. `reads` limits access to this member’s key.
 `ensures` specifies the answer. Omitting `modifies` forbids writes.
 
-To verify the complete contract, run `make -C examples/membership build`
+To verify the contract, run `rattle-soroban verify examples/membership/membership.rt`
 from the repository root. Expect the constructor and three methods to pass.
 
 ### Which parts are Rattle?
@@ -57,9 +57,7 @@ from the repository root. Expect the constructor and three methods to pass.
 | Verification extensions | Key-specific `reads` and `modifies`, event and authorization rules, `traps_if`, `#[view]` and `#[bounded]` describe Soroban behavior. [`conditions` and `apply`](#reuse-conditions) let methods share rules. These are Rattle Soroban extensions. |
 
 The compiler emits Wasm directly and generates a [Rattle model](#proof-boundaries)
-for the upstream prover. The SDK comparison uses Rust only in the
-[test workspace](tests/README.md#stellar-sdk-host). A contract build never
-invokes `rustc` on the contract.
+for the upstream prover. A direct Rattle build never invokes `rustc` on the contract.
 
 The [ticket roster](../examples/roster/) starts with
 `#![cfg_attr(not(test), no_std)]` so its native tests can use the same file
@@ -89,11 +87,10 @@ covers the full set of interface tags. The compiler emits standard
 
 ### Inspect a wire value
 
-Use the [SDK form](tests/parity/values/lib.rs) when diagnosing a contract
+Use the [value example](tests/parity/values/contract.rt) to diagnose a contract
 boundary. `Val::from_u32(7).to_val().get_payload()` gives `30064771076`
 or `(7u64 << 32) | 4`. `Val::TRUE`, `FALSE`, `VOID` and the SDK's
 `I32_*` and `U32_*` constants use the same canonical representation.
-Try [the annotated guest](tests/parity/values/contract.rt).
 
 ```sh
 rattle-soroban build compiler/tests/parity/values/contract.rt
@@ -127,12 +124,12 @@ An unseen child of a variable-size XDR container cannot be checked this way.
 rattle-soroban build compiler/tests/parity/xdrparts/contract.rt
 ```
 
-The [SDK fixture](tests/parity/xdrparts/lib.rs) calls all six
+The [Rattle fixture](tests/parity/xdrparts/contract.rt) calls all six
 `xdr::int128_helpers` functions. `signed(-1, -1, 0)` returns
 `(-1, u64::MAX, -18446744073709551616)`. The high half carries the
-sign. The low half is always unsigned. The [host comparison](tests/parity/tests/xdrparts.rs)
-also checks the generated integer constants, including the `r#const`
-namespace, `VERSION` strings and literal file indexes into `XDR_FILES_SHA256`.
+sign. The low half is always unsigned. The fixture includes generated
+integer constants, the `r#const` namespace, `VERSION` strings and literal
+file indexes into `XDR_FILES_SHA256`.
 
 The same example's `constants()` returns the bit widths `I256::BITS` and
 `U256::BITS` followed by the raw words for all ten associated constants
@@ -151,7 +148,7 @@ no new wire types or stored keys. For serializing SDK values use
 The SDK also exposes `VARIANTS` and `VARIANTS_STR` for `ScVal`, `ScError`,
 their discriminants and `ScErrorCode`. Use a constant index to request
 a name or cast a discriminant. `ScErrorCode::VARIANTS[3].name()` returns
-`"MissingValue"`. The [wire error example](tests/parity/xdrparts/lib.rs)
+`"MissingValue"`. The [wire error example](tests/parity/xdrparts/contract.rt)
 uses the same tables to construct a storage error.
 
 ```rust
@@ -200,8 +197,8 @@ function and `Award::spec_xdr()` for a declared type. The
 [auction example](tests/parity/schemas/contract.rt) exposes both as
 `Bytes`. `lot_type()` names `::reference_schemas::bidding::Award`.
 Raw type names include the original crate and module path before the
-SDK shortens names for the exported interface. The [comparison](tests/parity/tests/schemas.rs)
-decodes these bytes independently. Use `#![crate_name = "reference_schemas"]`
+SDK shortens names for the exported interface.
+Use `#![crate_name = "reference_schemas"]`
 to identify the crate in a standalone source that needs local type paths.
 [Cargo migration](README.md#migrate-rust-source) can supply the name.
 The getters return fixed arrays and also work in a constant with a literal
@@ -220,7 +217,7 @@ In a contract spec, `fn implicit()` has no outputs and
 `fn explicit() -> ()` has one `Void` output. An alias for `()` also
 declares a result. Both methods return a void word when invoked. The
 difference matters to interface generation and compatibility checks.
-Rust's raw spelling `r#match` exports `match`. In the [quote contract](tests/parity/keywords/lib.rs),
+Rust's raw spelling `r#match` exports `match`. In the [quote contract](tests/parity/keywords/contract.rt),
 `match(7, 2)` produces the pairs `(size, 2)` and `(type, 7)` in that
 order. The key is `type` even when the field is written `r#type`.
 Generated bindings restore the escape for Rust keywords.
@@ -273,7 +270,7 @@ unchanged. Use Rust or Clippy to check the lint settings.
 
 Group helpers and data types with inline `mod` declarations. Use
 `crate::`, `self::` and `super::` paths, grouped imports, aliases and
-local re-exports. The [pricing pair](tests/parity/modules/contract.rt)
+local re-exports. The [pricing example](tests/parity/modules/contract.rt)
 gives both regions a function named `units` and a constant named `MIN`.
 For three units the local and remote quotes are 3 and 8. The two helpers
 have separate definitions. No keys or additional methods reach the host.
@@ -304,9 +301,8 @@ module. Each has its own generated `Client`, `Args` and `Self` scope.
 Names for exported methods must be unique across the module, including
 `__constructor`. Keep associated helper names unique as well. A local
 `#[contractclient]` trait can supply the signature for `#[contractimpl]
-impl Trait for Contract`. The [Stellar tests](tests/parity/tests/stellar/lifecycle.rs)
-use three instances of one module. `call_b(b, c)` permits B to call C
-on behalf of A. A direct call to C without the required approval fails.
+impl Trait for Contract`. Review the [lifecycle tests](tests/host/tests/lifecycle/)
+for instance creation and updates.
 All methods in an instance share its address and ledger state. Adding
 a contract struct does not create an independent storage domain.
 
@@ -331,7 +327,7 @@ Declare `Shop` with `#[contract]`. A call to `available(9)` returns 23
 without a ledger write. With `#[contractimpl]` alone only the explicit
 implementations are exported. The inherited method can still be called
 from inside the contract. Changing the attribute can therefore change
-the client interface. The [schedule pair](tests/parity/traits/contract.rt)
+the client interface. The [schedule example](tests/parity/traits/contract.rt)
 also overrides a default. Local traits use concrete static method
 signatures. Inheritance and general dynamic dispatch are outside this dialect.
 
@@ -356,7 +352,7 @@ impl Bundles for Shop {
 ```
 
 `Shop::batches(999)` returns 99. Removing the override gives 9. The
-[warehouse guest](tests/host/tests/values/wire/owned_handles.rs) uses
+[warehouse guest](tests/host/tests/values/wire/owned_handles.rt) uses
 `<Self as Bundles>::SCALE` to distinguish this setting from an inherent
 constant and another trait's setting. Constants have no client or spec entry.
 An implementation of a local `#[contractclient]` or `#[contractargs]` trait
@@ -368,7 +364,7 @@ reads them.
 #### Import SDK items
 
 Use explicit imports such as `use soroban_sdk::auth::ContractContext;`
-or a qualified type path. The [routing guest](tests/parity/routing/lib.rs)
+or a qualified type path. The [routing guest](tests/parity/routing/contract.rt)
 takes `soroban_sdk::auth::ContractContext` directly. Its `selector` returns
 the context's method symbol. `code_owner` returns the reference owner's
 address for `ContractExecutable::ExternalRef` and `None` for a Wasm hash.
@@ -478,9 +474,8 @@ Use `read::<_, u32>(&entries, &key)` or infer `V` from `let n: Option<u32>`.
 The bound refers specifically to the error of `TryFromVal<Env, Val>`.
 Spell it as `<V as TryFromVal<Env, Val>>::Error: Debug` if another trait
 also defines `Error`. Other projected bounds need separate support.
-The [Rust guest](tests/parity/compat/lib.rs) calls this helper before
-and after a write. The [Rattle rules](tests/parity/compat/contract.rt)
-check both the result and final storage. `verify_read(39, 7)` returns
+The [storage example](tests/parity/compat/contract.rt) calls this helper
+before and after a write. Its rules check both the result and final storage. `verify_read(39, 7)` returns
 `true` and replaces the persistent value under `39u32` with `7u32`.
 It removes the old value first and has no authorization check. Use it
 only on an isolated test contract.
@@ -504,11 +499,10 @@ impl Budget {
 }
 ```
 
-In the [SDK example](tests/parity/receivers/lib.rs), `spend(16, 19, 4)`
+In the [receiver example](tests/parity/receivers/contract.rt), `spend(16, 19, 4)`
 first attempts to debit 19. It fails and the increment remains visible.
 The next debit uses the smaller of 4 and 16. The export returns
-`(Receipt { left: 12, attempts: 2 }, false)`. The
-[annotated version](tests/parity/receivers/contract.rt) checks both the
+`(Receipt { left: 12, attempts: 2 }, false)`. The rules check both the
 number of attempts and the acceptance condition. The counter is local.
 There are no writes to contract storage.
 
@@ -524,13 +518,13 @@ aggregate representations where a value crosses a call boundary.
 ### Private types and dispatch
 
 Use a private record to share an algorithm across local types. The
-[revision example](tests/parity/revisions/lib.rs) keeps the previous
+[revision example](tests/parity/revisions/contract.rt) keeps the previous
 value and the new one. For `update(7, 9, true)` it returns
 `(7, 9, false, true)`. Both the `u32` and `bool` instances use the same
 method body. A `History<T, const N: usize>` also keeps its length at
 specialization time. `choose(7, 9, 1)` returns `9`.
 
-The [debit example](tests/parity/dispatch/lib.rs) shares one implementation
+The [debit example](tests/parity/dispatch/contract.rt) shares one implementation
 of `spend` across two accounts. The default limit is 10 and the reserve
 overrides it with 3. Starting from 12 and requesting 8 leaves `(4, 9)`.
 The compiler resolves each concrete implementation for a bound such as
@@ -540,19 +534,19 @@ signature and resolve uniquely. These calls do not create a dynamic
 dispatch table or a cross-contract invocation.
 
 A local enum can track which fields a calculation may use. The
-[ticket example](tests/parity/tickets/lib.rs) uses a mutable pattern for
+[ticket example](tests/parity/tickets/contract.rt) uses a mutable pattern for
 a redeemable ticket. `settle(9, 4, 1)` returns `(5, 4)`. A frozen ticket
 gives `(9, 0)` instead. Only the selected variant contributes payload
 constraints to a proof. A fieldless enum can specify integer discriminants
 and derive `Default` with one default unit variant. Here
-`status(true, true)` returns `8`. The [parcel example](tests/parity/parcels/lib.rs)
+`status(true, true)` returns `8`. The [parcel example](tests/parity/parcels/contract.rt)
 uses a generic slot and a private tree held through a vector. Its
 `select(4, 7, true)` returns `(7, true)`. A recursive field stored directly
 by value would require an infinite layout and is rejected.
 
 A private trait can declare `type Item;`. Its methods can use
 `Self::Item`. Outside the trait use `S::Item` or `<S as Slot>::Item`
-on a bounded parameter. The [slot example](tests/parity/slots/lib.rs)
+on a bounded parameter. The [slot example](tests/parity/slots/contract.rt)
 shares `replace` between a balance and a switch. The increment helper
 uses `S: Slot<Item = u32>`. For `credit(7, 5)` the caller gets `(7, 12)`.
 For `activate(false)` it gets `(false, true)`. A projection on a concrete
@@ -561,7 +555,7 @@ parameters, bounds or a default. Keep associated types off SDK contract
 traits and client interfaces.
 
 For recursive local data put an indirection between successive values.
-The [chain example](tests/parity/chains/lib.rs) uses `More(T, Box<Self>)`
+The [chain example](tests/parity/chains/contract.rt) uses `More(T, Box<Self>)`
 and `Done`. Given `follow(4, 7, true)`, consuming the first link exposes
 the second and returns `7`. `revise(4, 7, false)` leaves the head at `4`.
 `alloc::boxed::Box` supports local construction, dereferencing and owned
@@ -574,7 +568,7 @@ None of the examples above reads or writes ledger state.
 
 ### Local declarative macros
 
-The [Rust SDK guest](tests/parity/macros/lib.rs) generates fee functions
+The [macro example](tests/parity/macros/contract.rt) generates fee functions
 from literal schedules and uses the following local definition.
 
 ```rust
@@ -619,7 +613,7 @@ Persist an edit with `set` or `update`. Assigning to a local field alone
 does not write to storage.
 
 For a primitive compound assignment, Rust evaluates the right-hand side
-before reading the destination. The [nested update tests](tests/parity/tests/records.rs)
+before reading the destination. The [nested updates](tests/parity/records/contract.rt)
 include a reset on the right that prevents overflow at `u32::MAX`. The
 source proof tracks the condition through the updated record.
 
@@ -633,22 +627,20 @@ conversion. A map key of the wrong type can abort even a fallible read.
 
 A `Vec<Receipt>` or `Map<K, Receipt>` loads its entries lazily. Forwarding
 the collection can preserve additional fields that disappear after decoding
-and rewriting an individual record. Check [old and new records](tests/parity/tests/records.rs)
+and rewriting an individual record. Check [old and new records](tests/parity/records/contract.rt)
 before adding a field to a deployed contract.
 
 Tuples and tuple structs decode by position. The host unpacks all fields
 before the compiler checks any individual type. Passing `(1u32,)` to
 a function expecting `(Receipt, u32)` fails with `Object/UnexpectedSize`
-in transaction simulation. [Tuple tests](tests/parity/tests/records.rs)
-check missing and extra fields against the SDK.
+when the host tries to unpack the arguments. The same rule rejects extra fields.
 
 Tagged enum variants decode differently. The SDK rejects extra fields
 before reading the payload, then decodes required fields from left to
 right. In [`Update::Set(Offer, u32)`](tests/parity/literals/contract.rt),
 a missing number with a valid offer gives a conversion error. If the
 offer has an unknown variant name, the host first aborts its symbol
-lookup with `Value/MissingValue`. [The regression](tests/parity/tests/literals.rs)
-checks both outcomes and the case with surplus fields.
+lookup with `Value/MissingValue`.
 
 ### Integer behavior
 
@@ -680,8 +672,8 @@ integers, `-7_i64 % 3` returns `-1`. For the nonnegative value `2`, use
 `rem_euclid`. Soroban's wide `I256` API uses Euclidean remainder.
 
 A zero divisor also matters when handling a failed call. Dividing a
-[primitive integer](tests/parity/tests/amounts.rs) by zero traps in Wasm.
-Calling `div` on [SDK `I256` or `U256` values](tests/parity/tests/wide.rs)
+[primitive integer](tests/parity/amounts/contract.rt) by zero traps in Wasm.
+Calling `div` on [SDK `I256` or `U256` values](tests/parity/wide/contract.rt)
 raises an arithmetic error in the host. Use `checked_div` and handle `None` to
 return your own contract error.
 
@@ -717,7 +709,7 @@ runs eagerly. No field, storage key or argument type changes.
 
 `n as u8` takes the low byte for byte operations. Use a checked conversion
 such as `I256::to_i128` when losing high bits would be an error. See the
-[boundary cases](compatibility.md#integer-porting-checks), [paired methods](tests/parity/limits/contract.rt)
+[boundary cases](compatibility.md#integer-porting-checks), [integer methods](tests/parity/limits/contract.rt)
 and [vault rounding rules](../examples/vault/vault.rt).
 
 The [integer cases](tests/integer_methods/methods.tsv) cover safe stable
@@ -801,7 +793,7 @@ to keep the new vector. A discarded result leaves `items` unchanged.
 Use the SDK form when porting in-place updates.
 
 Within an SDK implementation, `Bytes` and `BytesN` accessors and
-iterators yield `u8`. The [octets example](tests/host/tests/values/wire/storage_order.rs)
+iterators yield `u8`. The [octets example](tests/host/tests/values/wire/storage_order.rt)
 infers a four-byte array and passes it to `u32::from_be_bytes`. With
 `[0xff, 0, 1, 0]` the decoded word is `0xff000100` and adding one to
 the first byte with `wrapping_add` gives zero. Use `as u32` for a public
@@ -809,7 +801,7 @@ return value. The host still carries a byte as a tagged 32-bit integer.
 The standalone shorthand and numeric proof expressions keep that width.
 
 The first insertion can supply an empty SDK collection’s types.
-For example, an [inventory bin](tests/host/tests/values/inferred/guest.rs)
+For example, an [inventory bin](tests/host/tests/values/inferred/guest.rt)
 records a product identifier and a signed quantity.
 
 ```rust
@@ -837,10 +829,10 @@ when inserting a different type. Later edits must agree.
 - `Vec::from_slice(&e, &buffer)` and `ids.extend_from_slice(&buffer)`
   accept an `alloc::vec::Vec<T>` by borrow. They copy the current elements.
   Later changes to the buffer leave the SDK vector unchanged. In the
-  [ID example](tests/host/tests/values/heap_slice/guest.rs), collecting
+  [ID example](tests/host/tests/values/heap_slice/guest.rt), collecting
   `[n, 2]` twice and appending the buffer after a push gives
   `[n, 2, n, 2, n, 2, 7]`. The elements must have the SDK vector's type.
-- For four-byte identifiers, [the byte word example](tests/host/tests/values/wire/byte_words.rs)
+- For four-byte identifiers, [the byte word example](tests/host/tests/values/wire/byte_words.rt)
   uses `Vec<[u8; 4]>` and `Map<[u8; 4], [u8; 4]>` locally. Converting
   a `Val` to a vector checks the container. Only a selected element
   needs to be four bytes. A normal read traps on the wrong width.
@@ -850,7 +842,7 @@ when inserting a different type. Later edits must agree.
   present item whose value was `Void`. Spell the public type as
   `Vec<BytesN<4>>` when every element must be four bytes.
   The same rule applies to local tuple fields. In a
-  [row of the byte journal](tests/host/tests/values/wire/byte_words.rs)
+  [row of the byte journal](tests/host/tests/values/wire/byte_words.rt)
   such as `(id, (Some(next), count))`, the first invalid field determines
   the error. A short `id` gives `UnexpectedSize` even when `next` has
   the wrong tag. A failed `try_pop_back()` keeps the row. The tuple is
@@ -859,7 +851,7 @@ when inserting a different type. Later edits must agree.
   checks its arity and then its fields in order. In a
   [fixed-width row](tests/sdk_syntax/collection_words.rs), the width
   check on an optional byte field applies only if it is present.
-- A [page index](tests/host/tests/values/wire/storage_order.rs) can use
+- A [page index](tests/host/tests/values/wire/storage_order.rt) can use
   `Map<u32, Vec<[u8; 4]>>` locally and in SDK storage. Reading the map
   does not decode every page. `pages.try_get(key)` checks the selected
   vector's tag. In the `Ok(Some(row))` arm, `row.try_get(index)` checks
@@ -880,7 +872,7 @@ when inserting a different type. Later edits must agree.
   [maps](tests/parity/maps/contract.rt) demonstrate iteration and editing.
 
 `Bytes::slice` and `Vec::slice` accept SDK `RangeBounds<u32>` forms.
-For the [byte example](tests/parity/buffer/lib.rs), import
+For the [byte example](tests/parity/buffer/contract.rt), import
 `core::ops::Bound::{Excluded, Included}` and use a pair.
 
 ```rust
@@ -891,7 +883,7 @@ data.slice(edge)
 `trim(b"abcd", 0, 2)` selects `b"bc"`. The start and end expressions run
 once when constructing the pair. Adding one to an excluded start or
 included end must fit `u32`. Reversed or out-of-bounds slices can trap.
-[The vector guest](tests/parity/vectors/lib.rs) advances a saved inclusive
+[The vector guest](tests/parity/vectors/contract.rt) advances a saved inclusive
 range before slicing. `rest([9, 2, 6, 1], 0, 2)` returns `[2, 6]`.
 At `start == end` the first `next()` exhausts the range, so the slice
 is empty. Cloning a saved range copies its current position. The compiler
@@ -916,7 +908,7 @@ array after the append. That edit leaves the packet unchanged. A computed
 array such as `[a as u8; 256]` may contain at most 256 elements.
 
 Use `copy_from_slice` to overwrite part of a buffer. In the
-[patch example](tests/parity/buffer/lib.rs), the temporary buffer exposes
+[patch example](tests/parity/buffer/contract.rt), the temporary buffer exposes
 only initialized bytes.
 
 ```rust
@@ -935,7 +927,7 @@ authorization requests. Keep the temporary `BytesBuffer` local. Use
 `as_slice()` or `borrow()` to obtain the shared view. A dynamic copy can
 require scratch memory in Wasm. The proof assumes adequate resources.
 
-The [prefix example](tests/parity/buffer/lib.rs) uses a borrowed range
+The [prefix example](tests/parity/buffer/contract.rt) uses a borrowed range
 directly on a byte literal. With an empty destination,
 `output.copy_from_slice(0, &b"SORO"[..len as usize])` gives `b"SO"` for
 `len = 2`. The maximum is four. A larger endpoint fails before the copy.
@@ -955,10 +947,9 @@ an absent entry.
 
 ### Static Ethereum ABI packets
 
-Use `alloy-sol-types` with `default-features = false` and the SDK's
-`alloc` feature for the [Rust example](tests/parity/wallet/lib.rs).
-The Rust workspace pins version 1.3.1. Each field fills one 32-byte
-word in declaration order.
+The [wallet example](tests/parity/wallet/contract.rt) uses `sol!` to
+declare a fixed-width packet. Each field fills one 32-byte word in
+declaration order.
 
 ```rust
 use alloy_sol_types::{sol, SolValue};
@@ -980,8 +971,7 @@ The example accepts up to 32 trailing bytes. It reports a short or oversized
 packet as a contract error. The reply uses `abi_encode` on a second record.
 With 9 available, 3 previously credited and an amount of 4, the reply has
 four words containing the receiver, 7, the sender and 5. It moves no
-funds and stores no balances. The [paired checks](tests/parity/tests/wallet.rs)
-use an independent calculation by byte.
+and stores no balances.
 
 The native compiler accepts static `sol!` structs with 1 to 60 fields of
 type `bytes32`, `uint` or `uint256`. A decoder allows trailing bytes.
@@ -1040,15 +1030,14 @@ take shared references such as `&Address`. For a private `&mut T` parameter
 pass a local or a projection of it with `&mut`. Give each exclusive
 argument a different owner. The helper writes through the reference at each
 assignment. A `return` or `?` exits the helper, keeping any preceding
-changes. See [the SDK transfer](tests/parity/directory/lib.rs) and
-[the caller's Rattle clauses](tests/parity/directory/contract.rt).
+changes. See the [transfer and its rules](tests/parity/directory/contract.rt).
 `shift(3, 1, 2)` returns `(1, 3, true)`. `shift(1, u32::MAX, 1)` returns
 `(1, u32::MAX, false)` because both checks precede the debit. The example
 does no ledger I/O. Adding a private helper preserves the interface.
 
 Private helpers can borrow a known SDK service or client. The
 [generic reader](#modules-traits-and-generic-helpers) takes `&Persistent`.
-The [treasury](tests/parity/tokens/lib.rs) passes a client to a helper.
+The [treasury](tests/parity/tokens/contract.rt) passes a client to a helper.
 
 ```rust
 fn amount(c: &TokenClient<'_>, who: &Address) -> i128 {
@@ -1075,7 +1064,7 @@ Private helpers can also take ownership. For example,
 to keep using a cloneable storage handle. Both handles read the same
 ledger. A helper taking `mut client: Reader<'_>` can change its own
 `client.address` between calls. A shared `&Reader<'_>` cannot retarget
-the client. The [warehouse guest](tests/host/tests/values/wire/owned_handles.rs)
+the client. The [warehouse guest](tests/host/tests/values/wire/owned_handles.rt)
 reads the same key on two separate contracts using one client.
 
 Place specifications on the caller of a helper that takes a mutable
@@ -1118,15 +1107,12 @@ interface. The [example token](../examples/sep41/token.rt) exercises both.
   materialized fallback keep their ordinary private layout. The compiler
   follows calls from each export and initializes the first page only for
   entry points that can need it. The token's `balance`, `decimals`, `name`
-  and `symbol` avoid that allocation for ordinary values. A transfer can
-  take different paths for an ordinary address and a muxed address.
-  Large boxed amounts, optional event fields or a bulk write can still
-  require a page. The compiler checks the methods reached through private
-  calls as well as the export itself.
+  entry points that can need it. A transfer can take different paths
+  for an ordinary address and a muxed address. Large boxed amounts,
+  optional event fields or a bulk write can still require a page.
 * With the memory objective, a short vector can use a sequence of pushes
   before the first page exists. A bulk constructor remains available
-  after initialization in mixed modules. The extra import has a cost on
-  every invocation. User loops and observable object handles restrict
+  after initialization in mixed modules. User loops and observable object handles restrict
   this choice. Direct `host::` vector and byte calls retain the host
   representation, including tuples supplied as vectors. They keep
   the original bounds failures and check the declared return type.
@@ -1135,8 +1121,7 @@ interface. The [example token](../examples/sep41/token.rt) exercises both.
   before inserting at the same position. The delete checks the original
   bounds. An append inserts at the current length. Replacement copies
   an extra vector, so the compiler excludes repeated paths such as loop
-  bodies. A large one-off edit can cost more. Check the individual edit
-  and the total workload when choosing a build.
+  bodies.
 * For closed arithmetic methods with tuple scratch space and at least
   four distinct integer accessors, the memory plan can share two XDR
   imports for boxed reads. Ordinary immediate values skip the reader.
@@ -1175,7 +1160,7 @@ Explicit keys also work with `has`, `remove`, `update`, `try_update`
 and entry lifetime methods.
 
 A getter can infer its value type from a return type, a local annotation
-or a fallback. For example, the [directory](tests/host/tests/values/inferred_get/guest.rs)
+or a fallback. For example, the [directory](tests/host/tests/values/inferred_get/guest.rt)
 uses `expect("missing owner")` to require an address. Its list lookup
 counts misses and returns an empty vector only when no list exists.
 A stored empty list is a hit. A malformed list handle traps before
@@ -1191,7 +1176,7 @@ pub fn ids(e: Env, key: u32) -> Vec<u32> {
 `unwrap_or(value)` evaluates the value on a hit as well as a miss.
 `unwrap_or_else` and `unwrap_or_default` compute the fallback only on
 a miss. All three finish the lookup and validate a hit first. The
-[allocation order example](tests/host/tests/values/wire/storage_order.rs)
+[allocation order example](tests/host/tests/values/wire/storage_order.rt)
 compares the positions of new object handles within a single Wasm call.
 Use XDR or typed values for comparisons between calls.
 
@@ -1216,7 +1201,7 @@ Changing a symbol into a unit enum variant changes the ledger key.
 | `DataKey::Pair((who, index))` | The tag and a nested address/index tuple | Preserve an existing compound table key. The [vault](../examples/vault/vault.rt) uses this shape for allowances. |
 
 Choose keys by their SDK encoding. An immutable local can hold a key.
-The [records example](tests/parity/records/lib.rs) reserves a number
+The [records example](tests/parity/records/contract.rt) reserves a number
 under an enum variant and retrieves it through a tuple.
 
 ```rust
@@ -1250,7 +1235,7 @@ The last component counts one key evaluation and one callback invocation.
 You can store a borrowed `&str` or `&[u8]` using `set`. The ledger holds
 an SDK `String` or `Bytes`, respectively. Read and update through those
 owned types. The borrowed types stay local to the contract.
-The [storage example](tests/host/tests/values/borrowed_store/guest.rs)
+The [storage example](tests/host/tests/values/borrowed_store/guest.rt)
 also writes a tuple with both kinds of field.
 
 ```rust
@@ -1270,7 +1255,7 @@ compare the encoded entries and check rollback on a wrong tag or
 out-of-bounds slice.
 
 For an optional borrowed input, read back an optional SDK value. In
-[`stage`](tests/host/tests/values/borrowed_store/guest.rs) the outer
+[`stage`](tests/host/tests/values/borrowed_store/guest.rt) the outer
 `Option` in `get::<_, Option<Bytes>>` records whether the key exists.
 The inner one distinguishes a stored `Void` from a byte object.
 
@@ -1290,7 +1275,7 @@ Use owned SDK payloads in `get`, `update` and `try_update`. An SDK
 read cannot return a reference into the guest that wrote the entry.
 
 A byte array can also be the stored value. In the
-[record update example](tests/host/tests/values/byte_store/guest.rs),
+[record update example](tests/host/tests/values/byte_store/guest.rt),
 `p.get::<_, [u8; 4]>(&key)` reads a four-byte value previously stored
 as `BytesN<4>` or an array. `advance` increments its second byte,
 starting with zeros on a miss. In `revise`, the callback writes an
@@ -1300,7 +1285,7 @@ of the wrong width traps even if the caller only needs `is_some()`.
 That trap also rolls back earlier writes in the invocation.
 
 Tuple fields retain their individual widths. In
-[`packet`](tests/host/tests/values/borrowed_store/guest.rs),
+[`packet`](tests/host/tests/values/borrowed_store/guest.rt),
 `([u8; 4], u32)` uses the same ledger representation as
 `(BytesN<4>, u32)`. A successful `try_update` increments one byte and
 the revision together. The [replacement checks](tests/host/tests/values/borrowed_store.rs)
@@ -1308,7 +1293,7 @@ reject missing fields, a wrong byte count and an `i32` revision even
 when the contract only asks whether the result is `Some`. Use
 `BytesN<4>` in public signatures.
 
-In the [byte store](tests/host/tests/values/byte_store/guest.rs),
+In the [byte store](tests/host/tests/values/byte_store/guest.rt),
 `optional` looks up `Option<[u8; 4]>` in temporary storage.
 The outer `Option` records whether the key exists. Before
 any write the result is 0. `stage(None)` creates a stored `Void` and
@@ -1350,8 +1335,8 @@ can observe raw handles.
 Keep the compiler build that emitted the verified Wasm. [Replay](src/soroban/backend/lift.rs)
 requires an exact match with the compiler's canonical output, even when
 two builds use identical ledger encodings. The [independent proof](tests/compiler_proofs/record_views.rs)
-checks a two-field loader. The [opt-in host comparison](tests/host/tests/sep41.rs)
-checks both token Wasms with swapped owner and spender, missing keys,
+checks a two-field loader. The [token host test](tests/host/tests/sep41.rs)
+checks both Rattle compilation modes with swapped owner and spender, missing keys,
 large amounts, logical expiry before TTL expiry, extra fields and malformed records.
 For malformed entries it compares the public error and rollback. The host
 can mask distinct internal traps as `Context/InvalidAction`.
@@ -1360,7 +1345,7 @@ can mask distinct internal traps as `Context/InvalidAction`.
 
 Each SDK `set` serializes the supplied value independently. Each `get`
 checks the current entry using that read's type. The
-[compatibility guest](tests/parity/compat/lib.rs) reads a number as a
+[compatibility guest](tests/parity/compat/contract.rt) reads a number as a
 `Val` before converting it back to `u32`.
 
 ```rust
@@ -1378,7 +1363,6 @@ A fallback applies only to a missing key. `present_word(Price)` removes
 the entry and stores `Void`. It returns `(true, true, true)` because the
 second lookup produced `Some(Void)` locally. The
 [annotated source](tests/parity/compat/contract.rt) checks these outcomes.
-Run `SDK_TOOLCHAIN=1.96.0 make test-parity` to compare the guests.
 
 These local test methods overwrite caller-selected keys without requiring
 authorization. A newer writer can break older readers by changing the
@@ -1415,8 +1399,7 @@ leaving the temporary key absent and the callback's instance write intact.
 The `marker` example passes a private function an `Option<Val>`.
 `marker(true)` preserves a stored `Void` as `Some`, while `marker(false)`
 removes the key first and stores the default `7u32` for `None`.
-The [paired tests](tests/parity/tests/state.rs) also check rollback when
-a later update traps.
+A later trap rolls back the update.
 
 `s.try_update::<_, u32, _>(&key, callback)` can infer the error from
 a named callback, a typed result or a returned `Err(PriceError::Expired)`.
@@ -1425,7 +1408,7 @@ With `s.update::<_, Option<Val>>`, the callback receives `None` for a
 missing key, `Some(None)` for stored `Void` and `Some(Some(v))` for
 a non-void payload. A returned `Some(Val::VOID.to_val())` is locally
 present. It serializes as `Void` and the next typed read sees `Some(None)`.
-Compare `flagged(0)` and `flagged(1)` in the [state tests](tests/parity/tests/state.rs).
+Compare `flagged(0)` and `flagged(1)` in the [state example](tests/parity/state/contract.rt).
 Only the first starts with a missing entry.
 
 The [storage fixture](tests/fixtures/sdk_storage.rt) and its
@@ -1433,12 +1416,11 @@ The [storage fixture](tests/fixtures/sdk_storage.rt) and its
 update callbacks and TTL operations. Ledger TTL and an application's own
 expiry checks are independent.
 
-The [Stellar TTL example](tests/parity/tests/stellar/ttl.rs) starts with
-5,000 ledgers of persistent storage. With 1,001 left the call leaves
-it alone. With 1,000 left it refreshes the entry to 5,000. Simulating
-one ledger past expiry places the archived key in the restore list.
-A temporary key one ledger past expiry is gone. Extending it fails, so
-decide whether the caller should create a fresh entry or return an error.
+For example, a persistent entry extended to 5,000 ledgers with a threshold
+of 1,000 remains unchanged at 1,001. At 1,000, the host refreshes it to
+5,000. An expired temporary entry disappears. Decide whether the caller
+should create a fresh entry or return an error. See the
+[lifetime example](tests/parity/leases/contract.rt).
 
 ### Alternative declarations
 
@@ -1463,8 +1445,8 @@ The SDK evaluates the error expression only when the assertion fails.
 assert_with_error!(&e, ok, Error::from_contract_error(code + 1));
 ```
 
-Run `SDK_TOOLCHAIN=1.96.0 make test-parity` and see
-[`extensions.demand`](tests/parity/extensions/lib.rs). Passing
+See
+[`extensions.demand`](tests/parity/extensions/contract.rt). Passing
 `(true, u32::MAX)` returns `u32::MAX`. Passing `(false, 98)` rejects
 with contract code 99. `reject(false, u32::MAX)` forwards the full code
 through `panic_with_error!`. Failure rolls back writes in the invocation.
@@ -1491,8 +1473,7 @@ causes the host to reject the call with that error and roll back its effects.
 The earlier free-function Rattle shorthand guards against both ambiguous
 success values.
 
-Run `SDK_TOOLCHAIN=1.96.0 make test-parity` to compare the SDK and the
-[presence guest](tests/parity/presence/lib.rs). The `snapshot` example
+In the [presence example](tests/parity/presence/contract.rt), `snapshot`
 stores a record at the instance key `CELL`, overwriting its previous value.
 Passing `Void` and owner `1` gives `(true, true, true, 1)`. The three
 flags report a locally present field, an encoded `Void` and an absent
@@ -1505,7 +1486,7 @@ The result is `(true, 0, 0)`. The first flag records a local `Ok(Some(_))`
 before the round trip. The encoded word decodes to `Ok(None)`.
 A contract error with the declared code 3 instead gives `(true, 2, 3)`.
 An undeclared contract code 99 gives `(true, 3, 99)`. The error category
-matters too. See the [paired tests](tests/parity/tests/presence.rs).
+matters too. See the [contract](tests/parity/presence/contract.rt).
 These conversions are local. They do not add a public spec type for a
 nested option whose tags collide.
 
@@ -1527,7 +1508,7 @@ numbers take precedence and both flags are false. `refresh()` overwrites
 back. All four flags are true. The first two observe the original
 variants and the final two observe their single-word encodings.
 
-The [collection example](tests/host/tests/values/wire/guest.rs) keeps
+The [collection example](tests/host/tests/values/wire/guest.rt) keeps
 `Some(raw)` in a Rust tuple and a fixed array, then constructs an SDK
 vector. For `raw = Void` the local value is present even after the private
 helper returns. Reading the first SDK element gives `None`.
@@ -1550,7 +1531,7 @@ the original Rust tuple.
 
 A direct call such as `Self::seen(item)` also receives the original Rust
 value, even when `seen` is public. A callback receives the item its
-iterator or lookup supplies. Try the [callback example](tests/host/tests/values/wire/returns.rs)
+iterator or lookup supplies. Try the [callback example](tests/host/tests/values/wire/returns.rt)
 with `raw = Val::from_void().to_val()` and `seen(item) = item.is_some()`.
 
 ```rust
@@ -1568,7 +1549,7 @@ The Rust array still contains `Some(raw)`. With a number, the result is
 a contract record, `Option<Result<Val, E>>` and `Result<Option<Val>, E>`.
 A typed read of a declared error checks both its category and code.
 
-The [return example](tests/host/tests/values/wire/returns.rs) writes
+The [return example](tests/host/tests/values/wire/returns.rt) writes
 an instance key before returning `Ok(Some(raw))`. A direct call can
 inspect that `Ok`, continue and commit the update. When the exported
 entry point returns an error word, the host sees a failed invocation and
@@ -1600,7 +1581,7 @@ also propagate an SDK `ConversionError`, a contract error, `ScError` or
 `xdr::Error`. The SDK maps depth and length limit failures to
 `Context/ExceededLimit` and other guest codec errors to
 `Value/InvalidInput`. In a tuple the same mapping applies to the first
-failed field. See [validate_word](tests/host/tests/values/wire/private_inputs.rs).
+failed field. See [validate_word](tests/host/tests/values/wire/private_inputs.rt).
 
 For example, `let total = amount.checked_mul(3).ok_or(QuoteError::TooLarge)?;` multiplies a quote by three. If the multiplication overflows, `ok_or` turns the missing value into a specific error and `?` returns it to the caller.
 
@@ -1633,7 +1614,7 @@ Use `set` to persist it.
 For an SDK `#[contracttype]` or `#[contracterror]` enum, mark exactly one
 unit variant with `#[default]`. A numbered variant keeps its declared
 code. A tagged variant keeps its symbol, even if another variant appears
-first. The [warehouse guest](tests/host/tests/values/wire/owned_handles.rs)
+first. The [warehouse guest](tests/host/tests/values/wire/owned_handles.rt)
 reads `Open` for an absent key and keeps an existing `Pending` amount.
 
 ```rust
@@ -1681,7 +1662,7 @@ limit.filter(|&max| max >= used)
 
 For `Some(20u32)` and `used = 8` this yields `Some(12)`. If `used` is
 21 the filter returns `None`. [Choices](tests/parity/choices/contract.rt)
-includes a complete contract and [host comparisons](tests/parity/tests/choices.rs).
+includes a complete contract.
 
 | Receiver | Operations |
 | --- | --- |
@@ -1723,7 +1704,7 @@ to 256 combined expansions of named closures and borrowed helpers.
 Keep closures local. They have no contract or storage encoding.
 
 Pass a callback to a private helper with a concrete function signature.
-The [fee example](tests/parity/transforms/lib.rs) accepts a generic
+The [fee example](tests/parity/transforms/contract.rt) accepts a generic
 `F: FnMut(T) -> T` in a `where` clause. Its `spend(17, 3)` calls the
 same closure twice and returns 10 after charging 3 and 4. An `Fn` rule
 can borrow its input. An `impl FnOnce(T) -> T` parameter can be called
@@ -1733,7 +1714,7 @@ are statically resolved calls inside the guest. There is no callback
 object in storage or in the SDK interface.
 
 On booleans, `&`, `|` and `^` always evaluate both operands. The compound
-assignments also evaluate the right-hand side once. [Choices](tests/parity/choices/lib.rs)
+assignments also evaluate the right-hand side once. [Choices](tests/parity/choices/contract.rt)
 returns `(false, true, true, 3)` from `policy(false, true)`. Use `&&`
 and `||` when the second check should be skipped.
 
@@ -1751,8 +1732,7 @@ let taken = pending.take_if(|n| {
 
 For `limit = 10`, `taken` is `None` and `pending` is `Some(11)`. For
 `limit = 11`, `taken` is `Some(11)` and `pending` is `None`. The
-[pair](tests/parity/outcomes/contract.rt) and
-[host tests](tests/parity/tests/outcomes.rs) include absence, saturation,
+[example](tests/parity/outcomes/contract.rt) covers absence, saturation,
 early exits and changes made through an error binding.
 
 * `replace` and `take` return the previous option. `insert` and
@@ -1772,7 +1752,7 @@ early exits and changes made through an error binding.
   For example, `let halves = row.split_at_mut_checked(cut);` followed by
   `if let Some((l, r)) = halves { l[0] = 3; r[0] = 4; }` changes both
   halves when the cut is valid and neither when it is out of bounds.
-  The [span example](tests/parity/spans/lib.rs) starts with `[5, 8]`.
+  The [span example](tests/parity/spans/contract.rt) starts with `[5, 8]`.
   It returns 34 for a cut at 1 and 58 for a cut at 3. A cut at 0 or 2
   would leave one side empty and trap on the indexed write. Check for
   that case if a caller chooses the cut. Consume the view once, before
@@ -1846,8 +1826,8 @@ failure codes.
 type-check their arguments but do not evaluate them in a release build.
 A direct `env.logs().add("value", &[value])` evaluates its
 arguments before omitting the log. Keep side effects and safety checks
-out of debug macros. The [diagnostics pair](tests/parity/diagnostics/contract.rt)
-and its [execution tests](tests/parity/tests/diagnostics.rs) show exactly
+out of debug macros. The [diagnostics example](tests/parity/diagnostics/contract.rt)
+shows which writes survive.
 which writes survive. `Logs::add` and the deprecated `Logs::log` also
 accept a named `&'static str` and a borrowed `&[Val]` window. On a fresh
 contract `observe(7)` returns `(12, false)`. The message expression
@@ -1914,13 +1894,9 @@ and the [vault balance query](../examples/vault/vault.rt).
 
 For a custom argument list, convert a tuple with
 `owner.require_auth_for_args((first, second).into_val(&env))`. A named
-tuple works as well. The [authorization tests](tests/parity/tests/access.rs)
-exercise a matching signature and one with the amounts reversed.
-In the [two-party swap](tests/parity/tests/stellar/assets/swap.rs) each
-participant signs a separate invocation tree including their token
-transfer. A wrong subcall leaves both balances unchanged. Resubmitting
-the corrected pair succeeds once. A proof of the contract's authorization
-requests still relies on the host for signature and nonce checks.
+tuple works as well. In the [access example](tests/parity/access/contract.rt),
+the order of the two amounts is part of the authorization request.
+The host checks signatures and nonces.
 A `BytesN<N>` value can use `.into()` when the destination expects
 `Bytes`, as in a signature payload.
 
@@ -1965,7 +1941,7 @@ pub fn remember(e: Env, items: Vec<u32>, mark: u32) -> Result<u32, Error> {
 ```
 
 The [native SDK and Wasm test](tests/host/tests/values/wire.rs) calls
-[this method](tests/host/tests/values/wire/recovery.rs) with a valid row,
+[this method](tests/host/tests/values/wire/recovery.rt) with a valid row,
 a malformed row and an empty row. The empty row returns 17 and commits
 the write. The malformed row returns an SDK error from the guest. At the
 contract boundary the host turns a non-contract error into
@@ -2165,7 +2141,7 @@ returns the same payload without publishing a second event.
 For a borrowed declaration use `<Fill<'_> as Event>::publish(&event, &env)`.
 The type must own the borrowed event.
 
-In the [swap example](tests/host/tests/values/wire/owned_handles.rs),
+In the [swap example](tests/host/tests/values/wire/owned_handles.rt),
 `Swap<'a, 'b>` has a `trade: (&'a Address, &'b Address, i128, Option<&'b u32>)`
 field. Passing `(&buyer, &seller, amount, until.as_ref())` publishes
 four values as a single tuple. With no expiry the fourth value is void.
@@ -2185,10 +2161,10 @@ references are visible. A borrowed `Result` cannot supply a tuple element.
 An explicit local type such as `let view: &Paid = &paid;` keeps the same
 fields. Read `view.amount` directly without re-evaluating the initializer.
 If a field itself holds a shared reference, dereference it as in
-[`*view.units`](tests/host/tests/values/wire/owned_handles.rs). These
+[`*view.units`](tests/host/tests/values/wire/owned_handles.rt). These
 local annotations leave the event topics and payload unchanged.
 
-The [warehouse's `tags` method](tests/host/tests/values/wire/owned_handles.rs)
+The [warehouse's `tags` method](tests/host/tests/values/wire/owned_handles.rt)
 uses `Option<Val>`, `Result<Val, Error>` and a borrowed record.
 It also nests the two wrappers in both orders. The private values retain
 their tags until each field is converted to a single event word. Field reads
@@ -2202,7 +2178,7 @@ For example, `fn report<'a>(env: &Env, item: &Fill<'a>) { item.publish(env); }`
 receives the captured fields. Passing a literal evaluates its initializers
 once, in source order, before the next argument. Passing an owned binding
 moves it. A shared helper can read and publish the same event repeatedly.
-The [warehouse comparison](tests/host/tests/values/wire/owned_handles.rs)
+The [warehouse comparison](tests/host/tests/values/wire/owned_handles.rt)
 forwards an owned `Change` to a shared helper. Event handles stay inside
 the contract and do not add a record to its public ABI.
 
@@ -2225,7 +2201,7 @@ or through a chain of bounds, accepts a shared reference to an integer
 or Boolean literal or a named scalar constant. The same requirement
 applies to an explicit `'static` lifetime argument on a helper input or
 local annotation. A runtime argument cannot supply that reference.
-The [warehouse event](tests/host/tests/values/wire/owned_handles.rs)
+The [warehouse event](tests/host/tests/values/wire/owned_handles.rt)
 uses `&1u32` for a fixed version and borrows the key and units locally.
 Type and const parameters remain unsupported on events. `#[data]`
 makes the default field placement explicit.
@@ -2333,12 +2309,10 @@ can describe `reads`, `modifies`, `emits`, `calls`, `uses`, `traps_if`
 and `ensures`. Number `response(i)` separately for each phase.
 
 For an ordinary SDK loop such as `for signer in signers.iter()`, keep
-the rule indexed. For example, the [signer registration rules](tests/parity/stellar/rules/multisig_1_of_n_account_contract.rules)
-use `for i in 0..signers.len()` and refer to `signers.get_unchecked(i)`.
-The index is local to the proof and must differ from the element name.
-Run `SDK_TOOLCHAIN=1.96.0 make test-stellar`. The constructor's entry
-and step proofs must pass on the same Wasm as the original migration.
-The only allowed write on a step records the current signer's instance
+rule indexed. For signer registration, use `for i in 0..signers.len()`
+and refer to `signers.get_unchecked(i)`. The index is local to the proof
+and must differ from the element name. A step can restrict its writes to
+the current signer's instance key.
 key. Clients and stored keys stay unchanged. A filtered or transformed
 iterator needs a separate argument about which element it selects.
 
@@ -2457,10 +2431,9 @@ impl Checkpoints {
 
 `total(5)` returns 10. `total(92682)` returns 4,294,930,221 and
 `total(92683)` traps on overflow. The method makes no host calls,
-changes no ledger state and requires no signer. For a complete example,
-run `SDK_TOOLCHAIN=1.96.0 make test-stellar` and inspect
-`target/stellar/latest/reviewed/alloc.rt`. That guest first collects
-the indices into a temporary Rust vector and then consumes it.
+no ledger state and requires no signer. See the [range sum tests](tests/internal/summation.rs)
+for an example that collects the indices in a temporary vector before
+consuming it.
 
 The [compiler](src/soroban/proof/iteration/summation.rs) accepts only
 the complete reduction with one unsigned input and the same output
@@ -2638,7 +2611,7 @@ it. `pop` returns `None` on an empty vector. `remove` preserves order.
 traps before the caller receives any value. The [backlog contract](tests/parity/backlog/contract.rt)
 exercises both byte storage and a collection taken from an SDK vector.
 
-In the [batching example](tests/parity/batching/lib.rs), `labels(5)`
+In the [batching example](tests/parity/batching/contract.rt), `labels(5)`
 grows the vector with a serial number for each new item, truncates to
 three and repeats positions 1 and 2. It returns SDK bytes
 `[7, 8, 11, 8, 11]`. Requesting six labels traps. Existing values,
@@ -2654,10 +2627,10 @@ including the copy taken by `extend_from_within`, keep their order.
   chain can share a traversal. Each original bound still applies.
 * Consume `drain`, `splice` and `extract_if` immediately in the supported
   collection or drop forms. `into_flattened` joins fixed-size rows.
-  See [the tests](tests/parity/tests/batching.rs) for ranges, predicate
+  See [the examples](tests/parity/batching/contract.rt) for ranges, predicate
   effects and the original vector after removal.
 
-[Reservations](tests/parity/reservations/lib.rs) shows local storage
+[Reservations](tests/parity/reservations/contract.rt) shows local storage
 transfers through `into_raw_parts`. For `seal(3, 8)` the original pointer
 and the returned pointer compare equal, the length is 2, the capacity
 is 5 and the sum is 11. Pointer ranges and simple offsets compare positions
@@ -2668,7 +2641,7 @@ The example returns observations and leaves the ledger unchanged.
 ### Double-ended queues
 
 Use `alloc::collections::VecDeque` for a local queue. Enable the SDK's
-`alloc` feature on the Rust side. In the [queue example](tests/parity/ring/lib.rs)
+`alloc` feature on the Rust side. In the [queue example](tests/parity/ring/contract.rt)
 `roll(1, 1)` changes `[1, 2, 3, 4, 5]` into `[2, 3, 4, 5, 1]`.
 The returned first and last tickets are 2 and 1, and `as_slices` gives
 lengths 4 and 1 in this layout. Use `as_mut_slices` to edit both runs
@@ -2677,7 +2650,7 @@ or `make_contiguous` for one mutable run.
 `push_front`, `push_back`, conditional pops, rotation, indexed insertions
 and removals preserve logical order. A swap removal moves one endpoint
 into the hole. `range` and `drain` also use logical indices. The
-[tests](tests/parity/tests/ring.rs) check duplicate search keys,
+[examples](tests/parity/ring/contract.rt) check duplicate search keys,
 wraparound, split and append, reservations, filtering and shrinking.
 Keep the queue in a named local with a known element layout. Physical
 splits and comparator probe order follow Rust 1.96.0 for the tested
@@ -2688,7 +2661,7 @@ examples require no authorization or storage.
 ### Linked lists and priority queues
 
 With the SDK's `alloc` feature, import `alloc::collections::LinkedList`
-for a line of tickets. [Handoff](tests/parity/handoff/lib.rs) inserts a
+for a line of tickets. [Handoff](tests/parity/handoff/contract.rt) inserts a
 rush ticket at the front and a follow-up at the back. `route(17, 5)`
 returns `(5, 18, 17, true)` after removing both ends, reading the
 remaining ticket and clearing the list. `split_off` transfers the suffix,
@@ -2697,11 +2670,11 @@ ticket before deciding whether to remove it. Collect the extracted items
 directly or discard the iterator. A list has no slice or capacity interface.
 
 Use `alloc::collections::BinaryHeap` to select the largest item.
-[Priority](tests/parity/priority/lib.rs) returns `(9, 7, true)` from
+[Priority](tests/parity/priority/contract.rt) returns `(9, 7, true)` from
 `dispatch(7, 9)`. Changing the root through `peek_mut` restores heap
 order before the next observation. Iteration and `into_vec` expose the
 heap layout. For ascending prices, `ranked(3, -2, 5)` uses
-`into_sorted_vec` to return `(-2, 3, 5)`. The [verified source](tests/parity/priority/contract.rt)
+`into_sorted_vec` to return `(-2, 3, 5)`. The example
 bounds the sort by three elements and the filter by two. Choose bounds
 for your own input. Keys need a built-in comparison. A custom `Ord`,
 an escaping `PeekMut` guard and `PeekMut::pop` are outside the direct
@@ -2711,7 +2684,7 @@ Neither owner can be stored or passed to an SDK
 caller directly. Return its elements or convert them to an SDK value.
 
 An occupied map entry gives access to the stored value. A vacant
-entry gives access to its proposed key. [Awards](tests/parity/awards/lib.rs)
+entry gives access to its proposed key. [Awards](tests/parity/awards/contract.rt)
 uses both. `claim(1, 5)` takes the existing amount 5 and `claim(7, 5)`
 returns the missing key 7. `cancel(5, 2, 1)` reads the highest bid,
 changes it and removes that very entry with `PeekMut::pop`. It returns
@@ -2721,7 +2694,7 @@ local owner. Finish the edit before another operation on the collection.
 ### Ordered collections
 
 Use `alloc::collections::{BTreeMap, BTreeSet}` for work sorted by key.
-The [settlement example](tests/parity/indexing/lib.rs) credits three
+The [settlement example](tests/parity/indexing/contract.rt) credits three
 accounts. Equal keys refer to a single entry.
 
 ```rust
@@ -2735,7 +2708,7 @@ With `a = b = c = 1i32` the balance at key 1 becomes 23. `settle(1, 1, 1)`
 returns `(22, 1, 23)` for its order checksum, account count and first
 account's balance. The example uses no storage keys and needs no signer.
 
-The [paired tests](tests/parity/tests/indexing.rs) exercise splitting and
+The [contract](tests/parity/indexing/contract.rt) exercise splitting and
 appending maps, set operations, duplicate keys and sorted traversal.
 Use types whose ordering the backend can preserve, including integers,
 booleans, characters and compatible tuples, arrays and vectors. Entry
@@ -2744,7 +2717,7 @@ small scalar maps. Beyond its finite term and visit limits it can lose
 precision, so a valid assertion may be inconclusive. Convert a collection
 to SDK values before exposing the result or writing storage.
 
-The [receipt contract](tests/parity/buffers/lib.rs) initializes a boxed
+The [receipt contract](tests/parity/buffers/contract.rt) initializes a boxed
 slot with `Box::write`, pins a balance and charges a fee. `settle(5, 2)`
 returns 3. `route(5, 2, true)` transfers the items through a boxed slice
 and returns `(2, 5)`. The compiler tracks local ownership and initialized
@@ -2823,7 +2796,7 @@ limit still traps.
 
 #### Slices and ranking
 
-[Assembly](tests/parity/assembly/lib.rs) uses stable sorting for bids
+[Assembly](tests/parity/assembly/contract.rt) uses stable sorting for bids
 and tickets. `tickets(7, 4, 1)` preserves the input order because all
 three items tie under the remainder key. `cached(3, 2, 1)` returns
 `(1, 2, 3, 3)`, including a count of one key computation per item.
@@ -2879,7 +2852,8 @@ several lengths. An empty range is allowed. In this example the caller
 checks that the requested prefix fits the four-byte array.
 
 ```rust
-#![no_std]
+#![dialect(Rust)]
+#![soroban]
 use soroban_sdk::{contract, contractimpl, Bytes, Env};
 
 fn snapshot(e: &Env, page: &[u8]) -> Bytes {
@@ -2992,8 +2966,8 @@ pub fn bounds(k: u32) -> (u32, u32) {
 
 * `binary_search`, `binary_search_by` and `binary_search_by_key` return
   a local `Result<usize, usize>`. A miss carries the insertion point.
-  The [ranking guest](tests/parity/ranking/contract.rt) checks duplicate
-  hits and the sequence of probes against the pinned Rust compiler.
+  The [ranking example](tests/parity/ranking/contract.rt) checks duplicate
+  hits and the sequence of probes.
   Rust allows a different matching index on another release.
 * Use `sort_unstable`, `sort_unstable_by` or `sort_unstable_by_key` with
   a capacity up to 20. The limit includes the backing array of a dynamic
@@ -3018,7 +2992,7 @@ pub fn bounds(k: u32) -> (u32, u32) {
 
 Use `core::mem::MaybeUninit` for a local slot or a fixed array of slots.
 Read the initialized reference returned by `write`, `write_copy_of_slice`
-or `write_clone_of_slice`. For example, the [SDK guest](tests/parity/cells/lib.rs)
+or `write_clone_of_slice`. For example, the [cell example](tests/parity/cells/contract.rt)
 copies three elements into the same scratch array twice. `copy(7, 3)`
 returns `(7, 7, 7)`. `copy(2, 3)` returns `(2, 7, 2)`. Other lengths
 trap. A bare slot is never readable as its payload, including after
@@ -3027,7 +3001,7 @@ trap. A bare slot is never readable as its payload, including after
 `element_offset` uses reference identity, even for duplicate elements.
 In `locate(2)`, all four elements equal 7. The reference at index 2 is
 at index 1 of the middle window. The result is `(Some(1), Some(2))`.
-The [position checks](tests/parity/tests/cells.rs) compare `as_ptr`,
+The [position checks](tests/parity/cells/contract.rt) compare `as_ptr`,
 `as_mut_ptr` and their range forms on a common allocation. The upper
 endpoint is exclusive. `wrapping_add` and `wrapping_sub` use the element
 size and the guest's 32-bit byte positions. For a four-byte element,
@@ -3070,17 +3044,17 @@ length. Slices of variable length use the actual slice length.
 a signed decimal field. `adjustment(0x2d313278, 3)` gives `(-12, 0)`.
 Neither validation nor parsing writes storage or changes the input.
 
-The [inscription example](tests/parity/inscriptions/lib.rs) uses
+The [inscription example](tests/parity/inscriptions/contract.rt) uses
 `str::from_utf8_mut` on a local byte array. `edit(0x69644142, 2)`
 partitions `"idAB"` at byte 2, edits the two disjoint halves and returns
 `0x49446162` (`"IDab"`). Use the resulting mutable view immediately
 through an unwrap or a checked pattern. `get_mut` and `split_at_mut_checked`
 can fail without editing their input. ASCII changes preserve byte length.
-The [tests](tests/parity/tests/inscriptions.rs) also check reverse
+The other methods also check reverse
 `char_indices` and `bytes`, UTF-16 units and three escape formats.
 These edits leave ledger and caller inputs untouched.
 
-[Alphabet](tests/parity/alphabet/lib.rs) converts `'ß'` to two uppercase
+[Alphabet](tests/parity/alphabet/contract.rt) converts `'ß'` to two uppercase
 scalars. `cases(223, 1)` reads the second `'S'` and uses the fallback
 `'?'` when the lowercase iterator ends, returning `(83, 63)`. Encoding
 UTF-8 and UTF-16 writes only the required part of a borrowed buffer.
@@ -3094,9 +3068,9 @@ precondition.
 ### Searching and splitting text
 
 Read UTF-8 through `&str`. `find` and `rfind` report byte offsets. For
-`"é/a"` the slash is at 2. The [route example](tests/parity/routes/lib.rs)
+`"é/a"` the slash is at 2. The [route example](tests/parity/routes/contract.rt)
 also checks prefixes, suffixes and one split from either end. The
-[field example](tests/parity/fields/lib.rs) uses `nth` to read one field.
+[field example](tests/parity/fields/contract.rt) uses `nth` to read one field.
 
 ```rust
 let names = "é//a/";
@@ -3110,7 +3084,7 @@ omits the empty field after a final separator. An inclusive split keeps
 the separator with the preceding field. `lines` removes LF and CRLF and
 keeps a lone final CR. `split_whitespace` recognizes Unicode white space,
 including vertical tab. `split_ascii_whitespace` follows Rust's ASCII
-predicate, which excludes that byte. [Margins](tests/parity/margins/lib.rs)
+predicate, which excludes that byte. [Margins](tests/parity/margins/contract.rt)
 compares trimming one or both ends. These reads do not write storage.
 
 A fresh `split`, `match_indices` or whitespace iterator with a fixed
@@ -3133,7 +3107,7 @@ visits scalar boundaries. Verified scans need a finite bound.
 
 Use `alloc::string::String` for an editable local buffer. Give it an alias
 when the SDK's `String` is also in scope. Rust guests enable the SDK's
-`alloc` feature. The [heading example](tests/parity/drafts/lib.rs)
+`alloc` feature. The [heading example](tests/parity/drafts/contract.rt)
 inserts a marker after `é`, prepends `"go"` and returns the byte count
 and the marker's first UTF-8 byte. `heading(true)` returns `(10, 240)`
 for `"goé🌟:x"`. A byte offset in the middle of a scalar cannot be used
@@ -3152,7 +3126,7 @@ values or transfer ownership to a caller.
 
 Use `str::to_lowercase` and `to_uppercase` for full Unicode mappings,
 including expansions and context-sensitive Greek sigma. The ASCII
-variants leave non-ASCII bytes intact. In [Editions](tests/parity/editions/lib.rs),
+variants leave non-ASCII bytes intact. In [Editions](tests/parity/editions/contract.rt),
 `upper(0xc4b0c39f)` interprets the four bytes as `"İß"` and returns the
 UTF-8 bytes of `"İSS"`. Malformed labels use the guest's explicit empty
 fallback. `prefix(1)` replaces only the first slash and returns `"a:b/"`
@@ -3177,18 +3151,18 @@ query. Check properties requiring specific dynamic mappings with the
 
 ### Numbers and parsing
 
-The [division example](tests/parity/divisors/lib.rs) uses `NonZero` and
+The [division example](tests/parity/divisors/contract.rt) uses `NonZero` and
 the corresponding fixed-width aliases. `split(17, 5)` returns quotient
 and remainder `(3, 2)`. A divisor of zero traps after an explicit unwrap.
 `batches(17, 0)` instead returns `None`. Use `get` to export an ordinary
-integer. The [counter example](tests/parity/counters/lib.rs) keeps two
+integer. The [counter example](tests/parity/counters/contract.rt) keeps two
 overflow policies on the same input. `advance(u32::MAX, 1)` returns
 `(0, 4294967295)`. `Wrapping` retains the low bits and `Saturating`
 clamps to the nearest bound. Their inner field is `.0`.
 
 Use `str::parse` or `FromStr::from_str` to read primitive integers,
 nonzero integers, booleans and single scalars. The [adjustment
-parser](tests/parity/parsing/lib.rs) reads a byte prefix and matches
+parser](tests/parity/parsing/contract.rt) reads a byte prefix and matches
 `ParseIntError::kind()`. With a three-byte prefix, `adjustment(0x2d313200, 3)`
 returns `(-12, 0)`. A one-byte `"0"` returns `(0, 5)` for a forbidden
 zero. Empty input, an invalid digit and positive or negative overflow
@@ -3214,9 +3188,9 @@ On a byte slice, `escape_ascii()` iterates over escaped bytes. A newline
 becomes a backslash and `n`. `utf8_chunks()` yields the valid prefix as
 a local `&str` and at most one malformed sequence as a byte slice. The
 next chunk starts at the first byte outside that sequence. For example,
-`chunk(0x6180c380, 4)` in the [codec guest](tests/parity/codec/lib.rs)
+`chunk(0x6180c380, 4)` in the [codec guest](tests/parity/codec/contract.rt)
 returns `(1, 1, 128)`. The remaining two bytes form a single valid scalar.
-`segments` consumes all chunks. The [tests](tests/parity/tests/codec.rs)
+`segments` consumes all chunks. The [examples](tests/parity/codec/contract.rt)
 also cover incomplete suffixes, overlong sequences, surrogate encodings
 and the maximum Unicode scalar. An empty input yields no chunks.
 This is local parsing. No SDK `String` or ledger value is created implicitly.
@@ -3230,7 +3204,7 @@ keys include `Address`, `MuxedAddress`, `Bytes`, `BytesN`, `String`,
 supported keys in lexicographic order. The host compares objects by
 content. For short symbols the compiler compares the character codes in
 ASCII order. `Z < _ < a` even though the wire code for `_` is 1. See
-[the ordering tests](tests/parity/tests/directory.rs). Proofs of general
+[the ordering examples](tests/parity/directory/contract.rt). Proofs of general
 object comparisons can use consistent ordering without assuming the
 numeric order of host handles. A proof about the contents of an arbitrary
 host object needs additional information.
@@ -3247,8 +3221,7 @@ in order. The last value for a repeated key wins. In
 
 ### Patterns and guards
 
-The [Rust 2024 guest](tests/parity/patterns/lib.rs) and its
-[Rattle version](tests/parity/patterns/contract.rt) show how to combine
+The [pattern example](tests/parity/patterns/contract.rt) shows how to combine
 pattern tests. For `chain(Some(5), 2)` the addition succeeds and returns
 `7`. For `chain(Some(4), 2)` it returns `6`. An absent value, zero or overflow
 chooses the outer `x`, which is `7`.
@@ -3271,7 +3244,7 @@ successful tests introduce names for the following tests and the body.
 A `let … else` block can end in `return`, `break` or `continue`.
 
 An ordinary `let` can unpack a nested tuple in one step. The
-[storage reader](tests/host/tests/values/borrowed_store/guest.rs) uses
+[storage reader](tests/host/tests/values/borrowed_store/guest.rt) uses
 `let (name, (bytes, revision)) = p.get::<_, (String, (Bytes, u32))>(&3u32).unwrap();`
 to read one entry. The initializer runs once before the new names enter
 scope. Each binding must be unique across the pattern. Use `_` to skip a
@@ -3356,13 +3329,9 @@ iterator share its remaining items. A named SDK iterator can also consume
 both ends. For `[3, 7, 19]`, `it.next()` returns `Some(3)`, `it.next_back()`
 returns `Some(19)` and the remaining length is one. Cloning a supported
 cursor copies its current position. Pulling from the copy leaves the
-original at its own position. The [paired iterator calls](tests/conversion_methods/operation_guests.py)
-include exhausted and partially consumed inputs. `seats(7, 7)` books seat 7 exactly
-once. `peek_mut` edits the pending item and `next_if` consumes it only
-on success. `fees(1, 5)` puts 3 back after the first rejection, adjusts
-it to 4 during a second failed attempt and returns `(0, 0, 4)`.
-The adjustment is local to the iterator. No storage write or event
-occurs in this example.
+original at its own position. `peek_mut` edits the pending item and
+`next_if` consumes it only on success. Changes to an iterator's pending
+item are local to the traversal.
 
 Use an SDK `Vec`, `Map` or `Bytes` iterator, or an integer range with both
 endpoints. `for x in items` and `for x in items.into_iter()` visit items
@@ -3387,7 +3356,7 @@ weights.iter().try_fold(0u64, |total, grams| -> Result<u64, QuoteError> {
 
 Weights `[750, 1001, 2000]` yield five units. A zero weight ends the
 traversal with an error. The contract rejects a fifth item before entering
-this loop. Run `make -C examples/shipping demo` from the source checkout.
+this loop. See the [shipping example](../examples/shipping/).
 
 | Stage | Supported forms |
 | --- | --- |
@@ -3499,7 +3468,7 @@ proof forms need a bound for verification.
 
 ### Format SDK values
 
-The [receipt example](tests/parity/drafts/lib.rs) uses a literal template.
+The [receipt example](tests/parity/drafts/contract.rt) uses a literal template.
 It formats the same batch twice and counts evaluation of its input.
 
 ```rust
@@ -3515,8 +3484,7 @@ let s = alloc::format!(
 With order 7, a paid order and the two bytes `AZ`, the output is
 `{7} paid=true batch=Bytes(65, 90)/Bytes(65, 90)` and the count is 1.
 This method uses no storage or authorization. It proves the single
-evaluation and a length bound. The [paired test](tests/parity/tests/drafts.rs)
-checks the bytes, including the empty batch.
+evaluation and a length bound.
 
 Use `extern crate alloc` in Rust and enable the SDK's `alloc` feature.
 Guest `{:?}` follows the Wasm implementations. For example, an address prints
@@ -3528,7 +3496,7 @@ rendered bytes as opaque. Host tests compare the actual rendered bytes.
 
 Arguments can be positional, named or captured from a local. Double braces
 emit one brace. Plain `{}` supports local text, booleans and signed and
-unsigned 32-, 64- and 128-bit integers. The [settlement examples](tests/parity/drafts/lib.rs)
+unsigned 32-, 64- and 128-bit integers. The [settlement examples](tests/parity/drafts/contract.rt)
 format the full decimal value, including `i128::MIN`. A malformed entry
 between two valid `Vec<u64>` values renders `Err(Error(Value, UnexpectedType))`.
 `Map` reports `Err(ConversionError)` for a bad key or value. Both continue
@@ -3540,25 +3508,23 @@ A repeated object can show different handles at each occurrence.
 `drafts.preview` decodes a `ContractContext` and formats it immediately
 with a literal prefix. That order lets the guest read its argument handles
 before allocating temporary objects. `drafts.combined` uses a context,
-a raw vector and the same context again in one template. With one empty
-`Bytes` object in each list, its paired test observes handles 8, 10 and 12.
-The guest validates the redacted address and function name as well.
+a raw vector and the same context again in one template. The order of
+object allocation can affect the handles in the resulting string.
 
 Staging preserves directly adjacent checked decodes and local copies.
 It keeps the original evaluation order of separate decodes, then reads
 each list in display order. Intervening host calls, separate templates,
 record mutations and object-backed map fields can change the numbers.
 Never persist or compare them as stable identities.
-The [tested types](tests/conversion_methods/debug_guests.py) use `{:?}`
+These types use `{:?}`
 without width, precision or alternate formatting. Custom Rust formatters
 and arbitrary generic element types can require the ordinary SDK build.
 
 ### SDK conversion traits
 
-The [SDK conversion inventory](tests/parity/#sdk-conversion-inventory)
-pins 387 `TryFromVal` declarations in the SDK 30.1.0 Wasm documentation.
-Two guests exercise 231 declarations expressible with public contract
-types. The inventory records the other 156 with their raw environment types. The SDK supplies identity copies for `()`,
+Use the [conversion examples](tests/parity/#sdk-conversion-inventory)
+to check which conversions return an error and which trap when an input
+has the wrong wire type. The SDK supplies identity copies for `()`,
 `bool`, `Error`, `i32`, `u32`, `i64`, `u64`, `i128` and `u128`. For example,
 `<u32 as IntoVal<Env, u32>>::into_val(&n, &e)` returns `n`.
 Use `clone()` when a handle such as `Symbol` has no identity conversion.
@@ -3582,7 +3548,7 @@ impl Borrow<u32> for Ticket {
 
 For the sorted list `[1, 3, 3, 8]`, searching for `Ticket(3)` returns
 `Some(1)` for the first index and `Some(2)` for the last. The
-[host comparison](tests/host/tests/values/roster.rs) checks the SDK and
+[host test](tests/host/tests/values/roster.rs) checks the SDK and
 direct Wasm with empty vectors, duplicates, insertion points and zero.
 Run `make test-host`. The lookup uses the borrowed value immediately.
 Pass the wrapper by value. The implementation does not add a wire type,
@@ -3672,7 +3638,7 @@ stays out of the public specification. Use a wire type in the signature
 and convert inside the contract. Use `#[contracttype]` to define a
 public SDK type with its standard representation.
 
-The [packet example](tests/host/tests/values/wire/generic_codecs.rs)
+The [packet example](tests/host/tests/values/wire/generic_codecs.rt)
 uses `Map<Packet<u32>, Packet<bool>>`. It writes a numeric key and a
 Boolean value using the same conversion body. `TryFromVal<Env, Val>`
 on each packet decodes the underlying type. The SDK tries that conversion
@@ -3695,7 +3661,7 @@ and value expressions before converting them in order. A missing key
 skips the decoder. A present entry containing `Void` can decode to
 `Some(None)`. Tuple fields convert from left to right, stopping at the
 first failure. A stored vector or map checks its object tag first and
-decodes members on access. The [paired guest](tests/host/tests/values/wire/private_inputs.rs)
+decodes members on access. The [Rattle example](tests/host/tests/values/wire/private_inputs.rt)
 counts conversion calls in storage so these distinctions are observable.
 A leading `None` can take its payload type from a later branch.
 For example, `let selected = if missing { None } else { Some(Quantity(units)) };`
@@ -3709,7 +3675,8 @@ read the expiration ledger of an approval without invoking the token.
 A reader can also name the SDK's exact error type when decoding a word.
 
 ```rust
-#![no_std]
+#![dialect(Rust)]
+#![soroban]
 use soroban_sdk::{contract, contractimpl, token::TokenArgs, Address, Env, IntoVal, TryFromVal, Val};
 
 #[contract]
@@ -3749,7 +3716,7 @@ be passed to `into_val` to build a `Vec<Val>`.
 
 #### Implement an SDK trait on a private type
 
-Use the [codec and event guest](tests/host/tests/values/wire/extension_methods.rs)
+Use the [codec and event guest](tests/host/tests/values/wire/extension_methods.rt)
 when an existing wire format has its own prefix or error codes. A private
 `FromXdr` selects its own `Error`. The matching `ToXdr` supplies the bytes.
 A borrowed value can invoke a by-value codec through a copy only when
@@ -3761,7 +3728,7 @@ Its default `publish` requires `SpecShakingMarker`. Calling
 `events().publish_event` reads the parts directly, even with a custom
 `publish` method.
 
-For [constructor arguments and older events](tests/host/tests/values/wire/argument_markers.rs),
+For [constructor arguments and older events](tests/host/tests/values/wire/argument_markers.rt),
 implement `IntoVal<Env, Vec<Val>>` and opt in to `ConstructorArgs` or
 `Topics` separately. The example passes two words to a child and records
 the generation seen during argument conversion. It also shows the
@@ -3781,7 +3748,7 @@ validation and arithmetic to the same underlying SDK and host operations.
 For SDK values with `Ord`, `a.min(b)` keeps `a` when the contents are
 equal. `a.max(b)` keeps `b`. `value.clamp(low, high)` retains `value`
 at an equal boundary and traps if the bounds are reversed. The
-[routing comparison](tests/parity/tests/routing.rs) uses `shallow_eq`
+[routing example](tests/parity/routing/contract.rt) uses `shallow_eq`
 to check the chosen handles with equal byte contents. No storage or
 authorization is involved.
 
@@ -3833,7 +3800,7 @@ handle. It validates the
 element during access, so `xs.try_iter().unwrapped().take(0).sum::<u32>()`
 returns zero even if the first item has the wrong type.
 
-In [the compatibility guest](tests/parity/compat/lib.rs), `view` reads
+In [the compatibility guest](tests/parity/compat/contract.rt), `view` reads
 one item from an SDK `Vec<Val>` without checking the others.
 
 ```rust
@@ -3886,7 +3853,7 @@ let label: &str = "é";
 let args: Vec<Val> = (data, &data[..2], label, n).into_val(&e);
 ```
 
-The [host comparison](tests/host/tests/values/tuple_args.rs) checks a
+The [host test](tests/host/tests/values/tuple_args.rs) checks a
 literal and a saved tuple against independently encoded arguments.
 The fields evaluate once, from left to right, before conversion.
 A nonempty tuple converted to `Val` has the same vector encoding.
@@ -3916,7 +3883,7 @@ It cannot use a general word to forge a typed error.
 
 `snapshot` copies a `Timepoint`, `Duration`, `I256` and `U256` from
 references. For example, `Timepoint::from(&at)` preserves the timestamp,
-including an object-backed `u64::MAX`. [Both checks](tests/parity/tests/routing.rs)
+including an object-backed `u64::MAX`. [Both methods](tests/parity/routing/contract.rt)
 are local and require no caller authorization or ledger writes.
 
 To inspect a `Vec<Val>`, borrow it when requesting a typed view. Both
@@ -3972,11 +3939,11 @@ do not modify storage or authorize an operation.
 A local `[u8; N]` converts to `BytesN<N>`, `Bytes` or `Val`. A borrowed
 `&[u8]` converts to `Bytes` or a byte-valued `Val` with its actual length.
 A Rust `&str` converts to SDK `String` or a string-valued `Val`. Choose
-`Bytes` explicitly to keep the UTF-8 bytes. In [the paired guest](tests/parity/extensions/lib.rs),
+`Bytes` explicitly to keep the UTF-8 bytes. In [the example](tests/parity/extensions/contract.rt),
 `labels()` returns `"crème"`, six UTF-8 bytes and the same SDK string as
 a `Val`. These conversions leave the public ABI and storage unchanged.
 
-Borrowed input values can also be optional. The [encoding example](tests/host/tests/values/optional_inputs/guest.rs)
+Borrowed input values can also be optional. The [encoding example](tests/host/tests/values/optional_inputs/guest.rt)
 converts `Option<&str>` and `Option<&[u8]>` into `Val` and XDR. `None`
 encodes as `Void`. An empty present value keeps its string or bytes tag.
 The fallible conversion has type `Result<Val, Error>`. Tuple fields keep
@@ -3986,7 +3953,7 @@ declare an exported signature.
 
 `String::from_bytes(&e, data)` accepts a borrowed byte slice, including
 a checked window of an array. It copies the original octets. In the
-[values example](tests/parity/values/lib.rs), the local `&[u8]` contains
+[values example](tests/parity/values/contract.rt), the local `&[u8]` contains
 `b"\xff\0"` and `text` returns those two octets in its second SDK String.
 If you require valid Rust text, check `core::str::from_utf8` before
 construction. Neither operation needs authorization or a ledger entry.
@@ -3996,7 +3963,7 @@ let label: Symbol = "transfer_1".into_val(&env);
 let provided = Symbol::try_from_val(&env, &raw).ok();
 ```
 
-In [`as_symbol`](tests/parity/extensions/lib.rs), a symbol-valued `raw`
+In [`as_symbol`](tests/parity/extensions/contract.rt), a symbol-valued `raw`
 returns `Some`. An SDK `String` with the same spelling returns `None`.
 A borrowed Rust `&str` constructs a symbol from zero to 32 ASCII letters,
 digits or underscores. A local, a slice or validated bytes work too.
@@ -4092,7 +4059,7 @@ authorization.
 
 For a declared `#[contracterror]` use `PriceError::try_from(&raw)` for
 an SDK `Error`. Only the correct category and a declared code match.
-In [`contract_error`](tests/parity/extensions/lib.rs), `TooLarge` has
+In [`contract_error`](tests/parity/extensions/contract.rt), `TooLarge` has
 code 3. A storage error with code 3 fails and keeps its original type.
 `InvokeError::from(raw)` keeps any contract code, including an unknown
 one, and maps other categories to `Abort`. Converting a known case back
@@ -4118,9 +4085,8 @@ in the host. These expressions write no storage. The proof checker
 does not implement a general XDR parser.
 
 For a typed scalar you just encoded, the verifier can preserve its value
-through an unchanged buffer and a full-width slice. The
-[paired Rust source](tests/parity/xdrparts/lib.rs) has the same body as
-the [annotated version](tests/parity/xdrparts/contract.rt). For example, the
+through an unchanged buffer and a full-width slice. In the
+[annotated example](tests/parity/xdrparts/contract.rt),
 following Rattle precondition requires the local guards to pass over the
 entire `u32` range. The function stores nothing and requires no signature.
 
@@ -4162,7 +4128,7 @@ work in expressions and fixed byte lengths. See [the builders fixture](tests/par
 ### Call SDK methods through the type
 
 Rust accepts both a method call and the corresponding associated function
-with an explicit receiver. In the [compatibility guest](tests/parity/compat/lib.rs),
+with an explicit receiver. In the [compatibility guest](tests/parity/compat/contract.rt),
 `xs.push_back(n)` and `Vec::push_back(&mut xs, n)` operate on the same
 mutable vector. A shared receiver suffices for `Vec::last(&xs)`.
 
@@ -4196,13 +4162,13 @@ use `Vec::from_iter(&e, items)`. These operations build local objects
 without storing them. See [constructor checks](tests/sdk_syntax/services/constructors.rs).
 
 For an environment argument `e: &Env` use `Env::current_contract_address(e)`.
-For `e: Env` pass `&e`. The [cross-contract guest](tests/parity/cross/lib.rs)
+For `e: Env` pass `&e`. The [cross-contract guest](tests/parity/cross/contract.rt)
 uses this form for typed invocations. The same authorization, effects and
 result conversions apply as for a call through `e`.
 
 ### Constrain the arguments of a service call
 
-Prefer a [declared event](tests/parity/access/lib.rs) for new contracts.
+Prefer a [declared event](tests/parity/access/contract.rt) for new contracts.
 `e.events().publish_event::<Accepted>(&Accepted { owner, units })`
 borrows the event. In `store` the owner authorizes the update, the
 instance counter changes and a single event records the accepted units.
@@ -4216,7 +4182,7 @@ e.events().publish::<Vec<Val>, _>(topics, value);
 e.events().publish::<(&str,), &[u8]>(("kind",), b"kind");
 ```
 
-The [replay example](tests/parity/compat/lib.rs) emits the supplied pair
+The [replay example](tests/parity/compat/contract.rt) emits the supplied pair
 followed by a String topic and Bytes data. Their bytes happen to be equal.
 The SDK tags distinguish them. This method returns `()` without storage
 or authorization. The [argument tests](tests/sdk_syntax/services/arguments.rs)
@@ -4227,7 +4193,7 @@ a conversion such as `n.into_val(&e)`.
 
 ### Bind SDK services and draw within open bounds
 
-The [seeded guest](tests/host/tests/values/wire/prng_local.rs) implements
+The [seeded guest](tests/host/tests/values/wire/prng_local.rt) implements
 the SDK's generator and shuffle traits for private types. Compare the
 last draw as well as the returned cards. A change to the number or order
 of draws can change what the next caller receives. The fixed seed here
@@ -4252,7 +4218,7 @@ one taken through a private `Wrapper<T>` with a `T: Gen` bound. A generic
 helper can constrain an associated type, for example
 `T: GenLen<Len = u32>` for variable-length bytes.
 
-The [ticket example](tests/parity/random/lib.rs) accepts two bounds.
+The [ticket example](tests/parity/random/contract.rt) accepts two bounds.
 Its caller supplies a key and an interval with at least one interior value.
 
 ```rust
@@ -4333,26 +4299,25 @@ let client: Reader<'_> = ScoreClient::new(&e, &target);
 let reply = Reader::try_attempt(&client, &yes);
 ```
 
-The [relay](tests/parity/clients/lib.rs) accepts a borrowed client
+The [relay](tests/parity/clients/contract.rt) accepts a borrowed client
 of the matching type. A receiver may be a local alias or a temporary.
 It runs once before the arguments, in source order. In the
-[paired test](tests/parity/tests/clients.rs), `qualified(target, true, 42)`
+[client example](tests/parity/clients/contract.rt), `qualified(target, true, 42)`
 returns `(15, 13, 1234)`. The final number records evaluation order.
 A failed remote call rolls back its own writes. Local client handles
 and their lifetimes have no public spec or storage representation.
 A generated `new` or `try_` name must not collide with another method.
 
 A method body in a client declaration still produces a remote call.
-In the [schema guest](tests/parity/schemas/lib.rs) the local default
+In the [schema guest](tests/parity/schemas/contract.rt) the local default
 returns 99. `remote_price(target, u64::MAX)` invokes the arithmetic
 contract and returns `u32::MAX`. The example also uses a module-qualified
 schema owner with `#[contractspecfn(name = "bidding::PriceSpec", export = false)]`.
-Run `SDK_TOOLCHAIN=1.96.0 make test-parity` for both comparisons.
 
 ### Extend a client across traits
 
 Declare each generated type once. A second trait can add methods to
-that same client and argument builder. The [Rust relay](tests/parity/clients/lib.rs)
+that same client and argument builder. The [relay](tests/parity/clients/contract.rt)
 defines `cached` on `ScoreClient`, then adds `attempt` and its fallible
 form in the same module.
 
@@ -4372,15 +4337,14 @@ The optional leading `Env` or `&Env` stays out of the argument tuple.
 
 In [`checkpoint`](tests/parity/clients/contract.rt), `try_attempt` handles
 `Status::Paused` and `cached` reads from the same target. The proof checks
-the calls and ties the second result to `response(1)`. The
-[paired host test](tests/parity/tests/clients.rs) also checks the remote
-state. A paused attempt on fresh state returns `(0, 41)` with fallback 41.
+the calls and ties the second result to `response(1)`. A paused
+attempt on fresh state returns `(0, 41)` with fallback 41.
 A successful attempt returns `(15, 13)`. A later pause returns `(0, 13)`
 and leaves the previous writes intact.
 
 ### Import a local contract
 
-Start with the [Rust rate client](tests/parity/files/lib.rs). Use
+Start with the [rate client](tests/parity/files/contract.rt). Use
 `soroban_sdk::contractimport!(file = "rates.wasm", sha256 = "…")` inside
 a module to get `Contract`, `Client`, `Args`, interface types and `WASM`. Use
 `contractfile!` for just the bytes. Both accept a lowercase SHA-256
@@ -4391,8 +4355,8 @@ digest. `contractfile!` requires one. Supply a full digest as in the
 rattle-soroban build compiler/tests/parity/files/contract.rt
 ```
 
-The [local host test](tests/parity/files/) expects `lookup(target, 8)`
-to return a quote with fields `local = 8` and `remote = 13`. The proof
+The [import example](tests/parity/files/) expects `lookup(target, 8)` to
+return a quote with fields `local = 8` and `remote = 13`. The proof
 ties the return to the declared external call. It does not verify the
 remote implementation. Importing a contract neither deploys it nor
 changes storage. Review interface and key changes separately on upgrade.
@@ -4411,8 +4375,8 @@ API. The generated trait takes `Env` first on **every** method, even if
 the original developer wrote `fn quote(n: u32) -> Quote`. Implement that
 method as `fn quote(_env: Env, n: u32) -> rates::Quote`. Clients still
 send one argument with `rates::Client::new(&env, &desk).quote(&n)`.
-See the [complete implementation](tests/host/tests/qualified_names/desk.rs)
-and the [SDK comparison](tests/host/tests/qualified_names.rs).
+See the [complete implementation](tests/parity/files/desk.rt)
+and the [SDK interface test](tests/host/tests/qualified_names.rs).
 
 #### Resolve imported names
 
@@ -4444,8 +4408,8 @@ for `token::TokenInterface` and `token::StellarAssetInterface`. See the
 [credits demo](../examples/credits/) for balances, allowances and events.
 
 The separate `soroban-token-sdk` crate supplies token metadata and standard
-event shapes. The [Rust guest](tests/parity/token_tools/lib.rs) and
-[Rattle guest](tests/parity/token_tools/contract.rt) show all seven event
+event shapes. The [token tools example](tests/parity/token_tools/contract.rt)
+shows all seven event
 forms. `TokenUtils::new(&e).metadata()` or `Metadata::new(&e)` gives access
 to `get_metadata` and `set_metadata`. The key is the instance symbol
 `METADATA`. The stored map contains `decimal`, `name` and `symbol`.
@@ -4460,8 +4424,8 @@ displays existing amounts.
 Read a local contract's interface without submitting a transaction. With the compiler on `PATH`, run these commands at the repository root.
 
 ```sh
-make -C examples/vault build
-rattle-soroban client examples/vault/out/vault.wasm --name Vault
+rattle-soroban build examples/vault/vault.rt -o out/vault.wasm
+rattle-soroban client out/vault.wasm --name Vault
 ```
 
 The command prints a file header, referenced types and a
@@ -4547,7 +4511,7 @@ address or a deadline in the signed payload, construct a tuple with those
 fields explicitly. The builder includes only the method arguments.
 Converting a zero-argument tuple such as `TokenArgs::name()` to `Vec<Val>`
 produces an empty vector. See the [complete contract](tests/parity/payloads/contract.rt)
-and [signature tests](tests/parity/tests/payloads.rs).
+and [signature examples](tests/parity/payloads/contract.rt).
 
 ### Timed token custody
 
@@ -4561,7 +4525,7 @@ this pattern.
 
 ### Nested call results
 
-The [page gateway](tests/host/tests/fallible/page_gateway.rs) calls
+The [page gateway](tests/host/tests/fallible/page_gateway.rt) calls
 `pages(key)` with `env.invoke_contract::<Vec<[u8; 4]>>(&to, &method, args)`.
 The vector contains byte strings. Its first element `[0, 0, 0, 7]`
 decodes to 7 with `u32::from_be_bytes`. The array is a local conversion.
@@ -4589,7 +4553,7 @@ a normal call such as `client.attempt(&yes)` delivers `T`. A remote failure
 propagates. The SDK 30.1.0 macro checks this spelling before Rust expands
 aliases. With `type Reply = Result<u32, OldStatus>` and `-> Reply`,
 the generated client keeps `Reply` as its success type and selects the
-general SDK `Error` for invocation failures. In the [client comparison](tests/parity/tests/clients.rs),
+general SDK `Error` for invocation failures. In the [client example](tests/parity/clients/contract.rt),
 contract code 4 yields `Err(Ok(_))` for the alias and
 `Err(Err(InvokeError::Contract(4)))` for `-> Result<u32, OldStatus>`.
 Changing the spelling can affect the client even when the contract
@@ -4599,7 +4563,7 @@ A generated `client.try_attempt(&yes)` or an explicit
 the remote call from decoding its return value. Use `soroban_sdk::Error`
 for a general error or your own `#[contracterror]` enum for `E`.
 With `E = InvokeError` the SDK delivers both contract codes and aborts
-in `Err(Ok(...))`. In [read_header](tests/parity/extensions/lib.rs),
+in `Err(Ok(...))`. In [read_header](tests/parity/extensions/contract.rt),
 `env.try_invoke_contract::<[u8; 4], InvokeError>` decodes four bytes
 as a big-endian number. Bytes `01 02 03 80` give `(0, 16909184)`.
 Three bytes and a wrong value type give `Ok(Err(error))` with
@@ -4631,7 +4595,7 @@ trait WordReplies {
 `WordClient::new(&e, &to).try_large()` decodes a successful reply once.
 A rejected digit produces `Ok(Err(error))`. A remote error produces
 `Err(Ok(word))` without running the decoder. An ordinary `large()` call
-traps on a rejected digit. The [paired guest](tests/host/tests/values/wire/private_inputs.rs)
+traps on a rejected digit. The [Rattle example](tests/host/tests/values/wire/private_inputs.rt)
 also uses `ConversionError` and `xdr::Error` as the second type in a
 literal `Result`. The decoder needs no encoder.
 
@@ -4653,7 +4617,7 @@ the same method with a `Val` argument. The rule expects
 `Wire::new(&e, &to).lookup(&n.to_val())` while the body calls
 `client.lookup(&Code(n))`. Passing `Code(0)` instead breaks the proof.
 
-The [byte client](tests/host/tests/fallible/byte_gateway.rs) calls a
+The [byte client](tests/host/tests/fallible/byte_gateway.rt) calls a
 service whose key is a `BytesN<4>` and whose reply is a `Val`.
 
 ```rust
@@ -4678,13 +4642,13 @@ These conversions are local to generated client methods. Keep `BytesN<N>`
 and a declared contract error or SDK `Error` in public specifications
 and use wire types with the address-first shorthand.
 
-The [archive client](tests/host/tests/fallible/borrowed_gateway.rs)
+The [archive client](tests/host/tests/fallible/borrowed_gateway.rt)
 declares `fn put(e: Env, label: &str, data: &[u8]) -> u32`. Its `window`
 method sends the middle two bytes of a big-endian key and a UTF-8
 substring. For `0x01020304` the callee sees the SDK string `"é✓"`
 and bytes `02 03`. Pass a literal, a borrow or a named view.
 
-The [optional client](tests/host/tests/fallible/optional_gateway.rs)
+The [optional client](tests/host/tests/fallible/optional_gateway.rt)
 uses `Result<Option<[u8; 4]>, InvokeError>`. Its `checked` entry point
 also shows how to do the same read with `try_invoke_contract`. A `Void`
 reply gives `Ok(Ok(None))`. A three-byte reply gives `Ok(Err(_))`.
@@ -4704,7 +4668,7 @@ Unrecoverable failures such as budget exhaustion can abort the transaction.
 Handle these nested results locally. Use `Err(_)` to ignore a conversion
 failure or bind its [typed error](#prove-a-checked-read-from-an-sdk-collection).
 See [generated clients](tests/parity/clients/contract.rt) and the
-[storage rollback tests](tests/parity/tests/clients.rs).
+[storage rollback examples](tests/parity/clients/contract.rt).
 
 For a dynamic normal call use `env.invoke_contract::<T>(&target, &method, args)`.
 The method is a `Symbol` and the arguments are a `Vec<Val>`. The
@@ -4799,7 +4763,7 @@ An explicitly typed local or a private helper returning `Hash<32>` needs
 a trusted digest on every path. Use `to_bytes()` for the corresponding
 `BytesN<32>`. This byte value cannot substitute for a hash in signature
 methods. The original digest may still be used. See the [signature pair](tests/parity/signatures/contract.rt)
-and [account comparisons](tests/parity/tests/stellar/account.rs).
+[signature example](tests/parity/signatures/contract.rt) and [account tests](tests/host/tests/wallet/).
 
 The SDK also exposes [optional services](tests/parity/sdkextras/contract.rt).
 For Rust, enable the corresponding feature in `Cargo.toml`. In `.rt`,
@@ -4843,16 +4807,16 @@ For example, `fn first(xs: Vec<Bn254Fr>) -> Option<U256>` can return
 `xs.first().map(|x| x.to_u256())`. With an empty vector the result is
 `None`. With a single encoded `11` the result is `Some(11)`. The
 [coordinates contract](tests/parity/coordinates/contract.rt) has no
-storage or caller effects. Its [paired checks](tests/parity/tests/coordinates.rs)
-cover scalar addition, subtraction and multiplication, supported point
+storage or caller effects. Its methods cover scalar addition, subtraction
+and multiplication, supported point
 addition and multiplication, and SDK unary negation. An invalid field of
 the correct width can trap even through `try_from_val`. The verifier
 treats service results and negation as opaque and makes no claim about
 the mathematics inside the host.
 
 [Deployment](tests/parity/factory/contract.rt), [seeded randomness](tests/parity/random/contract.rt)
-and [TTL extension](tests/parity/leases/contract.rt) have their own paired
-contracts. The [method inventory](tests/parity/catalog.txt) maps each SDK
+and [TTL extension](tests/parity/leases/contract.rt) have their own Rattle
+fixtures. The [method inventory](tests/parity/catalog.txt) maps each SDK
 method to a runnable contract and export.
 
 ```rust
@@ -4861,7 +4825,7 @@ let code = ContractExecutable::Wasm(hash);
 e.deployer().with_current_contract(salt).deploy_contract(code, args)
 ```
 
-The [factory](tests/parity/factory/lib.rs) constructs a membership contract.
+The [factory](tests/parity/factory/contract.rt) constructs a membership contract.
 `MemberArgs` is generated by `#[contractargs]`. Supply `()`, a tuple
 of up to 13 SDK-convertible items or a typed SDK vector. An actual
 constructor must still agree with the count, order and types. Spec tuples
@@ -4894,19 +4858,16 @@ Use a digest directly as a salt. For a helper such as
 `S` or call `predict::<Hash<32>>(&env, hash)`. A parameter of type `S`
 or `&S` preserves the distinction from raw bytes. Call `hash.to_bytes()` before passing
 it to an SDK method that requires `IntoVal<Env, Bytes>`.
-The [deployment input guest](tests/host/tests/values/wire/deployment_inputs.rs)
+The [deployment input guest](tests/host/tests/values/wire/deployment_inputs.rt)
 records that order in instance storage. Its [host tests](tests/host/tests/values/wire/deployment.rs)
 also inspect the child and the upgraded contract.
 
-Run `SDK_TOOLCHAIN=1.96.0 make test-parity`. The
-[constructor tests](tests/parity/tests/factory.rs) check that a
-one-address vector sets the stored `Admin`. A two-address vector is
-rejected. The same salt then succeeds with one address. The upgrade
-tests check the new guest on the next invocation. These fixtures grant
-no production upgrade authority. Protect deployment and upgrades in
+The [deployment fixture](tests/parity/factory/contract.rt) passes
+constructor arguments to a fresh instance. The [lifecycle tests](tests/host/tests/lifecycle/)
+exercise upgrades. Protect deployment and upgrades in
 an application, and preserve existing storage encodings.
 
-When maintaining a [legacy guest](tests/parity/compat/lib.rs), keep
+When maintaining a [legacy guest](tests/parity/compat/contract.rt), keep
 the deployment API consistent with its constructor. `deploy(hash)`
 uses the original creation import. `deploy_v2(hash, args)` supplies
 constructor arguments. Write `deploy_v2::<()>(hash, ())` or
@@ -4914,7 +4875,7 @@ constructor arguments. Write `deploy_v2::<()>(hash, ())` or
 with no constructor arguments. The result is the new address.
 Reusing a salt for the same deployer fails.
 
-The [quarter example](tests/host/tests/values/wire/constructor_thirteen.rs)
+The [quarter example](tests/host/tests/values/wire/constructor_thirteen.rt)
 passes all 13 weeks to a constructor in one `ConstructorArgs` tuple.
 Calling `install` with 2, 41 and `false` as the final arguments stores
 the 13 primes from 2 to 41. With a different salt and `true`, the new
@@ -4931,7 +4892,7 @@ The same guest keeps the older `Ledger::protocol_version`, `Logs::log`
 and `Prng::u64_in_range` calls. An inclusive singleton returns its only
 member and a reversed range fails. `assert_in_contract!` is a test
 guard with no enforcement in the release Wasm. Use `require_auth`
-for authorization. The [older method tests](tests/parity/tests/compat.rs)
+for authorization. The [older method examples](tests/parity/compat/contract.rt)
 also check that argument evaluation survives release logging.
 Two more deprecated names, `Env::logger` and `String::from_slice`, are still
 callable in the pinned SDK. Prefer `e.logs()` and `String::from_str` in new
@@ -4944,7 +4905,7 @@ no storage or authorization effects.
 
 Prefer `storage::Storage` when naming the result of `e.storage()`.
 The deprecated `soroban_sdk::data::Data` points to the same service.
-The [compatibility guest](tests/parity/compat/lib.rs) reads an existing
+The [compatibility guest](tests/parity/compat/contract.rt) reads an existing
 key through that name.
 
 ```rust
@@ -5121,9 +5082,9 @@ specific to the roles, initial state and transaction sequence in that profile.
 2. The [Wasm decoder](src/soroban/backend/lift.rs) reconstructs the canonical bytes, rejects any mismatch and reads the actual method instructions. It interprets validated helper calls using the compiler's models. The [Z3 pass](src/soroban/proof/) checks typed guards, checked arithmetic including wide integers, aliases, postconditions and effect arguments on bounded paths. For a [terminal vector loop](#verifying-a-vector-loop), it checks the entry and the transition for an arbitrary item.
 3. These checks trust the compiler's translations and helper semantics, the solver and the Soroban host. External returns are symbolic. The proof can require a particular call and reason about its result. It cannot prove the callee's implementation, signature validity, hash properties, available budget, fees, storage availability or a network outcome. The [SDK host tests](tests/README.md#stellar-sdk-host) exercise actual Wasm separately.
 
-The [side-by-side tests](tests/parity/) run independently compiled Rust
-and Rattle guests to check the compiler's assumptions. They can catch a
-shared mistake in the emitter and its proof model. Neither proof covers
-machine-level timing, memory access patterns or information leakage.
+The [fixture tests](tests/parity_cases.rs) replay the proofs on the
+emitted modules. The [host tests](tests/host/tests/) check concrete
+calls and their effects. Neither proof covers machine-level timing,
+memory access patterns or information leakage.
 
 The two passes do not cover arbitrary loops, recursion, all Rust SDK operations or every business rule in another project. Timeouts, unknown solver results, unsupported proof constructs and unprovable claims block a verified build. A counterexample containing `address #N` uses an abstract identity. An iteration number identifies a possible step, without constructing the preceding calls.

@@ -7,7 +7,7 @@ use soroban_sdk::{
     contracttype, panic_with_error, Address, Env, MuxedAddress, String,
 };
 
-contractmeta!(key = "description", val = "Fixed issuance for SEP-41 Testnet comparisons.");
+contractmeta!(key = "description", val = "Fixed-issuance SEP-41 token with delegated transfers.");
 
 const ISSUANCE: i128 = 1_000_000_000_000;
 // OpenZeppelin Base renews an existing balance from 29 to 30 days.

@@ -1,5 +1,8 @@
 //! Contract migration must work on untrusted source trees without invoking
 //! Cargo, changing the input, clobbering files, or guessing an unsupported API.
+#[path = "support/sdk_input.rs"]
+mod sdk_input;
+use sdk_input::plain;
 #[path = "support/directory.rs"]
 mod case;
 #[path = "migration/sdk_rules.rs"]
@@ -674,10 +677,10 @@ fn a_non_utf8_manifest_is_reported_without_touching_the_tree() {
     assert!(!c.0.join("rattle").exists());
 }
 
-fn examples() -> impl Iterator<Item = &'static str> {
+fn examples() -> impl Iterator<Item = (&'static str, &'static str)> {
     include_str!("host/public.tsv")
         .lines()
-        .map(|s| s.split_once('\t').unwrap().0)
+        .map(|s| s.split_once('\t').unwrap())
 }
 
 #[test]
@@ -688,12 +691,12 @@ fn migration_preserves_the_unannotated_rust_input_of_every_public_example() {
         "[workspace]\nmembers=['examples/*']\n",
     )
     .unwrap();
-    for name in examples() {
-        let rust = fs::read_to_string(format!("tests/host/guest/{name}/src/lib.rs")).unwrap();
+    for (name, file) in examples() {
+        let rust = plain(&fs::read_to_string(Path::new("..").join(file)).unwrap());
         project(&c.0.join("examples").join(name), name, &rust);
     }
     run(&c, &[], true);
-    for name in examples() {
+    for (name, _) in examples() {
         let migrated = fs::read_to_string(c.0.join(format!("rattle/{name}.rt"))).unwrap();
         let input = fs::read_to_string(c.0.join("examples").join(name).join("src/lib.rs")).unwrap();
         // A Rattle loop bound affects executable code. The comparison is to
@@ -958,7 +961,11 @@ fn external_modules_must_have_one_local_regular_source() {
 #[test]
 fn migrating_an_account_visits_associated_types_and_the_reserved_export() {
     let c = Case::new();
-    project(&c.0, "account", include_str!("parity/account/lib.rs"));
+    project(
+        &c.0,
+        "account",
+        &crate::plain(include_str!("parity/account/contract.rt")),
+    );
     run(&c, &[], true);
     let rt = fs::read_to_string(c.0.join("rattle/account.rt")).unwrap();
     assert!(rt.contains("type Signature") && rt.contains("fn __check_auth"));

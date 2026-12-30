@@ -38,7 +38,7 @@ fn compile(stmt: &str) -> Vec<u8> {
 
 #[test]
 fn deployment_guest_exports_only_the_public_factory_methods() {
-    let source = include_str!("../../host/tests/values/wire/deployment_inputs.rs");
+    let source = include_str!("../../host/tests/values/wire/deployment_inputs.rt");
     let bytes = compile_unverified(source).unwrap().wasm;
     let abi = rattle_soroban::inspect_sdk_wasm(&bytes).unwrap();
     let methods = [

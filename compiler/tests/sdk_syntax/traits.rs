@@ -883,7 +883,7 @@ fn private_aliases_preserve_references_and_public_sdk_projections_flatten_transi
 
 #[test]
 fn argument_markers_and_private_unwrap_traits_share_a_rust_guest() {
-    let source = include_str!("../host/tests/values/wire/argument_markers.rs");
+    let source = include_str!("../host/tests/values/wire/argument_markers.rt");
     let result = rattle_soroban::compile_unverified(source).unwrap();
     let info = rattle_soroban::inspect_sdk_wasm(&result.wasm).unwrap();
     assert_eq!(info.functions.len(), 8);

@@ -8,7 +8,7 @@ import { descriptions } from './sdk-notes.mjs';
 const dir = process.argv[2];
 if (!dir) throw new Error('Pass the soroban_sdk rustdoc directory.');
 const parity = new URL('../../compiler/tests/parity/', import.meta.url);
-const version = readFileSync(new URL('Cargo.lock', parity), 'utf8')
+const version = readFileSync(new URL('../host/Cargo.lock', parity), 'utf8')
   .match(/name = "soroban-sdk"\nversion = "([^"]+)"/)[1];
 if (!readFileSync(join(dir, 'index.html'), 'utf8').includes(version)) {
   throw new Error(`Expected rustdoc for soroban-sdk ${version}.`);

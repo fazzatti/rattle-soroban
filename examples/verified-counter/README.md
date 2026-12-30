@@ -15,12 +15,14 @@ From the repository root, enter the example directory and build the counter.
 
 ```sh
 cd examples/verified-counter
-make build
+work=$(mktemp -d)
+rattle-soroban build counter.rt --smt-dir "$work/proof" -o "$work/counter.wasm"
 ```
 
 Look for `All functions verified.` The compiler checks the constructor and
-four methods, then writes `out/counter.wasm`. It saves the proof inputs in
-`out/proof/`. No account or deployment is needed.
+four methods, then writes `counter.wasm` and the `proof/` directory under
+`$work`. Keep this shell open to use the files again. No account or
+deployment is needed.
 
 ### Check just the increment
 
@@ -32,7 +34,7 @@ stellar rattle verify --function increment
 
 The plugin finds `counter.rt`. Expect seven checks, from the storage read
 limit to the final stored value. The last line says `Verification complete
-for increment.` This check leaves `out/` alone. The [compiler guide](../../compiler/README.md#verify-one-function)
+for increment.` This check leaves the saved files unchanged. The [compiler guide](../../compiler/README.md#verify-one-function)
 explains how a proof follows local calls.
 
 In VS Code, click **Verify increment** above the function. For a failure,
@@ -134,47 +136,27 @@ Try the [rewards walkthrough](../../compiler/soroban.md#combine-shared-rules-wit
 for groups without arguments, typed inputs, literal arguments and a local
 postcondition. It includes a change that deliberately fails verification.
 
-## Deploy and invoke on Testnet
+## Deploy to Testnet
 
 Follow the [Testnet setup](../README.md#deploy-to-testnet) first.
-`make deploy` runs a verified build, deploys a new instance and passes the
-public address of `rattle-counter` to `__constructor` as the owner.
+The deployment sets `alice` as the owner.
 
 ```sh
-make deploy
-make verify-deployed
+id=$(bash deploy.sh alice)
+stellar contract invoke --network testnet --source alice --id "$id" --send=no -- get
+stellar contract invoke --network testnet --source alice --id "$id" --send=yes -- increment
+stellar contract invoke --network testnet --source alice --id "$id" --send=yes -- restricted_increment
+stellar contract invoke --network testnet --source alice --id "$id" --send=no -- restricted_get
 ```
 
-The [script](testnet.sh) saves the contract ID in `out/contract-id.txt`.
-Run these commands in order on the new instance.
-
-| Command | Expected result | Testnet action |
-| --- | --- | --- |
-| `make get` | `0` | Simulate a public read |
-| `make increment` | `1` | Submit a public increment |
-| `make restricted_get` | `0` | Simulate a read of the independent count |
-| `make restricted_increment` | `1` and an `Increment` event | Submit an owner-authorized increment |
-| `make get` | `1` | Confirm the public count stayed at one |
+Both counts start at zero. The two submitted calls each increment one count.
+Only the owner may sign `restricted_increment`.
 
 ## Recheck the Wasm
 
-To repeat both proof checks from source, run `make build` again. To check
-an existing Wasm file against the saved specification, use the compiler
-on your `PATH`.
-
 ```sh
-rattle-soroban verify out/proof/spec.json out/counter.wasm
+rattle-soroban verify "$work/proof/spec.json" "$work/counter.wasm"
 ```
 
-With a source checkout, the same command works with
-`../../target/debug/rattle-soroban` in place of `rattle-soroban`.
-[Replay](../../compiler/README.md#proof-files) checks the Wasm only.
-
-## Other local commands
-
-| Command | Result |
-| --- | --- |
-| `make build VERBOSE=1` | Show separate proof diagnostics and the Wasm hash. |
-| `make inspect` | Print the interface of `out/counter.wasm` with Stellar CLI. |
-| `make build-unverified` | Skip both proofs and write `out/unverified/counter.wasm`. |
-| `make inspect-unverified` | Print the interface of the unverified module. |
+[Replay](../../compiler/README.md#proof-files) checks the saved Wasm.
+Repeat the verified build to check the source again.

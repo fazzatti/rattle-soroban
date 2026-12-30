@@ -1,6 +1,6 @@
-//! Each source runs as a guest so Rust and Rattle receive identical host
+//! Exercise both Rattle emission modes with identical host
 //! interfaces. Inspect the event and child storage separately from the reply.
-use super::independent_guests;
+use super::emitted_guests;
 use rattle_soroban::compile_unverified;
 use soroban_sdk::{
     contractclient, symbol_short,
@@ -37,10 +37,7 @@ trait Registry {
 
 #[test]
 fn topics_delay_private_conversions_but_reuse_already_encoded_vectors() {
-    for (compiler, bytes) in independent_guests(
-        include_str!("argument_markers.rs"),
-        "RATTLE_ARGUMENT_MARKERS_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("argument_markers.rt")) {
         let e = env();
         let n = 73;
         for (vector, topics) in [
@@ -77,7 +74,8 @@ fn topics_delay_private_conversions_but_reuse_already_encoded_vectors() {
 #[test]
 fn argument_markers_keep_source_order_and_the_constructor_receives_both_words() {
     let child = compile_unverified(
-        r#"#![no_std]
+        r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract,contractimpl,Env};
         #[contract] pub struct Child;
         #[contractimpl] impl Child {
@@ -89,10 +87,7 @@ fn argument_markers_keep_source_order_and_the_constructor_receives_both_words() 
     )
     .unwrap()
     .wasm;
-    for (compiler, bytes) in independent_guests(
-        include_str!("argument_markers.rs"),
-        "RATTLE_ARGUMENT_MARKERS_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("argument_markers.rt")) {
         let e = env();
         let id = e.register(bytes.as_slice(), ());
         let c = RegistryClient::new(&e, &id);
@@ -147,9 +142,7 @@ fn local_generators_consume_one_seeded_stream_including_the_trailing_draw() {
     type Sample = (u64, u64, u64, Bytes, Vec<u32>, Vec<u32>, Vec<u32>, u64, u64);
     let mut reference = None;
     let mut generic_reference = None;
-    for (compiler, bytes) in
-        independent_guests(include_str!("prng_local.rs"), "RATTLE_PRNG_LOCAL_WASM")
-    {
+    for (compiler, bytes) in emitted_guests(include_str!("prng_local.rt")) {
         let e = env();
         let id = e.register(bytes.as_slice(), ());
         let sample: Sample = e.invoke_contract(&id, &symbol_short!("sample"), Vec::new(&e));
@@ -190,10 +183,7 @@ trait Extension {
 
 #[test]
 fn private_xdr_uses_the_declared_codec_and_error_type() {
-    for (compiler, bytes) in independent_guests(
-        include_str!("extension_methods.rs"),
-        "RATTLE_EXTENSION_METHODS_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("extension_methods.rt")) {
         let e = env();
         let c = ExtensionClient::new(&e, &e.register(bytes.as_slice(), ()));
         for n in [0u32, 1, 0x1234abcd, u32::MAX] {
@@ -217,10 +207,7 @@ fn private_xdr_uses_the_declared_codec_and_error_type() {
 
 #[test]
 fn event_default_override_and_publish_event_keep_their_distinct_evaluation_order() {
-    for (compiler, bytes) in independent_guests(
-        include_str!("extension_methods.rs"),
-        "RATTLE_EXTENSION_METHODS_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("extension_methods.rt")) {
         let e = env();
         let make = || ExtensionClient::new(&e, &e.register(bytes.as_slice(), ()));
         let n = 29;
@@ -278,10 +265,7 @@ trait Codecs {
 
 #[test]
 fn generic_codecs_keep_instantiations_and_absent_slots_distinct() {
-    for (compiler, bytes) in independent_guests(
-        include_str!("generic_codecs.rs"),
-        "RATTLE_GENERIC_CODECS_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("generic_codecs.rt")) {
         let e = env();
         let id = e.register(bytes.as_slice(), ());
         let c = CodecsClient::new(&e, &id);

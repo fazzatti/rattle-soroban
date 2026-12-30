@@ -39,7 +39,7 @@ From the repository root with the local compiler on `PATH`, run
 
 ```sh
 rattle-soroban verify examples/sep41/token.rt --function transfer_from --expand --explain
-rattle-soroban verify-linked examples/regulated-vault.toml
+rattle-soroban verify-linked regulated-vault.toml
 ```
 
 The [release checks](compiler/verification.md#check-the-reviewed-example-inventory)
@@ -146,7 +146,7 @@ repository root. The first build downloads about 925 MB of prover resources.
 ```sh
 make compiler
 export PATH="$PWD/plugin:$PWD/target/debug:$PATH"
-make -C examples/verified-counter build
+rattle-soroban build examples/verified-counter/counter.rt --smt-dir examples/verified-counter/out/proof -o examples/verified-counter/out/counter.wasm
 ```
 
 The build checks the constructor and four methods. Look for
@@ -189,17 +189,13 @@ Shared conditions require [compiler 0.2.0 or later](#quick-start).
 
 ## Examples
 
-The [examples directory](examples/) lists the contracts, Testnet requirements
-and walkthroughs. Try the [shipping demo](examples/shipping/) locally
-to price a batch, authorize a save and check rollback with an SDK client.
-The [workshop credits demo](examples/credits/) exercises all ten SDK
-token methods, including a delegated spend, a rejected overspend on the
-last valid ledger and allowance expiry on the next ledger.
-The [five-lap demo](examples/pace/) builds two algorithms from a Rust SDK
-workspace and checks them against a verified personal record.
-In [timed pickup](examples/pickup/), a recipient claims tokens before
-a deadline. At the deadline only the sender can take them back.
-The Testnet examples use Bash and Stellar CLI for network operations.
+Choose a [Rattle example](examples/) and follow its guide. Start with
+[shipping](examples/shipping/) for a bounded batch or [workshop credits](examples/credits/)
+for delegated spending and allowance expiry. The [pace contract](examples/pace/)
+requires the new median to improve the runner’s personal record.
+In [timed pickup](examples/pickup/), a recipient claims tokens before a
+deadline. At the deadline only the sender can take them back. Selected
+examples include a deployment script for Stellar Testnet.
 
 ## Writing a Soroban contract
 
@@ -243,50 +239,17 @@ and compiler helpers](compiler/soroban.md#proof-boundaries).
 
 ## How we check compatibility
 
-In this source tree, [SDK 30.1.0](compiler/tests/parity/#sdk-method-inventory)
-has 583 of 583 current public inherent Wasm method witnesses, including 11 behind
-optional SDK features. A [separate check](compiler/tests/parity/#named-sdk-items)
-covers 109 named SDK items. The module index supplies 97 traits, macros,
-attributes, constants and functions. The type pages supply 12 associated
-constants on `Val`, `I256` and `U256`.
-The [implementation tests](compiler/tests/parity/#sdk-conversion-inventory)
-exercise 485 guest signatures, including 231 `TryFromVal` implementations,
-86 other conversions and views, 133 operations and 35 `Debug` formatters.
-Each generic implementation has a concrete witness. The
-[stock room](examples/quantity/) shows how to add validation to a
-stored value and inspect a nested inventory without changing the public
-contract type. Try the [receipt](compiler/tests/parity/drafts/lib.rs) to see `alloc::format!`
-on a Soroban byte buffer.
-For existing contracts the [compatibility guest](compiler/tests/parity/#older-sdk-contracts)
-also exercises seven deprecated methods and a macro. Look at the
-[client relay](compiler/tests/parity/clients/contract.rt) for address and
-authorization handling or the [storage example](compiler/tests/parity/presence/contract.rt)
-to see the difference between a missing key and a stored `Void`.
+The [compatibility guide](compiler/compatibility.md) describes the supported
+Soroban SDK 30.1.0 syntax and protocol 30 operations. Try the
+[client example](compiler/tests/parity/clients/contract.rt) for address
+and authorization handling or the [storage example](compiler/tests/parity/presence/contract.rt)
+for the distinction between a missing key and a stored empty value.
 
-Each method needs a paired example on the pinned toolchain. The tests
-also exercise the [integer](compiler/tests/integer_methods/), [core](compiler/tests/parity/#rust-core-methods)
-and [collection](compiler/tests/parity/#rust-collections) operations used
-inside contracts. Check the [porting limits](compiler/compatibility.md) for
-a specific Rust contract. New features in the checkout require a
-[local build](#build-locally) until a release includes them.
-
-`make test-parity` builds the same contracts with the Rust SDK and Rattle,
-then runs both Wasm files in separate Stellar hosts. For example,
-[timed pickup](examples/pickup/) checks a claim and refund one second apart. The tests compare
-results, errors, authorization trees, event history, ledger changes and
-expiry. Transaction simulation checks the ledger keys and access modes.
-The same scenarios run again on the migrated sources. A second suite,
-[`make test-stellar`](compiler/tests/parity/#compare-stellars-own-examples),
-compares ports of contracts from Stellar’s own examples. The [SDK dependency example](compiler/tests/parity/#rust-dependency-example)
-also measures a project whose two sample calls exceed the default CPU budget.
-A [multi-package SDK example](compiler/tests/parity/#sdk-workspace-with-an-imported-contract)
-compares the caller and its imported Wasm, then checks the deposit's
-authorization, transfer and ledger state locally.
-
-Read the [comparison guide](compiler/tests/parity/) for prerequisites,
-measured SDK coverage and invocation costs. The [test guide](compiler/tests/)
-covers the compiler, protocol and OpenZeppelin reference contracts.
-
+The [test guide](compiler/tests/) covers the compiler, the Soroban host,
+contract upgrades and proof replay. When porting a contract, check the
+public interface, storage encodings, authorization, events and rollback.
+Review the [proof assumptions](compiler/verification.md#what-remains-trusted)
+before relying on a verified rule.
 ## License
 
 [MIT](LICENSE). This project is independent of Anthropic and the Stellar

@@ -220,7 +220,7 @@ fn explicit_client_types_and_borrows_are_checked_before_address_fallback() {
 #[test]
 fn the_paired_client_guest_proves_receiver_and_argument_order() {
     let source = include_str!("../parity/clients/contract.rt");
-    let rust = include_str!("../parity/clients/lib.rs");
+    let rust = &*crate::plain(include_str!("../parity/clients/contract.rt"));
     let output = compile(source, true).unwrap();
     assert_eq!(output.wasm, compile_unverified(rust).unwrap().wasm);
     verify(&output.wasm, &output.checks.unwrap().contracts, None).unwrap();

@@ -1,13 +1,14 @@
 //! Run a single guest through native SDK macros and the direct compiler.
-#[path = "optional_inputs/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/optional_inputs/guest.rs"));
+}
 use guest::{OptionalInputs, OptionalInputsClient};
 use rattle_soroban::compile_unverified;
 use soroban_sdk::{testutils::EnvTestConfig, xdr::ToXdr, Bytes, Env, String, Val};
 
 #[test]
 fn borrowed_optional_inputs_preserve_absence_and_wire_tags() {
-    let source = concat!("#![no_std]\n", include_str!("optional_inputs/guest.rs"));
+    let source = include_str!("optional_inputs/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

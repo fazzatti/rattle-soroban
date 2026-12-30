@@ -704,7 +704,7 @@ fn inferred_try_invocations_keep_the_successful_payload_separate_from_host_error
 
 #[test]
 fn nested_byte_codecs_are_for_local_replies_and_never_expand_the_public_spec() {
-    let source = include_str!("../host/tests/fallible/page_gateway.rs");
+    let source = include_str!("../host/tests/fallible/page_gateway.rt");
     let bytes = compile_unverified(source).unwrap().wasm;
     let spec = interface(&bytes, "PageApi").unwrap().source;
     for name in ["first", "count", "checked", "label", "sparse"] {
@@ -726,10 +726,7 @@ fn nested_byte_codecs_are_for_local_replies_and_never_expand_the_public_spec() {
 
 #[test]
 fn nested_byte_arguments_and_replies_stay_local_to_the_caller() {
-    let source = concat!(
-        "#![no_std]\n",
-        include_str!("../host/tests/fallible/byte_gateway.rs")
-    );
+    let source: &str = &crate::plain(include_str!("../host/tests/fallible/byte_gateway.rt"));
     let bytes = compile_unverified(source).unwrap().wasm;
     let header = interface(&bytes, "Gateway").unwrap().source;
     assert!(

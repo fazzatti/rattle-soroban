@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = os.environ.get("RATTLE", ROOT / "target/debug/rattle-soroban")
-REPLAY = ROOT / "compiler/tests/parity/resources/replay.py"
+REPLAY = ROOT / "compiler/tests/replay_proofs.py"
 SOURCES = ("sep41/token", "vault/vault", "rwa/rwa", "rwa/policy", "collectible/collectible")
 
 
@@ -76,7 +76,7 @@ def verify(root):
         totals[goal] = sum((build(root, goal, name) for name in SOURCES), Counter())
         if totals[goal]["exports"] != 121:
             sys.exit(f"Check the example export inventory for {goal}")
-    manifest = ROOT / "examples/regulated-vault.toml"
+    manifest = ROOT / "regulated-vault.toml"
     linked = root / "linked"
     subprocess.run([CLI, "verify-linked", manifest, "--smt-dir", linked], check=True)
     replay("--linked", linked, manifest)

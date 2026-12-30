@@ -445,6 +445,6 @@ fn generated_arguments_keep_references_through_named_and_destructured_tuples() {
         invalid.contains("field") || invalid.contains("tuple"),
         "{invalid}"
     );
-    let token = include_str!("../host/tests/values/wire/owned_handles.rs");
+    let token = include_str!("../host/tests/values/wire/owned_handles.rt");
     compile_unverified(token).unwrap();
 }

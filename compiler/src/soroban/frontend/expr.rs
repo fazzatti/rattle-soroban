@@ -57,9 +57,8 @@ pub(super) fn bounded(test: Code, body: Code, n: Option<u32>) -> Res<Code> {
     if expanded > 16_384 {
         return Err("bounded loop expands to too many instructions".into());
     }
-    // Keep a compact counter when the projected expansion exceeds
-    // a small guard and body. On the paired contracts even two passes
-    // over a nontrivial body cost more to install than this template.
+    // Use the counter template when unrolling would duplicate a
+    // nontrivial guard or body.
     // Preserve the size check above for proof expansion in either case.
     if limit >= 2 && expanded >= 36 {
         Ok(vec![Step::Bounded(test, body, limit)])

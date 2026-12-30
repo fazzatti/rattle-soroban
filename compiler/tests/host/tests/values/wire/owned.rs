@@ -36,10 +36,7 @@ pub trait Warehouse {
 
 #[test]
 fn borrowed_tuple_event_receipts_keep_order_and_option_placement() {
-    for (compiler, wasm) in super::independent_guests(
-        include_str!("owned_handles.rs"),
-        "RATTLE_OWNED_HANDLES_WASM",
-    ) {
+    for (compiler, wasm) in super::emitted_guests(include_str!("owned_handles.rt")) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
@@ -111,10 +108,7 @@ fn borrowed_tuple_event_receipts_keep_order_and_option_placement() {
 
 #[test]
 fn owned_services_clients_and_event_fields_capture_arguments_once() {
-    for (compiler, wasm) in super::independent_guests(
-        include_str!("owned_handles.rs"),
-        "RATTLE_OWNED_HANDLES_WASM",
-    ) {
+    for (compiler, wasm) in super::emitted_guests(include_str!("owned_handles.rt")) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });

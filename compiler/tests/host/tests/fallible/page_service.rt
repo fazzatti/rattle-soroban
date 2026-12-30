@@ -1,0 +1,46 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Bytes, Env, Error, IntoVal, Val, Vec};
+
+#[contract]
+pub struct Pages;
+
+fn record(e: &Env, key: u32) {
+    let state = e.storage().instance();
+    let (total, _): (u32, u32) = state.get(&0u32).unwrap_or((0, 0));
+    state.set(&0u32, &(total + 1, key));
+}
+
+#[contractimpl]
+impl Pages {
+    pub fn pages(e: Env, key: u32) -> Result<Val, Error> {
+        record(&e, key);
+        let item = match key {
+            0 => return Err(Error::from_contract_error(91)),
+            1 => return Ok(Vec::<Val>::new(&e).to_val()),
+            2 => return Ok(Val::TRUE.to_val()),
+            3 => Bytes::from_slice(&e, &[1, 2, 3]).to_val(),
+            4 => Val::TRUE.to_val(),
+            _ => Bytes::from_slice(&e, &key.to_be_bytes()).to_val(),
+        };
+        Ok(Vec::from_array(&e, [item]).to_val())
+    }
+
+    pub fn label(e: Env, key: u32) -> Result<Val, Error> {
+        record(&e, key);
+        let short = Bytes::from_slice(&e, &[1, 2, 3]);
+        match key {
+            0 => Err(Error::from_contract_error(92)),
+            1 => Ok(Val::VOID.to_val()),
+            2 => Ok((12u32, Bytes::from_slice(&e, &[0x81, 0, 3, 0xf2])).into_val(&e)),
+            3 => Ok((12u32, short).into_val(&e)),
+            4 => Ok((false, short).into_val(&e)),
+            _ => Ok(Val::TRUE.to_val()),
+        }
+    }
+
+    pub fn observed(e: Env) -> (u32, u32) {
+        e.storage().instance().get(&0u32).unwrap_or((0, 0))
+    }
+}

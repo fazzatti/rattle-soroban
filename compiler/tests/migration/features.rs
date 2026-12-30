@@ -631,27 +631,23 @@ fn a_workspace_contract_dependency_cycle_is_not_an_empty_workspace() {
     assert!(out.contains("Cyclic dependency"), "{out}");
 }
 #[test]
-fn pace_migrates_sorting_and_counting_from_the_same_source() {
+fn explicit_package_respects_both_feature_selections() {
     let c = Case::new();
-    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/pace/rust/Cargo.toml");
-    for (selector, sort) in [("--all-features", true), ("--no-default-features", false)] {
-        let out = c.0.join(if sort { "sorted" } else { "counted" });
-        run(
+    project(&c.0, "modes", MODES);
+    add(&c.0, OPTIONS);
+    for (dir, selector, all) in [
+        ("both", "--all-features", true),
+        ("neither", "--no-default-features", false),
+    ] {
+        let source = migrate(
             &c,
-            &[
-                input.to_str().unwrap(),
-                "--package",
-                "laps",
-                selector,
-                "--out",
-                out.to_str().unwrap(),
-            ],
-            true,
+            dir,
+            &["Cargo.toml", "--package", "modes", selector],
+            "modes",
         );
-        let source = fs::read_to_string(out.join("laps.rt")).unwrap();
-        assert_eq!(source.contains("sort_unstable"), sort);
-        assert_eq!(source.contains("below"), !sort);
-        assert!(source.contains("NonZeroU32") && source.contains("record"));
+        assert_eq!(source.contains("fn live"), all);
+        assert_eq!(source.contains("fn read"), !all);
+        assert_eq!(source.contains("fn pair"), all);
         compile_unverified(&source).unwrap();
     }
 }

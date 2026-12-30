@@ -1,6 +1,4 @@
-//! Fast feedback for the public paired fixtures, including their proof rules.
-//! The separate test-parity target also invokes upstream Rattle and runs
-//! the independently compiled Rust and Rattle artifacts in Stellar hosts.
+//! Check the Rattle fixtures and replay their proofs against the emitted Wasm.
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
 
 fn check(source: &str) {
@@ -289,14 +287,28 @@ fn eventmaps() {
 }
 
 #[test]
+fn stock_quantities() {
+    check(include_str!("../../examples/quantity/quantity.rt"));
+}
+
+#[test]
+fn roster() {
+    check(include_str!("../../examples/roster/roster.rt"));
+}
+
+#[test]
 fn files() {
+    check_import(include_str!("parity/files/contract.rt"));
+}
+
+#[test]
+fn desk() {
+    check_import(include_str!("parity/files/desk.rt"));
+}
+
+fn check_import(input: &str) {
     let dir = std::path::Path::new("tests/parity/files");
-    let (source, inputs) = rattle_soroban::embed_contract_files(
-        include_str!("parity/files/contract.rt").into(),
-        dir,
-        dir,
-    )
-    .unwrap();
+    let (source, inputs) = rattle_soroban::embed_contract_files(input.into(), dir, dir).unwrap();
     assert_eq!(inputs.len(), 1);
     check(&source);
 }

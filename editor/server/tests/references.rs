@@ -14,6 +14,29 @@ fn help(text: &str, needle: &str) -> String {
 }
 
 #[test]
+fn fields_on_an_imported_record_explain_the_unresolved_interface() {
+    let source = include_str!("../../../compiler/tests/parity/files/desk.rt");
+    for (needle, field) in [("local ==", "local"), ("remote:", "remote")] {
+        let hint = help(source, needle);
+        assert!(hint.contains(&format!("Quote.{field}")));
+        assert!(hint.contains("rates::Quote") && hint.contains("Verify Current Contract"));
+    }
+
+    // A colon inside parentheses is not a record field.
+    let incomplete = source.replace("local: n,", "Quote(|missing_arg: n),");
+    assert!(cursor(&mut ready(), &incomplete, "textDocument/hover").is_null());
+
+    // A different module with a similar name does not supply this interface.
+    let other = source.replace("use rates::Quote;", "use other::Quote;");
+    assert!(cursor(
+        &mut ready(),
+        &other.replace("remote:", "|remote:"),
+        "textDocument/hover"
+    )
+    .is_null());
+}
+
+#[test]
 fn characters_infer_the_receiver_of_the_next_method() {
     let text = "fn pick(n:u32) { let c = char::from_u32(n).unwrap_or(char::REPLACEMENT_CHARACTER); c.is_alphabetic() }";
     assert!(help(text, "from_u32").contains("Option<char>"));

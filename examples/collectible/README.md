@@ -31,16 +31,16 @@ permitted ledger, inclusive. The constructor accepts up to 200 bytes for
 the URI prefix, 40 for the name and 10 for the symbol. With an empty prefix,
 `token_uri` returns an empty string for any existing token.
 
-## Build locally
+## Build and verify
 
-Follow the [requirements](../README.md#requirements) and start at the repository root.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-cd examples/collectible
-make build
+work=$(mktemp -d)
+rattle-soroban build collectible.rt --smt-dir "$work/collectible" -o "$work/collectible.wasm"
+rattle-soroban verify "$work/collectible/spec.json" "$work/collectible.wasm"
 ```
-
-The compiler verifies the rules and saves `out/collectible.wasm`.
 
 ## Verify ownership and enumeration
 
@@ -63,35 +63,22 @@ in both directions, including a swap with the last token after removal.
 Find `mint_range` for successful ranges of one and eight, and the specified
 errors at zero and nine. These cases document this contract's range policy.
 
-## Mint and transfer on Testnet
+## Deploy to Testnet
 
-Follow the [Testnet setup](../README.md#deploy-to-testnet). The [script](testnet.sh) uses the admin as issuer, Alice as the initial holder and Bob as the recipient. New IDs begin at zero.
-
-```sh
-make deploy
-make verify-deployed
-make mint_range
-make mint_with_royalty
-make approve ID=1
-make transfer_from ID=1
-make owner_of ID=1
-make token_uri ID=3
-make royalty_info ID=3
-make burn ID=2
-make total_supply
-```
-
-The first mint issues IDs 0 through 2 to Alice. The next issues ID 3 with a 5% royalty. Alice authorizes the manager to transfer ID 1 to Bob. Check that `make owner_of ID=1` matches `stellar keys public-key rattle-beta-bob`. ID 3 has the demonstration URI `https://example.org/nft/3`. The royalty query returns the manager and `500` for the default price of `10000`. It only calculates a quote. After Alice burns ID 2 the supply is `3`.
-
-## Inspect enumeration
+Follow the [Testnet setup](../README.md#deploy-to-testnet) first.
 
 ```sh
-make get_token_id INDEX=2
-make get_owner_token_id ACCOUNT=rattle-beta-bob INDEX=0
+id=$(bash deploy.sh alice)
+owner=$(stellar keys public-key alice)
+stellar contract invoke --network testnet --source alice --id "$id" --send=yes -- mint_range --to "$owner" --amount 3
+stellar contract invoke --network testnet --source alice --id "$id" --send=no -- owner_of --token_id 1
+stellar contract invoke --network testnet --source alice --id "$id" --send=no -- total_supply
 ```
 
-Burning a token fills its index with the last live ID. The first command returns `3` and the second returns `1`. Enumeration positions can change. IDs are never recycled.
+`mint_range` returns the first new ID. On a fresh collection these three
+items have IDs 0 through 2. The owner of ID 1 is the account used above.
+Use `get_token_id` and `get_owner_token_id` to walk the indexes. After
+burning a token, check the current indexes before making another lookup.
 
-The contract implements the enumerable NFT interface. Its extra `mint_range` method returns the **first** new ID, so the first batch returns `0`. OpenZeppelin's separate consecutive-mint example returns the last ID.
-
-Use `make mint_range COUNT=8` to try the largest batch. `make mint_with_royalty BPS=250` sets a 2.5% royalty on the next token. See the [host tests](../../compiler/tests/host/tests/collectible/) for approval expiry, royalty overrides and index updates.
+The [host tests](../../compiler/tests/host/tests/collectible/) cover approval
+expiry, royalty overrides and index updates.

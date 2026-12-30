@@ -3,7 +3,7 @@ use rattle_soroban::compile_unverified;
 
 #[test]
 fn private_byte_arrays_retain_the_element_type_of_sdk_reads_pops_and_iterators() {
-    compile_unverified(include_str!("../host/tests/values/wire/storage_order.rs")).unwrap();
+    compile_unverified(include_str!("../host/tests/values/wire/storage_order.rt")).unwrap();
 }
 
 #[test]

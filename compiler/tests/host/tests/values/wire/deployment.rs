@@ -1,8 +1,12 @@
 //! Compare deployment addresses with the pinned native SDK even without
 //! the optional rustc Wasm build. Only Wasm guests have relative handles.
 #[allow(deprecated, unused_attributes)]
-#[path = "deployment_inputs.rs"]
-mod native;
+mod native {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/values/wire/deployment_inputs.rs"
+    ));
+}
 
 use native::FactoryClient;
 use rattle_soroban::compile_unverified;
@@ -70,10 +74,7 @@ fn deployment_inputs_observe_the_same_addresses_and_order_as_the_sdk() {
     let e = env();
     let id = e.register(native::Factory, ());
     predictions(&e, &id, "native SDK");
-    for (compiler, bytes) in super::independent_guests(
-        include_str!("deployment_inputs.rs"),
-        "RATTLE_DEPLOYMENT_INPUTS_WASM",
-    ) {
+    for (compiler, bytes) in super::emitted_guests(include_str!("deployment_inputs.rt")) {
         let e = env();
         let id = e.register(bytes.as_slice(), ());
         predictions(&e, &id, compiler);
@@ -116,7 +117,8 @@ fn deployment_inputs_observe_the_same_addresses_and_order_as_the_sdk() {
 #[test]
 fn uploads_both_deployments_and_replacement_use_the_exact_hash() {
     let child = compile_unverified(
-        r#"#![no_std]
+        r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract,contractimpl,Env};
         #[contract] pub struct Child;
         #[contractimpl] impl Child{
@@ -127,7 +129,8 @@ fn uploads_both_deployments_and_replacement_use_the_exact_hash() {
     .unwrap()
     .wasm;
     let plain = compile_unverified(
-        r#"#![no_std]
+        r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract,contractimpl,Env};
         #[contract] pub struct Plain;
         #[contractimpl] impl Plain{
@@ -136,10 +139,7 @@ fn uploads_both_deployments_and_replacement_use_the_exact_hash() {
     )
     .unwrap()
     .wasm;
-    for (compiler, bytes) in super::independent_guests(
-        include_str!("deployment_inputs.rs"),
-        "RATTLE_DEPLOYMENT_INPUTS_WASM",
-    ) {
+    for (compiler, bytes) in super::emitted_guests(include_str!("deployment_inputs.rt")) {
         let e = env();
         let id = e.register(bytes.as_slice(), ());
         let c = FactoryClient::new(&e, &id);

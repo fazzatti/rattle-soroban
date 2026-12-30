@@ -124,13 +124,14 @@ fn a_recovered_failure_discards_writes_in_the_callee() {
     assert_eq!(Quotes::new(&e, &service).uses(), 0);
 }
 
-#[path = "fallible/invoke.rs"]
-pub mod invoke;
+pub mod invoke {
+    include!(concat!(env!("OUT_DIR"), "/fallible/invoke.rs"));
+}
 
 #[test]
 fn a_generated_invocation_classifier_retains_the_sdk_failure_channel_and_call_effects() {
     use invoke::{Gateway, GatewayClient};
-    let source = concat!("#![no_std]\n", include_str!("fallible/invoke.rs"));
+    let source = include_str!("fallible/invoke.rt");
     let module = rattle_soroban::compile_unverified(source).unwrap();
     let (e, service) = setup();
     let native = e.register(Gateway, ());
@@ -149,59 +150,19 @@ fn a_generated_invocation_classifier_retains_the_sdk_failure_channel_and_call_ef
     }
 }
 
-#[path = "fallible/byte_gateway.rs"]
-pub mod byte_gateway;
+pub mod byte_gateway {
+    include!(concat!(env!("OUT_DIR"), "/fallible/byte_gateway.rs"));
+}
 
-#[path = "fallible/page_gateway.rs"]
-pub mod page_gateway;
+pub mod page_gateway {
+    include!(concat!(env!("OUT_DIR"), "/fallible/page_gateway.rs"));
+}
 
 // The peer supplies wire words without knowing the caller's private
 // types. A committed counter and key expose repeated calls, early
 // conversion of a page, and the two different rollback boundaries.
 mod page_service {
-    use soroban_sdk::{contract, contractimpl, Bytes, Env, Error, IntoVal, Val, Vec};
-
-    #[contract]
-    pub struct Pages;
-
-    fn record(e: &Env, key: u32) {
-        let state = e.storage().instance();
-        let (total, _): (u32, u32) = state.get(&0u32).unwrap_or((0, 0));
-        state.set(&0u32, &(total + 1, key));
-    }
-
-    #[contractimpl]
-    impl Pages {
-        pub fn pages(e: Env, key: u32) -> Result<Val, Error> {
-            record(&e, key);
-            let item = match key {
-                0 => return Err(Error::from_contract_error(91)),
-                1 => return Ok(Vec::<Val>::new(&e).to_val()),
-                2 => return Ok(Val::TRUE.to_val()),
-                3 => Bytes::from_slice(&e, &[1, 2, 3]).to_val(),
-                4 => Val::TRUE.to_val(),
-                _ => Bytes::from_slice(&e, &key.to_be_bytes()).to_val(),
-            };
-            Ok(Vec::from_array(&e, [item]).to_val())
-        }
-
-        pub fn label(e: Env, key: u32) -> Result<Val, Error> {
-            record(&e, key);
-            let short = Bytes::from_slice(&e, &[1, 2, 3]);
-            match key {
-                0 => Err(Error::from_contract_error(92)),
-                1 => Ok(Val::VOID.to_val()),
-                2 => Ok((12u32, Bytes::from_slice(&e, &[0x81, 0, 3, 0xf2])).into_val(&e)),
-                3 => Ok((12u32, short).into_val(&e)),
-                4 => Ok((false, short).into_val(&e)),
-                _ => Ok(Val::TRUE.to_val()),
-            }
-        }
-
-        pub fn observed(e: Env) -> (u32, u32) {
-            e.storage().instance().get(&0u32).unwrap_or((0, 0))
-        }
-    }
+    include!(concat!(env!("OUT_DIR"), "/fallible/page_service.rs"));
 }
 
 #[test]
@@ -213,22 +174,20 @@ fn invocation_pages_check_members_lazily_and_keep_sparse_sdk_words() {
         xdr::{ScErrorCode, ToXdr},
         Bytes, IntoVal, Val,
     };
-    let source = include_str!("fallible/page_gateway.rs");
+    let source = include_str!("fallible/page_gateway.rt");
     let module = rattle_soroban::compile_unverified(source).unwrap();
-    let optimized =
-        std::env::var_os("RATTLE_PAGE_GATEWAY_WASM").map(|path| std::fs::read(path).unwrap());
+    let memory =
+        rattle_soroban::compile_for(source, false, rattle_soroban::OptimizationGoal::Memory)
+            .unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
     });
     let callers = [
         ("native", e.register(PageGateway, ())),
         ("direct", e.register(module.wasm.as_slice(), ())),
+        ("memory", e.register(memory.wasm.as_slice(), ())),
     ];
-    for (name, id) in callers.into_iter().chain(
-        optimized
-            .as_deref()
-            .map(|bytes| ("optimized", e.register(bytes, ()))),
-    ) {
+    for (name, id) in callers {
         let service = e.register(Pages, ());
         let peer = PagesClient::new(&e, &service);
         let client = PageGatewayClient::new(&e, &id);
@@ -312,41 +271,7 @@ fn invocation_pages_check_members_lazily_and_keep_sparse_sdk_words() {
 // Val response. Its saved key distinguishes a conversion failure in the
 // caller from either contract aborting the enclosing transaction.
 mod headers {
-    use soroban_sdk::{contract, contractimpl, Bytes, BytesN, Env, Error, Map, Val, Vec};
-
-    #[contract]
-    pub struct Headers;
-
-    #[contractimpl]
-    impl Headers {
-        pub fn group(
-            e: Env,
-            maybe: Option<BytesN<4>>,
-            code: Result<BytesN<4>, Error>,
-            label: (u32, BytesN<4>),
-            rows: Map<u32, Vec<BytesN<4>>>,
-        ) -> Vec<BytesN<4>> {
-            let first = maybe.unwrap_or_else(|| BytesN::from_array(&e, &[0xff; 4]));
-            let second =
-                code.unwrap_or_else(|err| BytesN::from_array(&e, &err.get_code().to_be_bytes()));
-            let last = rows.get_unchecked(label.0).get_unchecked(0);
-            Vec::from_array(&e, [first, second, label.1, last])
-        }
-        pub fn read(e: Env, key: BytesN<4>) -> Result<Val, Error> {
-            let n = u32::from_be_bytes(key.to_array());
-            e.storage().instance().set(&1u32, &n);
-            match n {
-                0 => Err(Error::from_contract_error(91)),
-                1 => Ok(Bytes::from_slice(&e, &[1, 2, 3]).to_val()),
-                2 => Ok(Val::from_u32(2).to_val()),
-                4 => Ok(Val::VOID.to_val()),
-                _ => Ok(key.to_val()),
-            }
-        }
-        pub fn last(e: Env) -> u32 {
-            e.storage().instance().get(&1u32).unwrap_or(0)
-        }
-    }
+    include!(concat!(env!("OUT_DIR"), "/fallible/headers.rs"));
 }
 
 #[test]
@@ -354,7 +279,7 @@ fn byte_clients_forward_exact_keys_and_keep_size_type_and_remote_errors_separate
     use byte_gateway::{ByteGateway, ByteGatewayClient};
     use headers::{Headers, HeadersClient};
     use soroban_sdk::xdr::ScErrorCode;
-    let source = concat!("#![no_std]\n", include_str!("fallible/byte_gateway.rs"));
+    let source = include_str!("fallible/byte_gateway.rt");
     let module = rattle_soroban::compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -397,31 +322,14 @@ fn byte_clients_forward_exact_keys_and_keep_size_type_and_remote_errors_separate
     }
 }
 
-#[path = "fallible/borrowed_gateway.rs"]
-pub mod borrowed_gateway;
+pub mod borrowed_gateway {
+    include!(concat!(env!("OUT_DIR"), "/fallible/borrowed_gateway.rs"));
+}
 
 // The service only knows the SDK String and Bytes wire types. Its
 // counter and snapshot catch extra calls, swapped tags and lost offsets.
 mod archive_service {
-    use soroban_sdk::{contract, contractimpl, Bytes, Env, String};
-
-    #[contract]
-    pub struct ArchiveService;
-
-    #[contractimpl]
-    impl ArchiveService {
-        pub fn put(e: Env, label: String, data: Bytes) -> u32 {
-            let store = e.storage().instance();
-            let n = store.get::<_, u32>(&0u32).unwrap_or(0) + 1;
-            store.set(&0u32, &n);
-            store.set(&1u32, &(label, data));
-            n
-        }
-
-        pub fn saved(e: Env) -> (String, Bytes) {
-            e.storage().instance().get(&1u32).unwrap()
-        }
-    }
+    include!(concat!(env!("OUT_DIR"), "/fallible/archive_service.rs"));
 }
 
 #[test]
@@ -429,7 +337,7 @@ fn generated_clients_forward_only_the_borrowed_windows_once_with_the_correct_wir
     use archive_service::{ArchiveService, ArchiveServiceClient};
     use borrowed_gateway::{BorrowedGateway, BorrowedGatewayClient};
     use soroban_sdk::{Bytes, String};
-    let source = concat!("#![no_std]\n", include_str!("fallible/borrowed_gateway.rs"));
+    let source = include_str!("fallible/borrowed_gateway.rt");
     let module = rattle_soroban::compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -451,15 +359,16 @@ fn generated_clients_forward_only_the_borrowed_windows_once_with_the_correct_wir
     }
 }
 
-#[path = "fallible/optional_gateway.rs"]
-pub mod optional_gateway;
+pub mod optional_gateway {
+    include!(concat!(env!("OUT_DIR"), "/fallible/optional_gateway.rs"));
+}
 
 #[test]
 fn optional_array_clients_and_env_invocations_agree_on_void_bytes_and_rollback() {
     use headers::{Headers, HeadersClient};
     use optional_gateway::{OptionalGateway, OptionalGatewayClient};
     use soroban_sdk::xdr::ScErrorCode;
-    let source = concat!("#![no_std]\n", include_str!("fallible/optional_gateway.rs"));
+    let source = include_str!("fallible/optional_gateway.rt");
     let module = rattle_soroban::compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

@@ -1,6 +1,6 @@
 //! The pinned SDK catalogs are independent of the compiler's receiver
 //! dispatch. Compare direct Wasm for the same typed call in both Rust
-//! spellings. Paired guest execution and MIR witnesses remain separate.
+//! spellings.
 use super::compare;
 use std::collections::BTreeSet;
 

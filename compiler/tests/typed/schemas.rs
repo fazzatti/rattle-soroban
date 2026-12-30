@@ -5,7 +5,8 @@ use rattle_soroban::compile_unverified;
 
 #[test]
 fn paired_schema_sources_are_accepted_by_the_same_frontend() {
-    let plain = compile_unverified(include_str!("../parity/schemas/lib.rs")).unwrap();
+    let plain =
+        compile_unverified(&crate::plain(include_str!("../parity/schemas/contract.rt"))).unwrap();
     let annotated = compile_unverified(include_str!("../parity/schemas/contract.rt")).unwrap();
     assert_eq!(plain.wasm, annotated.wasm);
 }

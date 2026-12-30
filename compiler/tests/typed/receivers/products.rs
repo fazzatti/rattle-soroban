@@ -6,7 +6,7 @@ use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
 #[test]
 fn the_revision_guest_exports_only_two_concrete_functions() {
     let source = include_str!("../../parity/revisions/contract.rt");
-    let reference = include_str!("../../parity/revisions/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/revisions/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")

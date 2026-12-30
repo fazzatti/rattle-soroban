@@ -1,6 +1,9 @@
 //! Language diagnostics, ABI boundaries and regressions in proof semantics.
 //! Use the same public entry points as the build and replay commands.
+#[path = "support/sdk_input.rs"]
+mod sdk_input;
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
+use sdk_input::plain;
 
 mod typed {
     mod arrays;

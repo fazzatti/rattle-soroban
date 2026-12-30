@@ -1,4 +1,4 @@
-//! Native Rust traits on the SDK handle types. The paired routing guest
+//! Native Rust traits on the SDK handle types. The routing fixture
 //! covers the same operations with actual address and collection tags.
 use crate::{error, model, rejected};
 

@@ -31,76 +31,35 @@ keys and add a temporary `Offer` marker. An expired offer returns
 `TransferExpired` (2203) until the marker is evicted. Afterwards there
 is no pending transfer (2200). A pending offer from the previous layout
 can still be claimed through its deadline. Regenerate event decoders
-when upgrading. The public topics and payloads now match the reference.
+when upgrading. The public topics and payloads follow the OpenZeppelin interface.
 
-## Build both contracts
+## Build and verify
 
-Follow the [requirements](../README.md#requirements) and run from the repository root.
-
-```sh
-cd examples/rwa
-make build
-```
-
-Expect two passing reports. The token uses `out/rwa.wasm` and `out/proof/`. The policy uses `out/policy.wasm` and `out/proof-policy/`. Run `make inspect` to see the token interface.
-
-## Issue and transfer units on Testnet
-
-Follow the [Testnet setup](../README.md#deploy-to-testnet) first. The [script](testnet.sh) deploys the policy, gives its address to the token as both verifier and compliance module, then binds the policy to the new token. The two IDs are saved in `out/policy-id.txt` and `out/contract-id.txt`. If only the final binding failed, `make bind` retries that step. Binding succeeds once.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-make deploy
-make verify-deployed
-make enroll
-make enroll ACCOUNT=rattle-beta-bob
-make check
-make mint
-make batch_mint
-make transfer
-make balance
-make balance ACCOUNT=rattle-beta-bob
-make total_supply
+work=$(mktemp -d)
+rattle-soroban build policy.rt --smt-dir "$work/policy" -o "$work/policy.wasm"
+rattle-soroban verify "$work/policy/spec.json" "$work/policy.wasm"
+rattle-soroban build rwa.rt --smt-dir "$work/rwa" -o "$work/rwa.wasm"
+rattle-soroban verify "$work/rwa/spec.json" "$work/rwa.wasm"
 ```
 
-`make enroll` grants eligibility for seven days in country code `1`. Alice is the default account. The manager issues 10 TPU to Alice, then one TPU each to Alice and Bob. Alice transfers one to Bob. On a fresh instance the final balances are `100000000` and `20000000`. The supply is `120000000`. One TPU has seven decimal places.
+## Deploy to Testnet
 
-## Exercise the controls
-
-Run these after issuance. Each pair can be tried independently.
-
-| Action | Commands | What to observe |
-| --- | --- | --- |
-| Block Alice's transfers | `make freeze`, then `make transfer` | The token rejects the transfer with `AddressFrozen` (302). Run `make unfreeze` to restore access. |
-| Lock part of a holding | `make lock AMOUNT=50000000`, then `make unlock AMOUNT=50000000` | The locked portion cannot be spent. |
-| Pause the token | `make pause`, then `make paused` | The response is `true`. Use `make unpause` to resume. |
-| Authorize Bob | `make approve AMOUNT=20000000`, then `make transfer_from` | `make allowance` returns `10000000` after one delegated transfer. |
-| Move units as manager | `make forced_transfer` | One TPU moves from Bob to Alice. The manager can release the necessary part of a lock, even during a pause. |
-| Reduce supply | `make burn AMOUNT=5000000` | Supply falls by half a unit. |
-| Revoke eligibility | `make revoke`, then `make check` | The response is `false`. Re-enroll Alice before another transfer. |
-
-## Recover a frozen holding
-
-Start with a positive balance for Bob. This example uses a separate Testnet identity for the replacement. The first command creates and funds `rattle-beta-replacement` if it is missing.
+Follow the [Testnet setup](../README.md#deploy-to-testnet) first.
+Use different local identities for the administrator and issuer.
 
 ```sh
-make enroll ACCOUNT=rattle-beta-replacement
-make freeze ACCOUNT=rattle-beta-bob
-make approve_recovery ACCOUNT=rattle-beta-bob
-make recovery_target ACCOUNT=rattle-beta-bob
-make recover_balance ACCOUNT=rattle-beta-bob
-make balance ACCOUNT=rattle-beta-replacement
-make recovery_target ACCOUNT=rattle-beta-bob
-make unfreeze ACCOUNT=rattle-beta-replacement
+id=$(bash deploy.sh alice issuer)
 ```
 
-The policy administrator approves one replacement for one hour. To withdraw the approval before use, run `make cancel_recovery ACCOUNT=rattle-beta-bob`. The manager can execute the recovery only while the approval and eligibility are valid. The target can already hold units, provided the combined balance fits the policy limit. Use `REPLACEMENT=<alias>` on both approval and execution if you enrolled a different address.
-
-With a positive balance, the policy consumes the approval. The target query
-then returns no address. Partial locks and daily spending move with the
-balance. Bob's freeze also applies to the new address, which the last
-command unfreezes. The old account stays frozen until a manager clears it.
-An empty source returns `false` and can still copy an existing freeze.
-Older contracts' permanent retirement records remain in force.
+The script deploys the policy first, installs its address as both the
+compliance and identity module, then calls `bind_token`. The issuer
+manages eligibility and issues units. The policy administrator can
+approve a replacement for a frozen holding. A batch that fails on any
+item must leave the original balances in place.
 
 ## What the contracts check
 
@@ -109,7 +68,7 @@ Try these local checks from this directory. They use the 0.4.0 compiler.
 ```sh
 rattle-soroban verify policy.rt --function verify_identity --expand --explain
 rattle-soroban verify rwa.rt --function batch_transfer --explain
-rattle-soroban verify-linked ../regulated-vault.toml
+rattle-soroban verify-linked ../../regulated-vault.toml
 ```
 
 A grant lasts through its final ledger. A holder's eligibility instead ends
@@ -146,8 +105,5 @@ apply to the state left by the previous item. A failure on the last
 item rolls back the entire transaction. The Soroban resource budget
 limits how large a batch can run.
 
-The [direct comparison](../../compiler/tests/README.md#contracts-implemented-in-rattle)
-executes this implementation and the original OpenZeppelin Wasm separately.
-The [Rust and Rattle tests](../../compiler/tests/parity/tests/apps/rwa.rs)
-also compare exact storage, authorization and resource use for both
-implementations of the token and its policy.
+The [host tests](../../compiler/tests/host/tests/rwa/) exercise these
+contracts together.

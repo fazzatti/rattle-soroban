@@ -49,6 +49,10 @@ fn external_interface(src: &Source, message: &str) -> Option<Range<usize>> {
     let (module, _) = message
         .strip_prefix("expected a function, a supported SDK or local import, found use ")?
         .split_once("::")?;
+    import_site(src, module)
+}
+
+pub(crate) fn import_site(src: &Source, module: &str) -> Option<Range<usize>> {
     // Only consider a direct SDK invocation in the unresolved module.
     // Ignore strings, comments, other modules and nested macro bodies.
     let i = (3..src.tokens.len()).find(|&i| {

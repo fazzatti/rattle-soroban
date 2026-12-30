@@ -2,30 +2,23 @@
 
 A venue has a sorted list of ticket numbers. A scanner needs to look up
 one number and identify the exact list it used. This [read-only
-contract](lib.rs) accepts the list as a Soroban `Vec<u32>`. It makes no
+contract](roster.rt) accepts the list as a Soroban `Vec<u32>`. It makes no
 ledger writes.
 
-## Try it locally
+## Build and verify
 
-From the repository root, use the [host test prerequisites](../../compiler/tests/README.md).
-The short command runs the native SDK example and the directly compiled
-Wasm on a local host.
-
-```sh
-RUSTUP_TOOLCHAIN=1.96.0 cargo test --locked --manifest-path compiler/tests/host/Cargo.toml --test values -- roster::
-```
-
-For the independent Rust Wasm comparison, run the complete host suite.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-RUSTUP_TOOLCHAIN=1.96.0 RATTLE_STORAGE_ORDER=1 make test-host
+work=$(mktemp -d)
+rattle-soroban build roster.rt --smt-dir "$work/roster" -o "$work/roster.wasm"
+rattle-soroban verify "$work/roster/spec.json" "$work/roster.wasm"
 ```
 
-The [test](../../compiler/tests/host/tests/values/roster.rs) uses the
-same file for all three implementations. The [runner](../../compiler/tests/host.sh)
-builds the optimized Rust reference with the Stellar CLI and SDK 30.1.0.
-The direct compiler uses `compile_unverified`. These are execution tests.
-There is no formal claim about a particular venue’s admission policy.
+The `locate` rule checks that the last-index key runs exactly once.
+The `typed` rule requires an existing 32-byte input to survive the generic
+conversion unchanged. Admission policy belongs to the caller.
 
 ## Read a lookup
 

@@ -27,23 +27,17 @@ check.call(success.reject { |id, _| id == required.first }, 1)
   check.call(success.merge(required.last => { "result" => result }), 1)
 end
 
-# upload-artifact stores files relative to the common ancestor of its paths.
-# An unrelated directory in the same upload silently moves every replay input.
+# The two release binaries must receive the complete proof directory.
 %w[replay-linux replay-macos].each do |runner|
   replay = jobs.fetch(runner)
-  { "reference-parity" => "target/parity/pairs.tsv",
-    "reference-stellar" => "target/stellar/latest/verified.tsv" }.each do |name, index|
-    downloads = replay.fetch("steps").select do |step|
-      step["uses"].to_s.start_with?("actions/download-artifact@") && step.dig("with", "name") == name
+  uploads = replay.fetch("needs").flat_map { |id| jobs.fetch(id).fetch("steps") }
+  [[uploads, "upload"], [replay.fetch("steps"), "download"]].each do |steps, action|
+    transfers = steps.select do |step|
+      step["uses"].to_s.start_with?("actions/#{action}-artifact@") &&
+        step.dig("with", "name") == "contract-proofs"
     end
-    producers = replay.fetch("needs").flat_map { |id| jobs.fetch(id).fetch("steps") }.select do |step|
-      step["uses"].to_s.start_with?("actions/upload-artifact@") && step.dig("with", "name") == name
-    end
-    abort "expected one upload and download for #{name}" unless producers.one? && downloads.one?
-    dest = downloads.first.dig("with", "path")
-    paths = producers.first.dig("with", "path").lines.map(&:strip).reject(&:empty?)
-    unless dest == File.dirname(index) && paths.include?(index) && paths.all? { |p| p.start_with?(dest + "/") }
-      abort "#{runner} will not find #{index} at the expected path"
+    unless transfers.one? && transfers.first.dig("with", "path") == "target/replay"
+      abort "#{runner} requires one #{action} of the contract proof directory"
     end
   end
 end

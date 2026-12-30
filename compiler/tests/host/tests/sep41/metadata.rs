@@ -8,9 +8,9 @@ const GETTERS: [&str; 3] = ["decimals", "name", "symbol"];
 
 #[track_caller]
 fn check(p: &Pair, case: &str, stored: Option<Val>, expected: Result<[Val; 3], Error>) {
-    let e = &p.rust.env;
+    let e = &p.cpu.env;
     let wire = stored.map(|v| ScVal::try_from_val(e, &v).unwrap());
-    for host in [&p.rust, &p.rattle] {
+    for host in [&p.cpu, &p.memory] {
         let env = &host.env;
         env.as_contract(&host.id, || {
             let key = (Symbol::new(env, "Meta"),);
@@ -21,22 +21,22 @@ fn check(p: &Pair, case: &str, stored: Option<Val>, expected: Result<[Val; 3], E
             }
         });
     }
-    let rust = e.to_ledger_snapshot();
-    let rattle = p.rattle.env.to_ledger_snapshot();
+    let cpu = e.to_ledger_snapshot();
+    let memory = p.memory.env.to_ledger_snapshot();
     for (i, method) in GETTERS.into_iter().enumerate() {
         let result = expected.map(|values| ScVal::try_from_val(e, &values[i]).unwrap());
         assert_eq!(p.call(method, ()), result, "{case}: {method}");
-        assert_eq!(e.to_ledger_snapshot(), rust, "{case}: Rust {method}");
+        assert_eq!(e.to_ledger_snapshot(), cpu, "{case}: CPU mode {method}");
         assert_eq!(
-            p.rattle.env.to_ledger_snapshot(),
-            rattle,
-            "{case}: Rattle {method}"
+            p.memory.env.to_ledger_snapshot(),
+            memory,
+            "{case}: memory mode {method}"
         );
     }
 }
 
 pub(super) fn projections(p: Pair) {
-    let e = &p.rust.env;
+    let e = &p.cpu.env;
     let values: [Val; 3] = [
         u32::MAX.into_val(e),
         String::from_str(e, "Unidades de teste 🪙").into_val(e),
@@ -103,7 +103,7 @@ pub(super) fn projections(p: Pair) {
     );
     for (case, key) in [
         ("numeric key", 1u32.into_val(e)),
-        ("address key", p.rust.owner.clone().into_val(e)),
+        ("address key", p.cpu.owner.clone().into_val(e)),
     ] {
         let mut row = data.clone();
         row.set(key, 1u32.into_val(e));

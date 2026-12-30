@@ -87,7 +87,7 @@ session=$(mktemp -d)
 stellar rattle verify examples/proof-review/echo.rt --expand --explain --smt-dir "$session/base"
 stellar rattle verify examples/proof-review/stronger.rt --compare "$session/base/receipt.json"
 stellar rattle verify examples/sep41/token.rt --profile sep41@0.5.2
-stellar rattle verify-linked examples/regulated-vault.toml
+stellar rattle verify-linked regulated-vault.toml
 ```
 
 For a failed proof, pass `--counterexample new.json` to `verify`, then

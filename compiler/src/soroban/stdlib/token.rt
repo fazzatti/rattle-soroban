@@ -1,6 +1,6 @@
 // Interfaces derived from Stellar Development Foundation, rs-soroban-sdk,
 // 30.1.0, soroban-sdk/src/token.rs, Apache-2.0. Method signatures only.
-// compiler/tests/parity/tests/catalog/sdk_surface.rs checks SDK drift.
+// The SDK token specifications are checked in compiler/tests/host/tests/sdk_specs.rs.
 
 pub trait TokenInterface {
     fn allowance(env: Env, from: Address, spender: Address) -> i128;
