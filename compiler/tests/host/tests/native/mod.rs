@@ -28,6 +28,29 @@ pub mod rwa {
     include!(concat!(env!("OUT_DIR"), "/rwa.rs"));
 
     #[test]
+    fn role_event_view_reads_the_value_before_replacement() {
+        use soroban_sdk::testutils::Address as _;
+        let e = super::environment();
+        e.mock_all_auths();
+        let id = super::rwa(
+            &e,
+            &Address::generate(&e),
+            &Address::generate(&e),
+            &Address::generate(&e),
+        );
+        let token = ParticipationTokenClient::new(&e, &id);
+        let role = symbol_short!("audit");
+        let view = || e.as_contract(&id, || ParticipationToken::previous_role(&e, role.clone()));
+        assert_eq!(view(), Symbol::new(&e, ""));
+        let first = symbol_short!("first");
+        token.set_role_admin(&role, &first);
+        assert_eq!(view(), first);
+        let next = symbol_short!("next");
+        token.set_role_admin(&role, &next);
+        assert_eq!(view(), next);
+    }
+
+    #[test]
     fn the_old_issuer_key_enables_only_the_legacy_metadata() {
         use soroban_sdk::testutils::Address as _;
         let e = super::environment();

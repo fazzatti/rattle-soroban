@@ -7,8 +7,6 @@ pub mod delegation;
 mod entrypoints;
 pub mod lifecycle;
 pub mod native;
-#[cfg(feature = "openzeppelin")]
-pub mod openzeppelin;
 pub mod operations;
 pub mod payments;
 pub mod releases;

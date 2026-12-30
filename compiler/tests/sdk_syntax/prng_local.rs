@@ -2,7 +2,7 @@
 //! evaluator. Only the seeded Rust/Wasm comparison fixes draw values.
 use crate::{compile_unverified, error, model, rejected};
 
-const GUEST: &str = include_str!("../host/tests/values/wire/prng_local.rs");
+const GUEST: &str = include_str!("../host/tests/values/wire/prng_local.rt");
 
 #[test]
 fn local_prng_impls_use_sdk_imports_without_extra_exports() {

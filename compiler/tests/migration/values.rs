@@ -241,10 +241,9 @@ impl Tickets {
 
 #[test]
 fn optional_sdk_borrows_survive_source_migration_without_changing_the_executable() {
-    let src = concat!(
-        "#![no_std]\n",
-        include_str!("../host/tests/values/optional_inputs/guest.rs")
-    );
+    let src: &str = &crate::plain(include_str!(
+        "../host/tests/values/optional_inputs/guest.rt"
+    ));
     let c = Case::new();
     project(&c.0, "optional_inputs", src);
     run(&c, &[], true);

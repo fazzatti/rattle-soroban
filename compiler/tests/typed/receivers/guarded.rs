@@ -26,7 +26,7 @@ fn a_named_text_range_writes_through_to_the_original_bytes() {
 fn named_guards_preserve_the_verified_rust_guest() {
     use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
     let source = include_str!("../../parity/spans/contract.rt");
-    let reference = include_str!("../../parity/spans/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/spans/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")

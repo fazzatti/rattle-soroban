@@ -9,7 +9,7 @@ fn source(body: &str) -> String {
 #[test]
 fn following_and_updating_generic_chains_preserves_the_sdk_interface() {
     let source = include_str!("../../parity/chains/contract.rt");
-    let reference = include_str!("../../parity/chains/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/chains/contract.rt"));
     let body = source
         .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
         .unwrap();

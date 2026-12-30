@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises';
 const file = path => readFile(new URL(path, import.meta.url), 'utf8');
 const { version, types } = JSON.parse(await file('../server/src/sdk.json'));
 
-test('the offline Rust reference matches the SDK used for parity tests', async () => {
-  const lock = await file('../../compiler/tests/parity/Cargo.lock');
+test('the offline Rust reference matches the SDK used for host tests', async () => {
+  const lock = await file('../../compiler/tests/host/Cargo.lock');
   assert.equal(version, lock.match(/name = "soroban-sdk"\nversion = "([^"]+)"/)[1]);
   const notices = await file('../dist/THIRD_PARTY_NOTICES.txt');
   assert.ok(notices.includes(`API documentation adapted from soroban-sdk ${version}`));

@@ -324,7 +324,8 @@ fn the_environment_does_not_consume_a_slot_in_a_full_width_invocation() {
         .collect::<std::vec::Vec<_>>()
         .join(", ");
     let source = format!(
-        r#"#![no_std]
+        r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{{contract, contractimpl, Env}};
         #[contract] pub struct Test;
         #[contractimpl] impl Test {{
@@ -352,7 +353,8 @@ fn the_environment_does_not_consume_a_slot_in_a_full_width_invocation() {
 
 #[test]
 fn a_zero_filled_value_survives_repeated_tuple_packing() {
-    let source = r#"#![no_std]
+    let source = r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{bytesn, contract, contractimpl, BytesN, Env};
         #[contract] pub struct Test;
         #[contractimpl] impl Test {

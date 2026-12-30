@@ -160,12 +160,12 @@
   "token": {
     "bounded_reads": 11,
     "cases": 68,
-    "cpu_wasm_sha256": "e8d6c7aa5b00684a0d6b85ec36cd54e926b967aa7f5dc5061a85699812e12323",
+    "cpu_wasm_sha256": "a00fc662a4582033621317d11c5ee2377008eaa3393a45e448bd08a0e26eacae",
     "explicit_domains": 11,
     "exports": 11,
     "guarantees_sha256": "da7fa43f38a5a25b0143f76be40f358a67c458203b6f2232c6b8a0ccf1a35de7",
     "invariants": 2,
-    "memory_wasm_sha256": "e915b54b8ac8ca09f9776db4e518a81b03c29050b49ed5be3435f77e4d4c78bb",
+    "memory_wasm_sha256": "d0f471821e45003a822101a3ff7d7daa538e8ac5f390531643bd74d3ae81ef72",
     "method_sha256": {
       "__constructor [entry]": "0b1cdd3ad8b5c22db0e4349a9ddd0b0fbdbe964473020c81737dcd258c64d0fa",
       "allowance [entry]": "98ef3467f315c8fdb38aac285e4774f35408197f1a3f1e87a7cc3017729a38d1",

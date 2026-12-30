@@ -1,6 +1,9 @@
 //! SDK source goes through the public compiler and the independent Wasm
 //! replay API. Runtime checks with the actual SDK are under host/tests/sdk.
+#[path = "support/sdk_input.rs"]
+mod sdk_input;
 use rattle_soroban::{compile, compile_unverified, verifier::verify};
+use sdk_input::plain;
 
 mod sdk_syntax {
     mod abi;

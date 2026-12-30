@@ -500,7 +500,7 @@ fn tuple_encoders_require_each_reference_to_convert_and_fit_the_event_spec() {
 
 #[test]
 fn event_serialization_keeps_the_declared_sdk_spec_for_tagged_fields() {
-    let source = include_str!("../host/tests/values/wire/owned_handles.rs");
+    let source = include_str!("../host/tests/values/wire/owned_handles.rt");
     let guest = compile_unverified(source).unwrap();
     let info = inspect_sdk_wasm(&guest.wasm).unwrap();
     let event_by_name = |name: &[u8]| {
@@ -848,7 +848,10 @@ fn ufcs_and_method_syntax_have_identical_publication_and_observation_code() {
         assert_eq!(code.wasm, expected, "{owner}");
     }
     let guest = include_str!("../parity/eventmaps/contract.rt");
-    let raw = compile_unverified(include_str!("../parity/eventmaps/lib.rs")).unwrap();
+    let raw = compile_unverified(&crate::plain(include_str!(
+        "../parity/eventmaps/contract.rt"
+    )))
+    .unwrap();
     let dot = guest
         .replace("DefaultMap::publish(&event, &env)", "event.publish(&env)")
         .replace(

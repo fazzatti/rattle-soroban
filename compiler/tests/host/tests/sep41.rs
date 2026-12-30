@@ -155,31 +155,31 @@ impl Host {
 }
 
 struct Pair {
-    rust: Host,
-    rattle: Host,
+    cpu: Host,
+    memory: Host,
 }
 
 impl Pair {
-    fn new(rust: &[u8], rattle: &[u8]) -> Self {
-        Self::at(rust, rattle, 100)
+    fn new(cpu: &[u8], memory: &[u8]) -> Self {
+        Self::at(cpu, memory, 100)
     }
 
-    fn at(rust: &[u8], rattle: &[u8], ledger: u32) -> Self {
+    fn at(cpu: &[u8], memory: &[u8], ledger: u32) -> Self {
         let p = Self {
-            rust: Host::deploy(rust, ledger),
-            rattle: Host::deploy(rattle, ledger),
+            cpu: Host::deploy(cpu, ledger),
+            memory: Host::deploy(memory, ledger),
         };
-        assert_ne!(p.rust.code, p.rattle.code);
-        assert_eq!(ScAddress::from(&p.rust.id), ScAddress::from(&p.rattle.id));
+        assert_ne!(p.cpu.code, p.memory.code);
+        assert_eq!(ScAddress::from(&p.cpu.id), ScAddress::from(&p.memory.id));
         p.compare("__constructor");
-        p.event("mint", &[&p.rust.owner], Units { amount: ISSUE });
+        p.event("mint", &[&p.cpu.owner], Units { amount: ISSUE });
         p
     }
 
     #[track_caller]
     fn compare(&self, name: &str) {
-        let (a, a_ttl) = self.rust.snapshot(name == "__constructor");
-        let (b, b_ttl) = self.rattle.snapshot(name == "__constructor");
+        let (a, a_ttl) = self.cpu.snapshot(name == "__constructor");
+        let (b, b_ttl) = self.memory.snapshot(name == "__constructor");
         assert_eq!(a_ttl, b_ttl, "{name} code lifetime");
         assert_eq!(a.ledger, b.ledger, "{name} ledger values and lifetimes");
         assert_eq!(
@@ -191,7 +191,7 @@ impl Pair {
     }
 
     fn advance(&self, ledger: u32) {
-        for host in [&self.rust, &self.rattle] {
+        for host in [&self.cpu, &self.memory] {
             host.env.ledger().set_sequence_number(ledger);
         }
     }
@@ -199,16 +199,16 @@ impl Pair {
     // Never copy host-local object handles into the peer environment.
     #[track_caller]
     fn call(&self, name: &str, args: impl IntoVal<Env, Vec<Val>>) -> Result<ScVal, Error> {
-        let e = &self.rust.env;
-        let other = &self.rattle.env;
+        let e = &self.cpu.env;
+        let other = &self.memory.env;
         let args = args.into_val(e);
         let mut copy = Vec::new(other);
         for v in args.iter() {
             let wire = ScVal::try_from_val(e, &v).unwrap();
             copy.push_back(Val::try_from_val(other, &wire).unwrap());
         }
-        let result = self.rust.invoke(name, args.clone());
-        assert_eq!(result, self.rattle.invoke(name, copy), "{name} result");
+        let result = self.cpu.invoke(name, args.clone());
+        assert_eq!(result, self.memory.invoke(name, copy), "{name} result");
         self.compare(name);
         if result.is_ok() {
             let auth = e.auths();
@@ -225,11 +225,7 @@ impl Pair {
                 );
                 assert_eq!(
                     auth[0].1.function,
-                    AuthorizedFunction::Contract((
-                        self.rust.id.clone(),
-                        Symbol::new(e, name),
-                        args
-                    ))
+                    AuthorizedFunction::Contract((self.cpu.id.clone(), Symbol::new(e, name), args))
                 );
                 assert!(auth[0].1.sub_invocations.is_empty());
                 assert_eq!(e.events().all().events().len(), 1, "{name}");
@@ -243,7 +239,7 @@ impl Pair {
 
     #[track_caller]
     fn expect(&self, name: &str, args: impl IntoVal<Env, Vec<Val>>, value: impl IntoVal<Env, Val>) {
-        let e = &self.rust.env;
+        let e = &self.cpu.env;
         let expected = ScVal::try_from_val(e, &value.into_val(e)).unwrap();
         assert_eq!(self.call(name, args), Ok(expected), "{name}");
     }
@@ -259,8 +255,8 @@ impl Pair {
 
     #[track_caller]
     fn event(&self, topic: &str, parties: &[&Address], data: impl IntoVal<Env, Val>) {
-        let e = &self.rust.env;
-        let events = e.events().all().filter_by_contract(&self.rust.id);
+        let e = &self.cpu.env;
+        let events = e.events().all().filter_by_contract(&self.cpu.id);
         assert_eq!(events.events().len(), 1, "{topic}");
         let ContractEventBody::V0(body) = &events.events()[0].body;
         assert_eq!(body.topics.len(), parties.len() + 1);
@@ -275,7 +271,7 @@ impl Pair {
     }
 
     fn balance_ttl(&self, ttl: u32) {
-        for host in [&self.rust, &self.rattle] {
+        for host in [&self.cpu, &self.memory] {
             let e = &host.env;
             let key = (Symbol::new(e, "Balance"), &host.owner);
             e.as_contract(&host.id, || {
@@ -285,7 +281,7 @@ impl Pair {
     }
 
     fn grant(&self, expected: Option<(i128, u32, u32)>) {
-        for host in [&self.rust, &self.rattle] {
+        for host in [&self.cpu, &self.memory] {
             let e = &host.env;
             let key = host.grant_key();
             e.as_contract(&host.id, || {
@@ -309,8 +305,8 @@ impl Pair {
     // Supply a prior ledger entry, even one that approve cannot produce.
     // Copy the wire value across environments, never an object handle.
     fn seed_grant(&self, raw: Val) {
-        let wire = ScVal::try_from_val(&self.rust.env, &raw).unwrap();
-        for host in [&self.rust, &self.rattle] {
+        let wire = ScVal::try_from_val(&self.cpu.env, &raw).unwrap();
+        for host in [&self.cpu, &self.memory] {
             let e = &host.env;
             let value = Val::try_from_val(e, &wire).unwrap();
             e.as_contract(&host.id, || {
@@ -320,9 +316,9 @@ impl Pair {
     }
 
     fn raw_grant(&self, expected: impl IntoVal<Env, Val>) {
-        let e = &self.rust.env;
+        let e = &self.cpu.env;
         let wire = ScVal::try_from_val(e, &expected.into_val(e)).unwrap();
-        for host in [&self.rust, &self.rattle] {
+        for host in [&self.cpu, &self.memory] {
             let e = &host.env;
             e.as_contract(&host.id, || {
                 let value = e
@@ -337,8 +333,8 @@ impl Pair {
 }
 
 fn direct(p: Pair) {
-    let e = &p.rust.env;
-    let owner = &p.rust.owner;
+    let e = &p.cpu.env;
+    let owner = &p.cpu.owner;
     let dest = Address::from_str(
         e,
         "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
@@ -381,8 +377,8 @@ fn direct(p: Pair) {
 // Build the named self_transfer case from the constructor using public
 // methods only. The SMT witness itself promises no deployment history.
 fn delegated_boundary(p: Pair) {
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
     p.expect("burn", (owner, ISSUE - 12), ());
     p.expect("approve", (owner, op, 7i128, 80u32), ());
     p.grant(Some((7, 80, 4)));
@@ -403,9 +399,9 @@ fn delegated_boundary(p: Pair) {
 }
 
 fn delegated(p: Pair) {
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
-    let dest = Address::generate(&p.rust.env);
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
+    let dest = Address::generate(&p.cpu.env);
     p.expect("allowance", (owner, op), 0i128);
     p.expect("transfer_from", (op, owner, &dest, 0i128), ());
     p.expect("burn_from", (op, owner, 0i128), ());
@@ -456,9 +452,9 @@ fn delegated(p: Pair) {
 }
 
 fn allowance_projections(p: Pair) {
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
-    let other = Address::generate(&p.rust.env);
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
+    let other = Address::generate(&p.cpu.env);
 
     // Distinct records with the same two addresses in opposite positions,
     // and absent entries sharing exactly one field with a live key.
@@ -499,9 +495,9 @@ fn stored_fields(e: &Env, amount: Option<Val>, deadline: Option<Val>) -> Map<Val
 }
 
 fn sparse_allowance(p: Pair) {
-    let e = &p.rust.env;
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
+    let e = &p.cpu.env;
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
     let amount = (1i128 << 111) + 23;
     // SDK 30 sparse unpacking selects symbols by name, even with unknown
     // fields before, between and after the required fields in wire order.
@@ -524,9 +520,9 @@ fn sparse_allowance(p: Pair) {
 }
 
 fn malformed_allowance(p: Pair) {
-    let e = &p.rust.env;
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
+    let e = &p.cpu.env;
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
     let amount = Some(71i128.into_val(e));
     let live = Some(190u32.into_val(e));
     let past = Some(99u32.into_val(e));
@@ -592,9 +588,9 @@ fn malformed_allowance(p: Pair) {
 }
 
 fn failures(p: Pair) {
-    let owner = &p.rust.owner;
-    let op = &p.rust.spender;
-    let max = p.rust.env.ledger().max_live_until_ledger();
+    let owner = &p.cpu.owner;
+    let op = &p.cpu.spender;
+    let max = p.cpu.env.ledger().max_live_until_ledger();
     p.reject("approve", (owner, op, 1i128, 99u32), 102);
     p.reject("approve", (owner, op, 0i128, max + 1), 102);
     p.reject("approve", (owner, op, -1i128, max + 1), 103);
@@ -609,10 +605,10 @@ fn failures(p: Pair) {
     p.grant(Some((ISSUE + 1, max, max - 100)));
     p.balance_ttl(19_999);
 
-    for host in [&p.rust, &p.rattle] {
+    for host in [&p.cpu, &p.memory] {
         host.env.set_auths(&[]);
     }
-    let e = &p.rust.env;
+    let e = &p.cpu.env;
     for (name, args) in [
         ("approve", (owner, op, 1i128, 150u32).into_val(e)),
         ("transfer", (owner, op, 1i128).into_val(e)),
@@ -633,7 +629,7 @@ fn failures(p: Pair) {
 
     // Seed otherwise unreachable states only for the two defensive errors.
     // A failed credit must undo both the debit and the delegated spend.
-    for host in [&p.rust, &p.rattle] {
+    for host in [&p.cpu, &p.memory] {
         let e = &host.env;
         e.mock_all_auths();
         e.as_contract(&host.id, || {
@@ -647,7 +643,7 @@ fn failures(p: Pair) {
     p.expect("balance", (owner,), ISSUE);
     p.expect("balance", (op,), i128::MAX);
     p.expect("allowance", (owner, op), ISSUE + 1);
-    for host in [&p.rust, &p.rattle] {
+    for host in [&p.cpu, &p.memory] {
         host.env.as_contract(&host.id, || {
             host.env
                 .storage()
@@ -661,19 +657,19 @@ fn failures(p: Pair) {
 }
 
 #[test]
-#[ignore = "set SEP41_ARTIFACTS to the directory containing both optimized contracts"]
-fn openzeppelin_base_and_rattle_match_on_the_soroban_host() {
+#[ignore = "set SEP41_ARTIFACTS to the directory containing both verified Wasm files"]
+fn both_compilation_modes_preserve_sep41_semantics_on_the_soroban_host() {
     let dir = PathBuf::from(std::env::var_os("SEP41_ARTIFACTS").expect("set SEP41_ARTIFACTS"));
-    let rust = std::fs::read(dir.join("rust/sep41_oz.wasm")).unwrap();
-    let rattle = std::fs::read(dir.join("rattle.wasm")).unwrap();
-    direct(Pair::new(&rust, &rattle));
-    metadata::projections(Pair::new(&rust, &rattle));
-    wide::routes(Pair::new(&rust, &rattle));
-    wide::spending(Pair::new(&rust, &rattle));
-    delegated_boundary(Pair::at(&rust, &rattle, 80));
-    delegated(Pair::new(&rust, &rattle));
-    failures(Pair::new(&rust, &rattle));
-    allowance_projections(Pair::new(&rust, &rattle));
-    sparse_allowance(Pair::new(&rust, &rattle));
-    malformed_allowance(Pair::new(&rust, &rattle));
+    let cpu = std::fs::read(dir.join("cpu.wasm")).unwrap();
+    let memory = std::fs::read(dir.join("memory.wasm")).unwrap();
+    direct(Pair::new(&cpu, &memory));
+    metadata::projections(Pair::new(&cpu, &memory));
+    wide::routes(Pair::new(&cpu, &memory));
+    wide::spending(Pair::new(&cpu, &memory));
+    delegated_boundary(Pair::at(&cpu, &memory, 80));
+    delegated(Pair::new(&cpu, &memory));
+    failures(Pair::new(&cpu, &memory));
+    allowance_projections(Pair::new(&cpu, &memory));
+    sparse_allowance(Pair::new(&cpu, &memory));
+    malformed_allowance(Pair::new(&cpu, &memory));
 }

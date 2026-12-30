@@ -1,4 +1,4 @@
-//! Lifecycle calls for all fourteen exports of the paired factory. Deployment,
+//! Lifecycle calls for all fourteen exports of the factory fixture. Deployment,
 //! tag resolution, persistence, and replacement are opaque host operations.
 use super::*;
 
@@ -221,7 +221,7 @@ fn subscribe(bytes: &[u8], separate_owner: bool, tuple: bool) -> Claim {
 #[test]
 fn an_external_reference_can_have_a_different_owner_from_the_deployer() {
     subscribe(&artifact(SOURCE), false, false).prove("factory.subscribe");
-    // In the paired guest the two addresses are deliberately identical.
+    // In the Rattle fixture the two addresses are deliberately identical.
     // Keep them independent here so interchanging them would be visible.
     let separate = SOURCE
         .replace(

@@ -1,7 +1,8 @@
 //! Seed the input entries from the host. No setter in the guest can
 //! supply the type of a required or lazily defaulted read during discovery.
-#[path = "inferred_get/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/inferred_get/guest.rs"));
+}
 
 use guest::{Directory, DirectoryClient};
 use rattle_soroban::compile_unverified;
@@ -13,7 +14,7 @@ use soroban_sdk::{
 
 #[test]
 fn lazy_collection_defaults_and_required_owner_match_the_native_sdk() {
-    let source = concat!("#![no_std]\n", include_str!("inferred_get/guest.rs"));
+    let source = include_str!("inferred_get/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

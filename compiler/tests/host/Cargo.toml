@@ -6,7 +6,6 @@ publish = false
 
 # Keep SDK test utilities out of the compiler and its distribution.
 [workspace]
-members = ["guest/*", "support/delegate"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -14,70 +13,35 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 soroban-sdk = "=30.1.0"
 
 [features]
-openzeppelin = []
 upgrades = []
-parity = []
-stellar-examples = ["parity"]
-conversion-methods = ["parity"]
-integer-methods = ["parity"]
-sdk-projects = ["parity"]
-ark-example = []
-
-[[test]]
-name = "sdk-workspace"
-path = "../parity/stellar/workspace/host.rs"
-required-features = ["sdk-projects"]
-
-[[test]]
-name = "ark-example"
-path = "../parity/stellar/ark/host.rs"
-required-features = ["ark-example"]
-
-[[test]]
-name = "parity"
-path = "../parity/tests/main.rs"
-required-features = ["parity"]
-
-[[test]]
-name = "upload"
-path = "../parity/resources/upload.rs"
-required-features = ["parity"]
 
 [build-dependencies]
 proc-macro2.workspace = true
+
+# The editor refreshes guest rustdoc from the same pinned SDK. Keep the
+# host's test utilities out of the interface visible to Wasm contracts.
+[target.'cfg(target_family = "wasm")'.dependencies]
+soroban-sdk = { workspace = true, features = ["alloc", "hazmat-address", "hazmat-crypto"] }
 
 [dev-dependencies]
 ark-bn254 = "=0.5.0"
 ark-ec = "=0.5.0"
 ark-serialize = "=0.5.0"
 num-bigint = "0.4"
-prettyplease = "0.2"
-proc-macro2 = "1"
-serde_json = "1"
-syn = { version = "2", features = ["full", "visit"] }
 ed25519-dalek = "=2.2.0"
 k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa"] }
 ml-dsa = { version = "=0.1.3", default-features = false }
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
 rattle-soroban = { path = "../.." }
-soroban-sdk = { workspace = true, features = ["testutils"] }
 soroban-spec = "=30.1.0"
 wasmparser = { version = "=0.240.0", default-features = false, features = ["std"] }
 soroban-poseidon = "=30.0.0"
 soroban-env-host = "=30.0.1"
 soroban-env-common = "=30.0.1"
 
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+
 [profile.dev]
 debug = false
 incremental = false
-
-# Match Soroban's release profile, including checked arithmetic.
-[profile.release]
-opt-level = "z"
-overflow-checks = true
-debug = 0
-strip = "symbols"
-panic = "abort"
-codegen-units = 1
-lto = true
-debug-assertions = false

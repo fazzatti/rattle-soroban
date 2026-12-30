@@ -203,7 +203,7 @@ fn tuple_scalar_replacement_writes_only_after_the_last_field_is_ready() {
     }
 }
 
-// Slice just this entry and its two private helpers from the paired
+// Slice just this entry and its two private helpers from the Rattle
 // guest. All three input words, including the ABI tags, remain free.
 #[test]
 fn a_two_owner_shift_is_atomic_even_on_a_helper_residual() {

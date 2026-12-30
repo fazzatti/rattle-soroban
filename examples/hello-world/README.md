@@ -1,26 +1,24 @@
-# Hello World
+# Hello world
 
-[`hello.rt`](hello.rt) returns the exact string `Hello, World!`. Its `reads {}` rule disallows storage reads. It declares no writes or events.
+[`hello.rt`](hello.rt) returns `"Hello, World!"`. Its `reads {}` rule
+rejects any storage access in the method.
 
-## Verify locally
+## Build and verify
 
-Follow the [requirements](../README.md#requirements) and run these commands from the repository root.
-
-```sh
-cd examples/hello-world
-make build
-```
-
-Expect `All functions verified.` and `out/hello.wasm`. Run `make inspect` with Stellar CLI to see the public signature.
-
-## Deploy and invoke
-
-Follow the [Testnet setup](../README.md#deploy-to-testnet) first. Stay in `examples/hello-world/`.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-make deploy
-make verify-deployed
-make hello
+work=$(mktemp -d)
+rattle-soroban build hello.rt --smt-dir "$work/hello" -o "$work/hello.wasm"
+rattle-soroban verify "$work/hello/spec.json" "$work/hello.wasm"
 ```
 
-`make hello` submits a Testnet transaction with the `rattle-hello` identity. The [invocation script](testnet.sh) checks the response and prints `Hello, World!`. Run it again to use the same contract ID.
+## Deploy to Testnet
+
+Follow the [Testnet setup](../README.md#deploy-to-testnet) first.
+
+```sh
+id=$(bash deploy.sh alice)
+stellar contract invoke --network testnet --source alice --id "$id" --send=no -- hello
+```

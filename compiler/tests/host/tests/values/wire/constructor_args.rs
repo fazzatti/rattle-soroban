@@ -1,7 +1,11 @@
 //! Exercise the SDK's full ConstructorArgs tuple using real deployments.
 #[allow(unused_attributes, clippy::too_many_arguments)]
-#[path = "constructor_thirteen.rs"]
-mod native;
+mod native {
+    include!(concat!(
+        env!("OUT_DIR"),
+        "/values/wire/constructor_thirteen.rs"
+    ));
+}
 
 use native::QuarterClient;
 use soroban_sdk::{testutils::EnvTestConfig, Address, BytesN, ConstructorArgs, Env, Vec};
@@ -39,10 +43,7 @@ fn exercise(e: &Env, factory: &Address, code: &BytesN<32>, compiler: &str) {
 
 #[test]
 fn literal_and_bound_thirteen_field_tuples_deploy_the_expected_schedule() {
-    for (compiler, wasm) in super::independent_guests(
-        include_str!("constructor_thirteen.rs"),
-        "RATTLE_CONSTRUCTOR_THIRTEEN_WASM",
-    ) {
+    for (compiler, wasm) in super::emitted_guests(include_str!("constructor_thirteen.rt")) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });

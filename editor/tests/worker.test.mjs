@@ -107,13 +107,15 @@ test('the installed front end reads the full contract corpus without running pro
     }
   }
   assert.ok(count >= 143);
-  // Only the CLI may open the Wasm next to this source. The worker must
-  // identify the exact macro and offer the explicit verification command.
-  assert.deepEqual(diagnostics, [['compiler/tests/parity', 'files/contract.rt', {
+  // Only the CLI may open the Wasm next to these sources. Pin the macro
+  // location and the suggested action for the caller and the implementation.
+  const needsFile = (name, line) => ['compiler/tests/parity', `files/${name}.rt`, {
     severity: 3, source: 'Rattle',
-    range: { start: { line: 5, character: 17 }, end: { line: 5, character: 31 } },
+    range: { start: { line, character: 17 }, end: { line, character: 31 } },
     message: 'Live checking needs the Wasm file referenced by contractimport!. Save the file and run Verify Current Contract.',
-  }]]);
+  }];
+  diagnostics.sort((a, b) => a[1].localeCompare(b[1]));
+  assert.deepEqual(diagnostics, [needsFile('contract', 5), needsFile('desk', 6)]);
 });
 
 test('the large RWA contract remains navigable after an incomplete edit', async t => {

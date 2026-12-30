@@ -1,9 +1,9 @@
 //! Exercise constructor failures through the Soroban create operation.
-//! Run these scenarios against independent Rust guests and again against
-//! the original OpenZeppelin binaries. Neither guest wraps the other.
-use super::bytes;
+//! Reject invalid inputs without changing the ledger. A corrected retry
+//! at the same preimage must create the contract with one authorization.
+use super::{COLLECTIBLE, RWA, VAULT};
 use soroban_sdk::{
-    testutils::{Address as _, EnvTestConfig, Ledger, Snapshot},
+    testutils::{Address as _, EnvTestConfig, Ledger},
     xdr::{
         ContractExecutable, ContractIdPreimage, ContractIdPreimageFromAddress,
         CreateContractArgsV2, Hash, HostFunction, ScErrorCode, ScErrorType, ScVal,
@@ -24,7 +24,7 @@ fn setup() -> Env {
 // A direct host call exposes the returned error without converting a
 // rejected constructor into a Rust panic. Keep the upload outside the
 // snapshot so failure has to preserve the already uploaded code, too.
-fn retry(e: &Env, guest: &[u8], args: Vec<Val>, corrected: Vec<Val>) -> (Snapshot, ScVal) {
+fn retry(e: &Env, guest: &[u8], args: Vec<Val>, corrected: Vec<Val>) {
     let hash = Hash(e.deployer().upload_contract_wasm(guest).into());
     let before = e.to_snapshot();
     let arguments: std::vec::Vec<ScVal> = args.iter().map(|v| v.into_val(e)).collect();
@@ -63,57 +63,34 @@ fn retry(e: &Env, guest: &[u8], args: Vec<Val>, corrected: Vec<Val>) -> (Snapsho
         .invoke_function(HostFunction::CreateContractV2(control.clone()))
         .unwrap();
     assert!(matches!(created, ScVal::Address(_)));
-    let mut after = e.to_snapshot();
+    let after = e.to_snapshot();
     let mut approvals = 0;
-    for auths in &mut after.auth.0[before.auth.0.len()..] {
+    for auths in &after.auth.0[before.auth.0.len()..] {
         for (_, invocation) in auths {
-            if let SorobanAuthorizedFunction::CreateContractV2HostFn(ref mut input) =
+            if let SorobanAuthorizedFunction::CreateContractV2HostFn(ref input) =
                 invocation.function
             {
                 assert!(*input == request || *input == control);
                 if *input == control {
                     approvals += 1;
                 }
-                input.executable = ContractExecutable::Wasm(Hash([0; 32]));
             }
         }
     }
     assert_eq!(approvals, 1, "missing create authorization for the retry");
-    (after, created)
 }
 
 #[track_caller]
-fn compare_rejections(name: &str, arguments: impl Fn(&Env) -> (Vec<Val>, Vec<Val>)) {
-    let [rust, rattle] = bytes(name);
-    assert_ne!(rust, rattle);
-    let (a, b) = (setup(), setup());
-    let ((left, valid), (right, counterpart)) = (arguments(&a), arguments(&b));
-    assert_ne!(left, valid, "a retry needs corrected inputs");
-    assert_eq!(
-        ScVal::from(&valid),
-        ScVal::from(&counterpart),
-        "control inputs"
-    );
-    assert_eq!(
-        ScVal::from(&left),
-        ScVal::from(&right),
-        "constructor inputs"
-    );
-    assert_eq!(
-        a.to_ledger_snapshot(),
-        b.to_ledger_snapshot(),
-        "initial state"
-    );
-    let (rejected, expected) = retry(&a, &rust, left, valid);
-    let (candidate, created) = retry(&b, &rattle, right, counterpart);
-    assert_eq!(created, expected);
-    assert_eq!(rejected.auth, candidate.auth, "constructor authorization");
-    assert_eq!(rejected.events, candidate.events, "constructor events");
+fn check_rejection(guest: &[u8], arguments: impl FnOnce(&Env) -> (Vec<Val>, Vec<Val>)) {
+    let env = setup();
+    let (invalid, valid) = arguments(&env);
+    assert_ne!(invalid, valid, "a retry needs corrected inputs");
+    retry(&env, guest, invalid, valid);
 }
 
 #[test]
 fn a_vault_cannot_be_created_with_eleven_decimal_places_of_offset() {
-    compare_rejections("vault", |e| {
+    check_rejection(&VAULT, |e| {
         let asset = e
             .register_stellar_asset_contract_v2(Address::generate(e))
             .address();
@@ -132,7 +109,7 @@ fn a_vault_cannot_be_created_with_eleven_decimal_places_of_offset() {
 
 #[test]
 fn a_vault_cannot_be_created_with_a_missing_underlying_contract() {
-    compare_rejections("vault", |e| {
+    check_rejection(&VAULT, |e| {
         let asset = e
             .register_stellar_asset_contract_v2(Address::generate(e))
             .address();
@@ -151,7 +128,7 @@ fn a_vault_cannot_be_created_with_a_missing_underlying_contract() {
 
 #[test]
 fn a_collection_rejects_a_uri_over_two_hundred_bytes() {
-    compare_rejections("collectible", |e| {
+    check_rejection(&COLLECTIBLE, |e| {
         let args: Vec<Val> = (
             Text::from_str(e, &"a".repeat(201)),
             Text::from_str(e, "Collection"),
@@ -167,7 +144,7 @@ fn a_collection_rejects_a_uri_over_two_hundred_bytes() {
 
 #[test]
 fn a_collection_checks_the_name_in_utf8_bytes() {
-    compare_rejections("collectible", |e| {
+    check_rejection(&COLLECTIBLE, |e| {
         let args: Vec<Val> = (
             Text::from_str(e, "art:"),
             Text::from_str(e, &"é".repeat(21)),
@@ -183,7 +160,7 @@ fn a_collection_checks_the_name_in_utf8_bytes() {
 
 #[test]
 fn a_collection_rejects_an_eleven_byte_symbol() {
-    compare_rejections("collectible", |e| {
+    check_rejection(&COLLECTIBLE, |e| {
         let args: Vec<Val> = (
             Text::from_str(e, "art:"),
             Text::from_str(e, "Collection"),
@@ -199,7 +176,7 @@ fn a_collection_rejects_an_eleven_byte_symbol() {
 
 #[test]
 fn an_issuer_cannot_be_created_without_its_identity_verifier() {
-    compare_rejections("rwa", |e| {
+    check_rejection(&RWA, |e| {
         let args: Vec<Val> = (
             Text::from_str(e, "Units"),
             Text::from_str(e, "UNT"),

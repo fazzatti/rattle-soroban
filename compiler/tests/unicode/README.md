@@ -35,8 +35,7 @@ Stellar account.
 
 This is an exhaustive finite comparison for these functions. See the
 [solver checks](../compiler_proofs/) for scalar, encoding and buffer
-properties over arbitrary input words. The [paired SDK runs](../parity/alphabet/)
-also exercise malformed input handling and budgeted execution.
+properties over arbitrary input words. See the [alphabet fixture](../parity/alphabet/contract.rt).
 
 ## Guest data layout
 
@@ -85,4 +84,4 @@ SDK_TOOLCHAIN=1.96.0 make test-unicode
 
 The final command rebuilds the lookup with the new files embedded. Review
 the packed table limits, sizes and longest pages with the generated
-changes and paired guest results before release.
+changes before release.

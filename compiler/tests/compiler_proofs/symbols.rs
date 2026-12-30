@@ -214,7 +214,7 @@ fn shifting_the_lowercase_alphabet_changes_an_immediate_symbol() {
     assert!(name.iter().any(u8::is_ascii_lowercase));
 }
 
-// Exercise the complete public entry in the paired guest, including the
+// Exercise the complete public entry in the Rattle fixture, including the
 // input validator, the caller of the runtime encoder and the tuple writer.
 // Pin the imports of the entire module. Only five may occur in this export.
 const APPROVAL: &str = "approval_tag";
@@ -319,7 +319,7 @@ fn approval(bytes: &[u8]) -> Approval {
     let copying = Bool::and(&[inspect.clone(), length.not()]);
     let creating = Bool::and(&[copying.clone(), copy.not()]);
     // Check even a hypothetical successful object response. The real
-    // protocol rejects the '-' in BAD, as exercised by the paired hosts.
+    // protocol rejects the '-' in BAD.
     let packing = Bool::or(&[
         Bool::and(&[ready, malformed.not()]),
         Bool::and(&[creating.clone(), create.not()]),

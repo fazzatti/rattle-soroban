@@ -117,7 +117,7 @@ fn memory_artifact(source: &str) -> Vec<u8> {
     bytes
 }
 
-// Pin the complete import table shared by proofs of the paired extensions guest.
+// Pin the complete import table shared by proofs of the extensions fixture.
 fn extensions_module(bytes: &[u8]) -> Module<'_> {
     Module::with_imports(
         bytes,

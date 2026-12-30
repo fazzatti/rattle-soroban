@@ -396,7 +396,7 @@ fn schema_getters_preserve_cargo_library_names_across_renamed_dependencies() {
 #[test]
 fn schema_getters_preserve_explicit_names_and_do_not_guess_for_single_sources() {
     let c = Case::new();
-    let src = include_str!("../parity/schemas/lib.rs");
+    let src = &*crate::plain(include_str!("../parity/schemas/contract.rt"));
     project(&c.0, "reference-schemas", src);
     run(&c, &[], true);
     let text = fs::read_to_string(c.0.join("rattle/reference-schemas.rt")).unwrap();

@@ -1,4 +1,4 @@
-//! Check all three selected Bytes handles in the paired routing guest.
+//! Check all three selected Bytes handles in the routing fixture.
 //! Host object identity need not reflect the order of byte contents.
 use super::*;
 use ledger::mismatch;

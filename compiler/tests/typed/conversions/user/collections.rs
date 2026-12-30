@@ -24,11 +24,11 @@ fn guest(body: &str) -> String {
     format!("{ITEM} #[contract] struct C; #[contractimpl] impl C {{ {body} }}")
 }
 
-const GENERIC_CODECS: &str = include_str!("../../../host/tests/values/wire/generic_codecs.rs");
+const GENERIC_CODECS: &str = include_str!("../../../host/tests/values/wire/generic_codecs.rt");
 
 fn generic_declarations() -> &'static str {
     GENERIC_CODECS
-        .strip_prefix("#![no_std]")
+        .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
         .unwrap()
         .split_once("#[contract]")
         .unwrap()

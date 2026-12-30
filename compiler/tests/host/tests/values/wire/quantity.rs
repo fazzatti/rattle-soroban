@@ -4,7 +4,7 @@ use soroban_sdk::{contractclient, testutils::EnvTestConfig, xdr::ToXdr, Bytes, E
 
 const SOURCE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../examples/quantity/lib.rs"
+    "/../../../examples/quantity/quantity.rt"
 ));
 
 #[allow(dead_code)]
@@ -21,7 +21,7 @@ trait StockRoom {
 
 #[test]
 fn handwritten_quantity_conversions_keep_one_u32_on_the_wire() {
-    for (compiler, wasm) in super::independent_guests(SOURCE, "RATTLE_QUANTITY_WASM") {
+    for (compiler, wasm) in super::emitted_guests(SOURCE) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
@@ -112,10 +112,45 @@ trait Inventory {
 }
 
 #[test]
+fn scan_accepts_empty_and_full_containers_and_rejects_the_next_item() {
+    use soroban_sdk::{Map, Vec};
+    for (compiler, wasm) in super::emitted_guests(SOURCE) {
+        let e = Env::new_with_config(EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        });
+        let id = e.register(wasm.as_slice(), ());
+        let stock = InventoryClient::new(&e, &id);
+        let mut row = Vec::<u32>::new(&e);
+        let mut bins = Map::<u32, u32>::new(&e);
+        let (empty_row, empty_bins) = (row.to_val(), bins.to_val());
+        for key in 0..64 {
+            row.push_back(1);
+            bins.set(key, 2);
+        }
+        let (full_row, full_bins) = (row.to_val(), bins.to_val());
+        row.push_back(1);
+        bins.set(64, 2);
+        for strict in [false, true] {
+            for (items, tiers, expected) in [
+                (empty_row, empty_bins, (0, 0, 0)),
+                (full_row, empty_bins, (64, 0, 0)),
+                (empty_row, full_bins, (0, 128, 0)),
+                (full_row, full_bins, (64, 128, 0)),
+            ] {
+                assert_eq!(stock.scan(&items, &tiers, &strict), expected, "{compiler}");
+            }
+            assert!(stock.try_scan(&row.to_val(), &empty_bins, &strict).is_err());
+            assert!(stock.try_scan(&empty_row, &bins.to_val(), &strict).is_err());
+            assert!(stock.try_scan(&empty_bins, &empty_row, &strict).is_err());
+        }
+    }
+}
+
+#[test]
 fn private_members_are_encoded_once_and_checked_only_when_consumed() {
     use soroban_sdk::{map, vec};
 
-    for (compiler, wasm) in super::independent_guests(SOURCE, "RATTLE_QUANTITY_WASM") {
+    for (compiler, wasm) in super::emitted_guests(SOURCE) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
@@ -183,7 +218,7 @@ fn private_members_are_encoded_once_and_checked_only_when_consumed() {
 #[test]
 fn nested_inventory_retains_sentinels_and_checks_only_requested_layers() {
     use soroban_sdk::{map, vec, xdr::ScErrorCode, Error, Map, Vec};
-    for (compiler, wasm) in super::independent_guests(SOURCE, "RATTLE_QUANTITY_WASM") {
+    for (compiler, wasm) in super::emitted_guests(SOURCE) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });

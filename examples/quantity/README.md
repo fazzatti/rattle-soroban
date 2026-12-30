@@ -1,35 +1,26 @@
 # Stock room quantities
 
 A stock room holds up to 10,000 units. Its existing ledger entry is a
-plain `u32`. The [contract](lib.rs) keeps that format and checks the
+plain `u32`. The [contract](quantity.rt) keeps that format and checks the
 capacity whenever it converts between an SDK `Val` and its private
 `Quantity(u32)`. No migration or public contract type is needed.
 
-## Run locally
+## Build and verify
 
-From the repository root, follow the [compiler prerequisites](../../compiler/README.md#build-the-compiler)
-and use the [SDK test toolchain](../../compiler/tests/README.md). To run
-just the Rattle guest on the local Soroban host, use
-
-```sh
-RUSTUP_TOOLCHAIN=1.96.0 cargo test --locked --manifest-path compiler/tests/host/Cargo.toml --test values -- wire::quantity::
-```
-
-To compare the same file against optimized Rust Wasm, install Stellar CLI
-and run the host suite with its independent builds enabled.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-RUSTUP_TOOLCHAIN=1.96.0 RATTLE_STORAGE_ORDER=1 make test-host
+work=$(mktemp -d)
+rattle-soroban build quantity.rt --smt-dir "$work/quantity" -o "$work/quantity.wasm"
+rattle-soroban verify "$work/quantity/spec.json" "$work/quantity.wasm"
 ```
 
-The [runner](../../compiler/tests/host.sh) builds a temporary Rust
-package with SDK 30.1.0 and `stellar contract build --locked --optimize=true`.
-The [test](../../compiler/tests/host/tests/values/wire/quantity.rs) also
-compiles `lib.rs` directly with Rattle's `compile_unverified`. The
-`wire::quantity` tests compare storage, serialized collections and
-individual lookups against the same expected values in each guest.
-Both commands run locally. Neither submits a transaction or proves the
-contract. This example has no authorization checks.
+The `get` rule relates the returned quantity to the stored entry. A
+successful `add` must stay within capacity. The rules for `checked_read`
+and `pick` identify the ticket written on success. This example has no
+authorization policy. The [host tests](../../compiler/tests/host/tests/values/wire/quantity.rs)
+exercise malformed entries and the conversion paths.
 
 ## What to expect
 

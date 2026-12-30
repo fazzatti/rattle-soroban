@@ -6,7 +6,7 @@ use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
 #[test]
 fn the_same_generic_helper_uses_each_traits_concrete_policy() {
     let source = include_str!("../../parity/dispatch/contract.rt");
-    let reference = include_str!("../../parity/dispatch/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/dispatch/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
@@ -316,7 +316,7 @@ fn contract_and_value_implementations_are_independent_of_declaration_order() {
 #[test]
 fn projections_use_the_instantiated_owner_and_do_not_enter_the_wire_spec() {
     let source = include_str!("../../parity/slots/contract.rt");
-    let reference = include_str!("../../parity/slots/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/slots/contract.rt"));
     model(
         source
             .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")

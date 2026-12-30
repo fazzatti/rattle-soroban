@@ -1,5 +1,5 @@
 // Package unmodified Rust source for Go to Definition. The lockfile used by
-// the parity contracts controls both the version and the archive checksum.
+// the host tests controls both the version and the archive checksum.
 // Only the extension build can download a crate. The editor reads local data.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const lock = readFileSync(new URL('../../compiler/tests/parity/Cargo.lock', import.meta.url), 'utf8');
+const lock = readFileSync(new URL('../../compiler/tests/host/Cargo.lock', import.meta.url), 'utf8');
 const reference = JSON.parse(readFileSync(new URL('../server/src/sdk.json', import.meta.url), 'utf8'));
 
 function pinned(name) {

@@ -1,21 +1,19 @@
-//! Run one example as a native contract, as direct Wasm and, under
-//! RATTLE_STORAGE_ORDER, as an independently optimized Rust guest.
-#[path = "../../../../../examples/roster/lib.rs"]
-mod guest;
+//! Check ticket lookup and XDR encoding through the SDK client.
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/roster.rs"));
+}
 use guest::{Roster, RosterClient};
 use soroban_sdk::{testutils::EnvTestConfig, xdr::ToXdr, BytesN, Env, Vec};
 
 #[test]
 fn private_borrow_keys_preserve_search_order_rejections_and_operand_counts() {
-    let source = include_str!("../../../../../examples/roster/lib.rs");
-    let module = rattle_soroban::compile_unverified(source).unwrap();
+    let source = include_str!("../../../../../examples/roster/roster.rt");
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
     });
-    let rust = e.register(Roster, ());
-    let a = RosterClient::new(&e, &rust);
-    let optimized = std::env::var_os("RATTLE_ROSTER_WASM").map(|file| std::fs::read(file).unwrap());
-    for wasm in std::iter::once(module.wasm).chain(optimized) {
+    let native = e.register(Roster, ());
+    let a = RosterClient::new(&e, &native);
+    for (_, wasm) in super::wire::emitted_guests(source) {
         let direct = e.register(wasm.as_slice(), ());
         let b = RosterClient::new(&e, &direct);
         for values in [&[][..], &[3][..], &[1, 3, 3, 8, u32::MAX][..]] {

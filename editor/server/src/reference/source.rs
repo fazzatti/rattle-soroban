@@ -94,6 +94,34 @@ impl Names {
 }
 
 impl Document {
+    // Describe the path the author used without guessing a field type or
+    // reading the imported Wasm. Only a direct import identifies the record.
+    fn imported_field(&self, i: usize) -> Option<String> {
+        let s = &self.src;
+        let owner = if i > 0 && s.word(i - 1) == "." && s.word(i + 1) != "(" {
+            self.receiver(i - 1)?.ty
+        } else if s.word(i + 1) == ":" && s.word(i + 2) != ":" {
+            let open = s.parent(i).filter(|&open| s.word(open) == "{")?;
+            s.word(open.checked_sub(1)?).to_owned()
+        } else {
+            return None;
+        };
+        let paths = self.index.sources.paths.get(&owner)?;
+        let module = paths.iter().find_map(|&(start, _)| {
+            let module = s.word(start + 1);
+            (s.word(start) == "use"
+                && s.word(start + 2) == ":"
+                && s.word(start + 3) == ":"
+                && s.word(start + 4) == owner
+                && crate::diagnostics::import_site(s, module).is_some())
+            .then_some(module)
+        })?;
+        Some(markdown(
+            &format!("{owner}.{}", s.word(i)),
+            &format!("The source uses this field on `{module}::{owner}`. Run Verify Current Contract to check it against the imported Wasm."),
+        ))
+    }
+
     pub(super) fn source_reference(&self, i: usize) -> Option<String> {
         let s = &self.src;
         let name = s.word(i);
@@ -116,6 +144,9 @@ impl Document {
             return Some(paths.join("\n\n"));
         }
         if names.imported_contract {
+            if let Some(description) = self.imported_field(i) {
+                return Some(description);
+            }
             if name == "WASM" {
                 return Some(markdown(
                     "const WASM: &[u8]",

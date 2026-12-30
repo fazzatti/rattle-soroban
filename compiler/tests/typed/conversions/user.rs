@@ -126,7 +126,7 @@ fn a_nonzero_sized_sdk_error_survives_the_private_return() {
 
 #[test]
 fn the_shared_quantity_source_keeps_local_types_out_of_the_public_exports() {
-    let source = include_str!("../../../../examples/quantity/lib.rs");
+    let source = include_str!("../../../../examples/quantity/quantity.rt");
     let module = compile_unverified(source).unwrap();
     let info = inspect_sdk_wasm(&module.wasm).unwrap();
     assert!(info.functions.len() >= 7);
@@ -190,7 +190,7 @@ fn the_blanket_chain_is_directional_and_generated_implementations_are_private() 
 
 #[test]
 fn nested_guest_fields_and_invocation_error_conversions_are_in_the_compiler_suite() {
-    let source = include_str!("../../host/tests/values/wire/private_inputs.rs");
+    let source = include_str!("../../host/tests/values/wire/private_inputs.rt");
     let module = compile_unverified(source).unwrap();
     let info = inspect_sdk_wasm(&module.wasm).unwrap();
     assert_eq!(info.functions.len(), 15);
@@ -388,7 +388,7 @@ fn every_private_input_export_infers_its_own_storage_and_conversion_types() {
     // Compiling each export alone also collects independent diagnostics
     // when a full guest would stop at the first invalid body.
     let file = syn::parse_file(include_str!(
-        "../../host/tests/values/wire/private_inputs.rs"
+        "../../host/tests/values/wire/private_inputs.rt"
     ))
     .unwrap();
     let contract = file

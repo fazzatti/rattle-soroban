@@ -1,0 +1,29 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Error};
+
+#[contract]
+pub struct Responder;
+
+#[contractimpl]
+impl Responder {
+    pub fn mix(first: u32, later: u32) -> u32 {
+        first + later
+    }
+    pub fn maybe_digit(v: Option<u32>) -> Option<u32> {
+        v
+    }
+    pub fn small() -> u32 {
+        7
+    }
+    pub fn large() -> u32 {
+        42
+    }
+    pub fn other() -> bool {
+        false
+    }
+    pub fn reject() -> Result<u32, Error> {
+        Err(Error::from_contract_error(73))
+    }
+}

@@ -1,6 +1,5 @@
 //! Compare every value receiver in the pinned guest catalog against its
-//! existing SDK dot-call lowering. This is a codegen comparison. The catalog
-//! and the paired guests separately exercise the underlying SDK methods.
+//! existing SDK dot-call lowering. This checks generated code only.
 use super::qualified::compare;
 use crate::{contract, error, model, rejected};
 use rattle_soroban::compile_unverified;

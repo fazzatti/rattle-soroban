@@ -2,7 +2,7 @@
 //! not add event or private type entries to the public contract spec.
 use super::*;
 
-const SOURCE: &str = include_str!("../../host/tests/values/wire/extension_methods.rs");
+const SOURCE: &str = include_str!("../../host/tests/values/wire/extension_methods.rt");
 
 #[test]
 fn guest_methods_keep_the_public_surface_and_private_representation_separate() {

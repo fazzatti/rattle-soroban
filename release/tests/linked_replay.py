@@ -8,13 +8,13 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "compiler/tests/parity/resources"))
-import replay
+sys.path.insert(0, str(ROOT / "compiler/tests"))
+import replay_proofs as replay
 
 
 class LinkedReplay(unittest.TestCase):
     def test_recheck_the_original_roles_outcomes_and_endpoints(self):
-        manifest = ROOT / "examples/regulated-vault.toml"
+        manifest = ROOT / "regulated-vault.toml"
         with TemporaryDirectory() as temp:
             bundle = Path(temp) / "linked"
             shutil.copytree(self.source, bundle)

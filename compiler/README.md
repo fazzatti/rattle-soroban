@@ -127,8 +127,7 @@ stellar contract optimize --help
 | Debian 13, x86-64 under emulation | 1.95.0 | 4.13.3 and 4.15.4 | 27.0.0 and 30.1.0 |
 | macOS 27.0.1, Apple Silicon | 1.88.0 | 4.15.4 and 5.5.0 | 27.0.0 and 30.1.0 |
 
-These are tested combinations. The separate [Rust SDK comparison suite](tests/parity/)
-uses Rust 1.96.0 with `wasm32v1-none` and Stellar CLI 30.1.0.
+The [SDK host tests](tests/#stellar-sdk-host) use Rust 1.96.0.
 
 ### Build and verify
 
@@ -140,7 +139,7 @@ Keep both in the checkout. A plain `cargo build` skips prover setup.
 make compiler
 export PATH="$PWD/target/debug:$PWD/plugin:$PATH"
 rattle-soroban --version
-make -C examples/verified-counter build
+rattle-soroban build examples/verified-counter/counter.rt --smt-dir examples/verified-counter/out/proof -o examples/verified-counter/out/counter.wasm
 ```
 
 The last command should report `All functions verified.` Putting the
@@ -154,8 +153,7 @@ can keep small private records, collections and byte edits inside Wasm.
 The CPU plan favors fewer host calls. With `--optimize-for memory`, the
 compiler can delay the first 64 KiB page until a method or branch needs
 it. Some contracts can run entirely without that page. Short keys and
-checked map reads can then require more host calls. Compare the RPC
-instruction and memory counters for both builds on the same inputs.
+checked map reads can then require more host calls.
 
 ```sh
 mkdir -p target/token
@@ -171,7 +169,7 @@ the complete module. A different plan can produce the same bytes when
 no transformation applies. The optional flag applies only to typed
 Soroban builds. It leaves the SDK spec, stored values and entry points
 unchanged. See [storage and arithmetic](soroban.md#resource-objectives)
-and the [SEP-41 measurement instructions](../examples/sep41/README.md).
+and the [SEP-41 token](../examples/sep41/README.md).
 
 ### Create a package
 
@@ -249,42 +247,27 @@ again when rebuilding from source.
 Two additional commands work offline.
 
 - `rattle-soroban verify-linked manifest.toml [--verbose] [--smt-dir new-directory]`
-  rebuilds the pinned [vault scenario](../examples/regulated-vault.toml).
+  rebuilds the pinned [vault scenario](../regulated-vault.toml).
 - `rattle-soroban replay-case file.rt case.json [--optimize-for cpu|memory] [--host-test new.rs]`
   reproduces a violation and optionally emits an SDK test for a
   self-contained scalar case. Try the [review exercise](../examples/proof-review/).
 
 ### Build an existing Rust SDK project
 
-Use `build-sdk` from this checkout to keep an ordinary Rust SDK crate intact.
-The [five-lap demo](../examples/pace/) compares two real Cargo feature
-selections with one separately proved implementation. A [multi-package
-workspace](tests/parity/#sdk-workspace-with-an-imported-contract) builds
-a dependency at the path expected by `contractimport!` before compiling
-the caller. Check the interface and bytes of both modules on upgrades.
-Use a **trusted** project. Cargo can run its build scripts and procedural
-macros, read project configuration and download dependencies. The compiler
-uses Stellar CLI 30.1.0, a Rust toolchain with `wasm32v1-none`, an existing
-`Cargo.lock` and the contract’s actual sources. In the repository root, with
-the local compiler on `PATH`, try the [Rust 2024 example](tests/parity/patterns/lib.rs).
+Run `build-sdk` in a trusted Soroban project with a `Cargo.lock`. Cargo
+can execute build scripts and procedural macros, read project configuration
+and download dependencies. Install Stellar CLI 30.1.0 and a Rust toolchain
+with `wasm32v1-none`. Run the following in your project directory.
 
 ```sh
 rustup toolchain install 1.96.0 --profile minimal --target wasm32v1-none
-RUSTUP_TOOLCHAIN=1.96.0 rattle-soroban build-sdk compiler/tests/parity/Cargo.toml --unverified --package reference-patterns
-rattle-soroban build compiler/tests/parity/patterns/contract.rt -o out/patterns.wasm
-rattle-soroban inspect-sdk out/patterns.wasm --expect-spec out/unverified/reference_patterns.wasm --verbose
+RUSTUP_TOOLCHAIN=1.96.0 rattle-soroban build-sdk Cargo.toml --unverified -o out/unverified/app.wasm
+rattle-soroban inspect-sdk out/unverified/app.wasm --verbose
 ```
 
-Expect seven functions and `Matching contractspecv0 entries.` The Rust
-contract uses guard retries, ranges and let chains. The second command that
-builds a guest checks the Rattle rules on the separate `.rt` implementation.
-The two artifacts have the same SDK declarations and can have different
-instructions. Only the `.rt` build has undergone those proofs.
-
-For a Rust project with third-party libraries, [the SDK dependency check](tests/parity/#rust-dependency-example)
-compares the complete bytes and runs the project in a metered host. Both
-example calls exceed the default CPU allowance. Check resource use as
-well as the specification before deploying a build.
+When `contractimport!` reads a local module, build that dependency at
+the expected path first. Inspect the public interface on both sides
+after changing a dependency. To prove rules, migrate the source to Rattle.
 
 | Input | Behavior |
 | --- | --- |
@@ -304,8 +287,8 @@ exported function names, arities and the contract specification. Comparison
 includes documentation, parameter names, field order, external type names
 and events. Entry order and byte-identical duplicate declarations do not
 matter. The check cannot determine whether two bodies use the same storage
-layout, charge the same fees, enforce authorization or return the same values.
-Test existing state and callers with [paired execution](tests/parity/).
+layout, enforce authorization or return the same values. Exercise existing
+state and callers with the [test host](tests/#stellar-sdk-host).
 Neither command deploys or modifies ledger state.
 
 `build` and `verify` never fall back to Cargo. To add rules, port the
@@ -361,8 +344,7 @@ A missing or ambiguous module, redirected file, `#[path]` override or
 unsupported configuration stops the plan before it writes anything.
 Migration never runs Cargo, build scripts or external procedural macros.
 
-For examples without a ledger, compare [the queue guest](tests/parity/ring/lib.rs)
-with its [annotated version](tests/parity/ring/contract.rt). The `reads {}`
+In the [queue example](tests/parity/ring/contract.rt), the `reads {}`
 rule excludes undeclared reads. For an example that also specifies the
 returned values, [typed slots](tests/parity/slots/contract.rt) require
 a saturating balance update and preservation of the old value. Run
@@ -397,7 +379,7 @@ must produce a counterexample with the original rules.
 | --- | --- |
 | A typed `u32` counter with a signer, published value or instance lifetime extension | Check the signer separately from the address in the storage key. Confirm the overflow or limit boundary, stored total and event payload. |
 | A record counter, default state or paused counter | Check initial field values, both updated fields, the condition on the pause reply, authorization and the order of published fields. A failed pause query can also stop the call. |
-| A direct projection, typed literal or branch returning a contract error | Verify the field or variant and the rejected branch. For example, the [Stellar checks](tests/parity/#compare-stellars-own-examples) require the odd-input rule on the even-number rejection example. |
+| A direct projection, typed literal or branch returning a contract error | Verify the field or variant and the rejected branch. Test the exact rejection at the boundary. |
 | A checked sum or a counter returning a contract error at a limit | `requires` states when local checks succeed. `traps_if` excludes success on the failure inputs. Test the precise error code on the host. |
 | A direct client call returning a `u32` | `calls` binds the target and ordered arguments. `result == response(0)` ties the return to the reply. Verify the callee separately. |
 | A lifetime extension or an authorized Wasm update | Check the key, storage class, thresholds or `BytesN<32>` argument. `modifies` and `uses` grant permissions. They do not guarantee the host extends a lifetime or installs code. |
@@ -415,21 +397,10 @@ independently whether the stored signer should hold that authority.
 To retain the verified Wasm, source model and per-method SMT queries,
 run `rattle-soroban build port/lib.rt --smt-dir out/proofs`.
 
-The [Stellar suite](tests/parity/#compare-stellars-own-examples)
-requires proofs for 40 ports. It takes 19 directly from migration and
-adds reviewed rules to the other 21. Each port must produce the same
-Wasm before and after adding the specifications. For example, a
-[batch of swaps](soroban.md#match-a-batch-of-requests-to-offers)
-has a proof for the call at two arbitrary indices and separate
-induction queries in `induction/multi_swap/`.
-For example, the [token](tests/parity/stellar/rules/token.rules)
-specifies the inclusive lifetime of an allowance. The
-[liquidity pool](tests/parity/stellar/rules/liquidity_pool.rules)
-relates a withdrawal to its old reserves and the balances the token
-contracts report. Each review supplies rules only. The runner inserts
-them into a copy of the migrated file, verifies the result and checks
-that annotation left the executable Wasm unchanged.
-
+After migration, add rules that state what the contract must guarantee.
+For example, the [token](../examples/sep41/token.rt) specifies the inclusive
+lifetime of an allowance. The [batch of swaps](soroban.md#match-a-batch-of-requests-to-offers)
+shows how to reason about the calls at two arbitrary indices.
 For a [checked range sum](soroban.md#checking-an-unsigned-range-sum),
 the same `--smt-dir` also holds six induction queries under
 `induction/<method>/`. Check the Wasm digest on each file. Both proof
@@ -439,15 +410,14 @@ a file such as `record.item.smt2` next to `record.smt2`.
 
 ### Choose a package and features
 
-From the repository root, preview the [Unicode example](tests/parity/alphabet/lib.rs)
-without generating files.
+From your project directory, preview the selected package without generating
+files. Replace `my-contract` with a workspace member's package name.
 
 ```sh
-rattle-soroban migrate compiler/tests/parity --package reference-alphabet --no-default-features --dry-run
+rattle-soroban migrate Cargo.toml --package my-contract --no-default-features --dry-run
 ```
 
-The plan selects one library with seven exports. Drop `--dry-run` and
-specify a fresh `--out` directory to write a port. Nothing is deployed.
+Drop `--dry-run` and specify a fresh `--out` directory to write a port.
 For a manifest input, `--features 'a,b c'` adds named features,
 `--no-default-features` omits the root defaults and `--all-features`
 selects all root features. Use the same feature set when building the Rust
@@ -474,11 +444,7 @@ resulting source. An imported library with no `cdylib` target supplies
 source only. Cycles, redirected dependency directories, paths beyond
 the root and graphs over 64 dependencies are rejected.
 
-Run `SDK_TOOLCHAIN=1.96.0 make test-stellar` to exercise the shared
-trait in both the callee and caller from [Stellar's examples](tests/parity/#compare-stellars-own-examples).
-For `add_with(address, 19, 23)` the call returns `42`. An overflow aborts
-the call. The two contract files include their own copy of the interface.
-No shared library is deployed. Re-run migration after changing a dependency.
+Run migration again after changing a shared dependency.
 Use the explicit SDK build for generated code and dependencies outside
 the supported dialect.
 
@@ -516,13 +482,9 @@ check that suggestions preserve executable bytes. If it cannot express
 the rules, it leaves the working source and lists the missing rules.
 That check cannot establish equivalence with a Rust binary or the intended
 policy. Before upgrading a deployment, compare both contracts' public
-interfaces, encoded keys, errors and state transitions. The
-[paired tests](tests/parity/) demonstrate that process. Inspect
+interfaces, encoded keys, errors and state transitions. Inspect
 [integer types in storage](soroban.md#integer-behavior) before upgrading an
-older Rattle build. The [Stellar suite](tests/parity/#compare-stellars-own-examples)
-checks migrations of existing projects, including a two-sided swap, a
-time lock and a contract account. Migration does not modify Rust files,
-upgrade contracts or transfer stored data.
+older Rattle build. Migration leaves Rust files and deployed state untouched.
 
 ### Generate a client
 
@@ -582,9 +544,8 @@ requests it as `contract.theorem`, checks that Rattle exited successfully
 and wrote a fresh, nonempty file, then removes the temporary files.
 
 Rattle Soroban generates the checklist and can save the inputs for replay.
-Use `--smt-dir` with a fresh directory to save these files. The counter's
-`make build` already does this and archives the previous build on success.
-From a fresh example directory you can also invoke the compiler directly.
+Use `--smt-dir` with a fresh directory to save these files. From
+`examples/verified-counter/`, run the following.
 
 ```sh
 rattle-soroban build counter.rt --smt-dir out/proof
@@ -650,10 +611,10 @@ succeed.
 From this repository, replay a trusted local bundle with the Z3 CLI.
 
 ```sh
-python3 -B compiler/tests/parity/resources/replay.py --bundle out/proof out/counter.wasm
+python3 -B compiler/tests/replay_proofs.py --bundle out/proof out/counter.wasm
 ```
 
-The [runner](tests/parity/resources/replay.py) compares the index with the
+The [runner](tests/replay_proofs.py) compares the index with the
 exported functions and files before solving. A missing or changed query,
 `sat`, `unknown` or a timeout fails the run. The index catches accidental
 mixing of builds. It provides no independent attestation of who produced
@@ -737,7 +698,7 @@ to see how the report changes with the contract.
 
 ### Diagnostics
 
-Use `--verbose` or `make build VERBOSE=1` to see Rattle and Wasm results
+Use `--verbose` to see Rattle and Wasm results
 separately. An open Rattle proof includes its input and diagnostic. The
 Wasm report includes the SHA-256 hash, Z3 version and, on success, the
 conditions and paths checked. `UNSAT` means Z3 found no counterexample
@@ -987,9 +948,6 @@ entire module can do without that import. For example, in
 [debit](tests/parity/amounts/contract.rt), a balance of 40 and an
 amount of 7 still return 33. A negative amount still traps. Equal
 high words require a second, unsigned comparison of the low words.
-Import savings apply to every invocation, while the cost of accessing
-large numbers depends on the values and the number of comparisons.
-Measure both for the intended workload.
 
 For SDK `I256` and `U256`, the compiler tries small tagged operands before
 calling the host. The [vault](../examples/vault/vault.rt) widens two
@@ -997,14 +955,6 @@ bounded amounts for multiplication. When the compiler can establish the
 range of every factor, it can compute the four product limbs in Wasm and
 drop the multiplication import. A caller-supplied wide operand can keep
 that import. See the [proof assumptions](tests/compiler_proofs/README.md#wide-sdk-values).
-
-Use the [RPC comparison](tests/parity/resources/rpc/) to check both
-objectives against identical inputs. For CPU, compare the sums of the
-reported instructions. For memory, compare the sums of the per-call
-peaks. A method using ten times as many Rust instructions has ten times
-the weight in the CPU result. Report initialization and error cases
-separately. A simulation's instruction allowance and fee bid cannot tell
-you how many instructions the contract used.
 
 The [tuple adapter](src/soroban/backend/arithmetic_tuple.rs) recognizes
 consecutive primitive operations on identical local operands. It keeps
@@ -1018,8 +968,8 @@ internal. Use typed SDK calls for persistent data.
 [Closed integer expressions](soroban.md#integer-constants) are evaluated
 at each operation's declared width. A rotation of an eight-bit mask
 remains eight bits even when the enclosing constant casts it to `u32`.
-Compare [amounts](tests/parity/amounts/) and [limits](tests/parity/limits/)
-with the [invocation and first-upload reports](tests/parity/resources/).
+See [amounts](tests/parity/amounts/contract.rt) and
+[limits](tests/parity/limits/contract.rt) for working examples.
 
 In `amount >= 0` or `amount < 0` with `i64` or `i128`, only the sign
 matters. The compiler can compare the high limb of an `i128` without
@@ -1098,19 +1048,15 @@ overlapping stores, swapped high and low 128-bit words, an accepted tie
 in the pace example and a stricter predicate on a mutable borrow. The arithmetic
 counterexample is also replayed on Wasmi. The proofs cover the named kernels
 and their adapters. An individual contract still needs its own rules.
-For Rust arithmetic use [the integer comparison](tests/integer_methods/).
-For the SDK inventory use [the paired guests](tests/parity/). Try
-`make -C examples/shipping demo` to run a [verified batch quote](../examples/shipping/)
-with a native SDK client and check rejected writes locally. For a complete
-SDK trait implementation, `make -C examples/credits demo` exercises
-[TokenInterface](../examples/credits/) and its generated client. The demo
-leaves Alice with 70 credits and Bob with 23 after two burns.
-
+For arithmetic and SDK syntax, see the [integer tests](tests/integer_methods/)
+and [contract fixtures](tests/parity/). The [shipping example](../examples/shipping/)
+checks a bounded batch and [workshop credits](../examples/credits/) implements
+`TokenInterface`.
 Run from the repository root after [setting up the toolchain](#build-the-compiler).
 The [tests](tests/) use the CLI and library, replay proofs and execute Wasm
 with Wasmi. They require no signing key and submit no transactions. The
 [test guide](tests/README.md) covers the separate Stellar SDK host tests,
-the compiler coverage gate and interoperability with OpenZeppelin.
+the compiler coverage gate and the release checks.
 
 ```sh
 make test

@@ -9,9 +9,8 @@ trap 'rm -rf "$work"' EXIT
 if [[ $(uname -s) != Darwin ]] || ! cp -c target/dist/rattle-soroban "$work/"; then
     cp target/dist/rattle-soroban "$work/"
 fi
-cp examples/contract.mk examples/build.sh "$work/"
 mkdir "$work/example"
-cp examples/verified-counter/{Makefile,counter.rt} "$work/example/"
+cp examples/verified-counter/counter.rt "$work/example/"
 cp examples/vault/vault.rt "$work/example/"
 cp examples/verification-failures/wrong-increment.rt "$work/example/"
 cd "$work/example"
@@ -19,7 +18,7 @@ mkdir "empty home"
 export HOME="$PWD/empty home" PATH="$work:/usr/bin:/bin"
 unset LD_LIBRARY_PATH Z3_LIBRARY_PATH_OVERRIDE XDG_CACHE_HOME
 
-make build
+rattle-soroban build counter.rt --smt-dir out/proof -o out/counter.wasm
 rattle-soroban verify out/proof/spec.json out/counter.wasm
 test -s out/proof/model.rt
 cp out/counter.wasm original.wasm

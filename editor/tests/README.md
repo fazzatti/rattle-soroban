@@ -18,7 +18,7 @@ npm run package
 The build reads the SDK, SDK macros and Soroban environment sources from
 Cargo's archive cache. If an archive is missing, it downloads that archive
 from crates.io. The [source bundler](../scripts/sources.mjs) checks each
-SHA-256 against the [parity lockfile](../../compiler/tests/parity/Cargo.lock)
+SHA-256 against the [host lockfile](../../compiler/tests/host/Cargo.lock)
 and indexes the definitions in the original Rust files. With cached archives
 and build dependencies, use `CARGO_NET_OFFLINE=true npm run package`.
 
@@ -176,7 +176,7 @@ the previous proof in the output channel.
 
 The [reference](../server/src/sdk.json) contains Rust declarations, selected
 documentation and versioned source links. The two
-[Rust parity catalogs](../../compiler/tests/parity/) determine which SDK
+[SDK catalogs](../../compiler/tests/parity/) determine which SDK
 methods appear in IntelliSense. Keep the [short explanations](../scripts/sdk-notes.mjs)
 for methods without upstream descriptions in sync with the SDK implementation.
 The generator flags each such entry with `editorNote`.
@@ -185,12 +185,12 @@ To regenerate the reference, start in `editor/` after installing the npm
 dependencies above. Use Rust 1.96.0 with its `wasm32v1-none` target.
 
 ```sh
-STELLAR_CLI_VERSION=30.1.0 CARGO_TARGET_DIR="$PWD/../target/editor-sdk" cargo +1.96.0 doc --locked --release --no-deps --target wasm32v1-none --manifest-path ../compiler/tests/parity/Cargo.toml --package soroban-sdk
+STELLAR_CLI_VERSION=30.1.0 CARGO_TARGET_DIR="$PWD/../target/editor-sdk" cargo +1.96.0 doc --locked --release --no-deps --target wasm32v1-none --manifest-path ../compiler/tests/host/Cargo.toml --package soroban-sdk
 node scripts/sdk.mjs ../target/editor-sdk/wasm32v1-none/doc/soroban_sdk
 npm test
 ```
 
-Review the generated diff with the SDK comparison tests. Check the manual
+Review the generated diff with the SDK documentation tests. Check the manual
 `BytesBuffer` entry against `soroban-sdk/src/bytes.rs` because rustdoc
 does not publish a separate page for this type. If the SDK version changes,
 update the reference link in the [editor guide](../README.md). Package again

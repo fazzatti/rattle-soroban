@@ -1,29 +1,24 @@
 # Workshop credits
 
-Use the SDK's standard `TokenClient` to spend a fixed supply of workshop
-credits. [The Rust contract](../../compiler/tests/host/guest/credits/src/lib.rs)
-and [credits.rt](credits.rt) both implement all ten methods of
+[`credits.rt`](credits.rt) implements all ten methods of
 `soroban_sdk::token::TokenInterface`. Registration creates 100 indivisible
-WORK for Alice. No method can issue more credits.
+credits for one holder.
 
-## Run the demo
+## Build and verify
 
-Use this source checkout, the [compiler prerequisites](../../compiler/README.md#build-the-compiler)
-and the [SDK test toolchain](../../compiler/tests/parity/). First run `make compiler` at the
-repository root, then enter the example directory.
+Run these commands from this directory with the
+[standalone compiler](../../README.md#quick-start) on your `PATH`.
 
 ```sh
-cd examples/credits
-make demo
-make inspect
-make replay
+work=$(mktemp -d)
+rattle-soroban build credits.rt --smt-dir "$work/credits" -o "$work/credits.wasm"
+rattle-soroban verify "$work/credits/spec.json" "$work/credits.wasm"
 ```
 
-The demo checks the rules with Rattle and Z3 and runs the resulting
-`out/credits.wasm` through the SDK client. The test verifies the bytes
-against a fresh compile before registration. The last two commands inspect
-the interface with Stellar CLI and check the saved proof inputs against
-the same file. All commands are local. They submit no transactions.
+## Follow an allowance
+
+The following calls share a single initial balance and one allowance.
+Amounts are in whole credits.
 
 | Operation at ledger 100 | Alice | Bob | Helper can still spend |
 | --- | ---: | ---: | ---: |
@@ -35,13 +30,7 @@ the same file. All commands are local. They submit no transactions.
 | Bob burns 2 | 70 | 23 | 10 |
 
 At ledger 101 a request for 11 fails and leaves 10 available. At ledger
-102 the allowance is zero. The [native SDK comparison](../../compiler/tests/host/tests/native/mod.rs)
-and [successful return checks](../../compiler/tests/host/tests/entrypoints/mod.rs)
-print the outcome and exercise all eleven entries, including registration.
-The [paired guests](../../compiler/tests/parity/tests/apps/credits.rs) also
-test rollback after an allowance write, missing signatures, muxed IDs,
-self-transfers at the maximum balance and attempts to spend an expired grant.
-Run `make test-parity` from the root to compare both Wasm implementations.
+102 the allowance is zero.
 
 ## Rules, storage and callers
 

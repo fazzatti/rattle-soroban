@@ -6,8 +6,9 @@ mod constructor_args;
 mod deployment;
 #[path = "wire/extensions.rs"]
 mod extensions;
-#[path = "wire/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/guest.rs"));
+}
 #[path = "wire/owned.rs"]
 mod owned;
 #[path = "wire/private_values.rs"]
@@ -23,7 +24,7 @@ use soroban_sdk::{
 
 #[test]
 fn inferred_sdk_collections_erase_private_presence_bits() {
-    let source = concat!("#![no_std]\n", include_str!("wire/guest.rs"));
+    let source = include_str!("wire/guest.rt");
     // Bind the checks to the exact same guest that drives both clients.
     let mut checked = source.to_owned();
     for (method, rules) in [
@@ -116,7 +117,8 @@ fn a_contracttype_field_serializes_before_entering_a_collection() {
     // The native testutils macro adds a ScVal conversion for Option<Val>
     // that the Wasm guest does not require. Check the exact SDK tuple
     // layout directly on Wasm, before applying any typed decoder.
-    let source = r#"#![no_std]
+    let source = r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract, contractimpl, contracttype, vec, Env, Val};
         #[contracttype] pub struct Marker(pub Option<Val>);
         #[contract] pub struct Test;
@@ -143,7 +145,8 @@ fn map_macro_evaluates_all_inputs_before_allocating_a_map() {
     // The pinned host assigns consecutive even relative handles to
     // returned objects. Neither map_new nor map_put may slip between
     // the three bytes_new calls. Only the delta is observable here.
-    let source = r#"#![no_std]
+    let source = r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract, contractimpl, map, Bytes, Env};
         #[contract] pub struct Test;
         #[contractimpl] impl Test {
@@ -165,12 +168,13 @@ fn map_macro_evaluates_all_inputs_before_allocating_a_map() {
     assert_eq!(observed, (2u64 << 32, 4u64 << 32));
 }
 
-#[path = "wire/sparse.rs"]
-mod sparse;
+mod sparse {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/sparse.rs"));
+}
 
 fn check_sparse_guest(optional: bool) {
     use sparse::{Sparse, SparseClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/sparse.rs"));
+    let source = include_str!("wire/sparse.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -209,7 +213,7 @@ fn sparse_result_of_option_forwards_error_before_decoding_the_option() {
 #[test]
 fn sparse_updates_match_the_sdk_and_defer_declared_error_checks_until_read() {
     use sparse::{Sparse, SparseClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/sparse.rs"));
+    let source = include_str!("wire/sparse.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -252,7 +256,7 @@ fn sparse_updates_match_the_sdk_and_defer_declared_error_checks_until_read() {
 #[test]
 fn sparse_public_collections_preserve_the_original_inputs_and_typed_outputs() {
     use sparse::{Sparse, SparseClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/sparse.rs"));
+    let source = include_str!("wire/sparse.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -283,8 +287,9 @@ fn sparse_public_collections_preserve_the_original_inputs_and_typed_outputs() {
     }
 }
 
-#[path = "wire/recovery.rs"]
-mod recovery;
+mod recovery {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/recovery.rs"));
+}
 
 #[test]
 fn sdk_conversion_errors_are_recoverable_locally_and_rollback_at_the_host_boundary() {
@@ -294,7 +299,7 @@ fn sdk_conversion_errors_are_recoverable_locally_and_rollback_at_the_host_bounda
         FromVal, Map, Vec,
     };
 
-    let source = concat!("#![no_std]\n", include_str!("wire/recovery.rs"));
+    let source = include_str!("wire/recovery.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -349,13 +354,14 @@ fn sdk_conversion_errors_are_recoverable_locally_and_rollback_at_the_host_bounda
     assert_eq!(wasm.saved(), 3);
 }
 
-#[path = "wire/returns.rs"]
-mod returns;
+mod returns {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/returns.rs"));
+}
 
 #[test]
 fn sparse_private_values_getters_and_public_returns_follow_sdk_boundaries() {
     use returns::{Returns, ReturnsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/returns.rs"));
+    let source = include_str!("wire/returns.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -412,7 +418,7 @@ fn sparse_private_values_getters_and_public_returns_follow_sdk_boundaries() {
 #[test]
 fn sparse_direct_calls_keep_rust_variants_and_intermediate_writes() {
     use returns::{Returns, ReturnsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/returns.rs"));
+    let source = include_str!("wire/returns.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -442,7 +448,7 @@ fn sparse_direct_calls_keep_rust_variants_and_intermediate_writes() {
 #[test]
 fn sparse_direct_calls_retain_simple_val_inputs_and_return_tags() {
     use returns::{Returns, ReturnsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/returns.rs"));
+    let source = include_str!("wire/returns.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -473,7 +479,7 @@ fn sparse_direct_calls_retain_simple_val_inputs_and_return_tags() {
 #[test]
 fn sparse_direct_calls_preserve_tuple_inputs_and_outputs() {
     use returns::{Returns, ReturnsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/returns.rs"));
+    let source = include_str!("wire/returns.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -501,7 +507,7 @@ fn sparse_direct_calls_preserve_tuple_inputs_and_outputs() {
 #[test]
 fn sparse_direct_function_items_observe_typed_sdk_reads_and_local_arguments() {
     use returns::{Returns, ReturnsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/returns.rs"));
+    let source = include_str!("wire/returns.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -531,7 +537,8 @@ fn sparse_direct_function_items_observe_typed_sdk_reads_and_local_arguments() {
 fn sparse_direct_calls_keep_tagged_fields_inside_nested_contract_records() {
     // SDK testutils adds a ScVal conversion for Option<Val> records
     // that a Wasm guest does not need. Inspect both boundaries directly.
-    let source = r#"#![no_std]
+    let source = r#"#![dialect(Rust)]
+        #![soroban]
         use soroban_sdk::{contract, contractimpl, contracttype, Error, Val};
         #[contracttype] pub struct Packet { pub item: Option<Val>, pub reply: Result<Val, Error> }
         #[contracttype] pub struct Envelope { pub inner: Packet }
@@ -568,13 +575,14 @@ fn sparse_direct_calls_keep_tagged_fields_inside_nested_contract_records() {
     }
 }
 
-#[path = "wire/inputs.rs"]
-mod inputs;
+mod inputs {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/inputs.rs"));
+}
 
 #[test]
 fn typed_arrays_and_slice_prefixes_encode_each_live_val_once() {
     use inputs::{Inputs, InputsClient};
-    let source = concat!("#![no_std]\n", include_str!("wire/inputs.rs"));
+    let source = include_str!("wire/inputs.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -607,14 +615,15 @@ fn typed_arrays_and_slice_prefixes_encode_each_live_val_once() {
     }
 }
 
-#[path = "wire/byte_words.rs"]
-mod byte_words;
+mod byte_words {
+    include!(concat!(env!("OUT_DIR"), "/values/wire/byte_words.rs"));
+}
 
 #[test]
 fn sdk_byte_arrays_in_collections_decode_on_access_and_keep_failed_pops() {
     use byte_words::{ByteWords, ByteWordsClient};
     use soroban_sdk::{xdr::ScErrorCode, Map, Vec};
-    let source = concat!("#![no_std]\n", include_str!("wire/byte_words.rs"));
+    let source = include_str!("wire/byte_words.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -702,13 +711,13 @@ fn sdk_byte_arrays_in_collections_decode_on_access_and_keep_failed_pops() {
     }
 }
 
-fn independent_guests(
-    source: &str,
-    reference_path: &str,
-) -> impl Iterator<Item = (&'static str, std::vec::Vec<u8>)> {
-    let guest = compile_unverified(source).unwrap();
-    let reference = std::env::var_os(reference_path).map(|p| std::fs::read(p).unwrap());
-    std::iter::once(("Rattle", guest.wasm)).chain(reference.map(|wasm| ("rustc", wasm)))
+pub(super) fn emitted_guests(source: &str) -> [(&'static str, std::vec::Vec<u8>); 2] {
+    use rattle_soroban::{compile_for, OptimizationGoal};
+    [
+        ("cpu", OptimizationGoal::Cpu),
+        ("memory", OptimizationGoal::Memory),
+    ]
+    .map(|(name, goal)| (name, compile_for(source, false, goal).unwrap().wasm))
 }
 
 #[test]
@@ -717,10 +726,7 @@ fn eager_defaults_allocate_after_the_selected_storage_handle() {
     // guest-local deltas on Wasm. A hit returns the first fresh handle,
     // then allocates the unused default. A miss returns the default.
     use soroban_env_host::Tag;
-    for (compiler, bytes) in independent_guests(
-        include_str!("wire/storage_order.rs"),
-        "RATTLE_STORAGE_ORDER_WASM",
-    ) {
+    for (compiler, bytes) in emitted_guests(include_str!("wire/storage_order.rt")) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });

@@ -39,19 +39,18 @@ fn sep41_keeps_the_pinned_sdk_version_and_all_public_docs_in_verified_wasm() {
     use stellar_xdr::ScSpecEntry;
 
     let host: toml::Table = toml::from_str(include_str!("../host/Cargo.toml")).unwrap();
-    let token: toml::Table =
-        toml::from_str(include_str!("../../../examples/sep41/rust/Cargo.toml")).unwrap();
     let pin = format!("={SDK_COMPATIBILITY_VERSION}");
-    for deps in [&host["workspace"]["dependencies"], &token["dependencies"]] {
-        assert_eq!(deps["soroban-sdk"].as_str(), Some(pin.as_str()));
-    }
+    assert_eq!(
+        host["workspace"]["dependencies"]["soroban-sdk"].as_str(),
+        Some(pin.as_str())
+    );
     let source = include_str!("../../../examples/sep41/token.rt");
     let compiled = compile(source, true).unwrap();
     assert_metadata(
         &compiled.wasm,
         &[(
             "description",
-            "Fixed issuance for SEP-41 Testnet comparisons.",
+            "Fixed-issuance SEP-41 token with delegated transfers.",
         )],
     );
     let mut counts = (0, 0, 0);

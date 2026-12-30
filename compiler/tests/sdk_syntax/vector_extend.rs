@@ -2,7 +2,7 @@ use crate::{error, model, rejected};
 
 #[test]
 fn only_contract_methods_export_the_byte_constructor_observations() {
-    let source = include_str!("../host/tests/values/wire/storage_order.rs");
+    let source = include_str!("../host/tests/values/wire/storage_order.rt");
     let bytes = crate::compile_unverified(source).unwrap().wasm;
     let sdk = rattle_soroban::inspect_sdk_wasm(&bytes).unwrap();
     let expected = [

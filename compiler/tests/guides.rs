@@ -166,3 +166,54 @@ fn the_compiler_guide_matches_the_complete_increment_report() {
         )
     );
 }
+
+// Rust implements the compiler, editor and tests. SDK syntax in strings is
+// compiler input, so inspect actual attributes instead of matching text.
+#[test]
+fn rust_sources_do_not_declare_soroban_contracts() {
+    use syn::visit::Visit;
+    #[derive(Default)]
+    struct Declarations(Vec<usize>);
+    impl<'ast> Visit<'ast> for Declarations {
+        fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+            if let Some(segment) = attr.path().segments.last() {
+                let name = &segment.ident;
+                if name == "contract" || name == "contractimpl" {
+                    self.0.push(name.span().start().line);
+                }
+            }
+        }
+    }
+    let mut unexpected = Vec::new();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["ls-files", "-co", "--exclude-standard", "-z", "--", "*.rs"])
+        .output()
+        .unwrap();
+    assert!(output.status.success() && !output.stdout.is_empty());
+    for file in std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .split_terminator('\0')
+    {
+        let path = root.join(file);
+        if !path.is_file() {
+            continue;
+        }
+        let code = fs::read_to_string(path).unwrap();
+        if code.contains("contract") {
+            let syntax = syn::parse_file(&code).unwrap_or_else(|err| panic!("{file}: {err}"));
+            let mut declarations = Declarations::default();
+            declarations.visit_file(&syntax);
+            for line in declarations.0 {
+                unexpected.push(format!("{file}:{line}"));
+            }
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "Unexpected SDK declarations in {unexpected:?}"
+    );
+}

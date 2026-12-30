@@ -1,4 +1,4 @@
-//! Check the actual paired event guest against an independent protocol
+//! Check the event fixture against an independent protocol
 //! trace. The source-level emits rule alone cannot check the order of the
 //! bytes written for indexed fields or the arguments sent to the host.
 use super::{ledger::mismatch, wasm::Reply, *};

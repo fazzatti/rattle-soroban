@@ -50,7 +50,7 @@ test('the two balance methods refer to distinct interface declarations', () => {
   assert.match(lines[asset.range.start.line], /fn balance\(env: Env, id: Address\) -> i128/);
 });
 
-test('the SDK archive follows the version of the parity contracts', () => {
+test('the SDK archive follows the version of the host tests', () => {
   assert.ok(locations.Env.uri.endsWith(`/soroban-sdk-${sdk.version}/src/env.rs`));
   assert.ok(locations.contractevent.uri.endsWith(`/soroban-sdk-macros-${sdk.version}/src/lib.rs`));
   assert.match(locations.Val.uri, /soroban-env-common-.*\/src\/val\.rs$/);

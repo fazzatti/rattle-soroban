@@ -272,8 +272,7 @@ after a rejected peek. The [local value checks](specialization.rs) inspect
 the emitted boxed word and its position. [Storage presence](ledger.rs)
 checks the imported call sequence and the two words read back from the
 returned pair. These properties apply to the selected generated code and
-the declared host responses. Actual ledger behavior is checked separately
-in the [SDK host comparison](../parity/tests/presence.rs).
+the declared host responses. See the [storage input](../parity/presence/contract.rt).
 
 For the square root, let `r` be the selected prefix before testing bit
 `m`. The invariant is `r² ≤ n < (r + 2m)²`. Initially `r = 0` and
@@ -557,9 +556,7 @@ For equal contents, Rust `min` keeps its first argument, `max` keeps
 its second, and `clamp` keeps the receiver. Wasmi replays two mutations
 that reverse the respective tie choices. Each must change the selected
 handle and its identity flags for three distinct handles holding equal
-bytes, while preserving strictly ordered cases. The
-[paired tests](../parity/tests/routing.rs) also compare the two guests
-with real SDK byte objects.
+bytes, while preserving strictly ordered cases. See the [routing input](../parity/routing/contract.rt).
 
 The [runtime symbol proof](symbols.rs) also starts at the public
 [`approval_tag` export](../parity/extensions/contract.rt) in the full guest.
@@ -570,9 +567,8 @@ With `true`, the guest must copy all ten bytes of `-authorize` to the
 constructor's input buffer. The proof checks the bytes at both host
 boundaries, the copy length, the buffer address and every request guard.
 It allows each host operation to fail independently. It even checks the
-tuple if the constructor were to return an object. The
-[host tests](../parity/tests/extensions.rs) require the actual rejection
-with `Value/InvalidInput`. Reversing the compiled branch must yield a Z3
+tuple if the constructor were to return an object. Reversing the
+compiled branch must yield a Z3
 witness. Wasmi replays it against both versions with a scripted rejection
 and checks which one reaches tuple construction.
 
@@ -608,8 +604,8 @@ any word. The write and authorization calls acknowledge with void. Failure
 of authorization must prevent a later write. A second negative control
 changes the emitted persistent storage selector to temporary. The query
 must find an input where that changes the request. The host executes no
-real transactions during these proofs. The [paired tests](../parity/)
-separately check authorization and rollback in an actual SDK host.
+real transactions during these proofs. The [SDK tests](../host/tests/)
+exercise authorization and rollback separately.
 
 In [`records.replace`](../parity/records/contract.rt) the first write stores
 `1u32` under a typed `u32` key. The second stores `n` under an arbitrary
@@ -637,8 +633,8 @@ words in the output buffer. One query allows arbitrary lookup answers.
 The other assumes equal strings retrieve the stored number and the
 whole byte slice retrieves `7u32`, even if the host allocates new handles.
 Changing `Code` to `code` must be detectable even when the constructor
-aborts before either write. The [host comparisons](../parity/tests/records.rs)
-exercise the two key types with identical and different byte sequences.
+aborts before either write. The [records input](../parity/records/contract.rt)
+shows the two key types.
 
 The [TTL tests](ttl.rs) check 16 kernels against the protocol-30 imports.
 All input words and each host failure are free. Successful reads return
@@ -648,9 +644,7 @@ extension must prevent the following temporary extension. The deadline
 kernel compares a 33-bit sum of the ledger sequence and caller threshold
 to the deadline, independently checking the emitted subtraction, underflow
 trap and inclusive guard. These proofs cover the request and return path.
-The [Stellar TTL tests](../parity/tests/stellar/ttl.rs) separately observe
-ledger lifetimes in a Soroban host. Rent and archival policy are outside
-the symbolic model.
+Ledger lifetimes and archival policy are outside the symbolic model.
 
 In the [event guest](../parity/eventmaps/contract.rt), both `automatic`
 and `dense` build the published map separately from the map returned by
@@ -660,8 +654,7 @@ The host interprets the sparse constructor. The second path calls
 `map_put` in declaration order. The [proof](protocol/eventmaps.rs)
 checks that only a sparse map skips writes of the exact `Void` word.
 Both paths retain `false` and `Some(0)`. The `beat` export must publish
-the `heartbeat` topic and ID with a `Void` payload. The [SDK tests](../parity/tests/eventmaps.rs)
-compare the resulting events and returned maps in real hosts.
+the `heartbeat` topic and ID with a `Void` payload. See [event maps](../parity/eventmaps/contract.rt).
 
 The [nested authorization test](protocol/nested.rs) follows all eleven
 host requests in [`nested.run`](../parity/nested/contract.rt). It reads
@@ -671,8 +664,6 @@ in guest memory at the instant of the request. This matters because later
 requests reuse the buffer. `allowed` and `actual` are independent inputs.
 Only the first belongs in the authorization. The bridge receives the
 second. Whether a matching authorization exists is up to the host.
-The [host tests](../parity/tests/nested.rs) check the successful write
-and the refusal to write after an amount change.
 
 For the [factory](../parity/factory/contract.rt), each `BytesN<32>`
 check must validate both the object tag and the length response. A valid
@@ -702,9 +693,8 @@ map unpack writes two independent raw words to the requested static
 destination. The proof checks the `owner` and `tag` names, field tags,
 repacked values and subsequent requests. Object handles can change on
 reread. These checks pin the emitted guest's request order. The Rust SDK
-can allocate a constructor vector later, after creating the tag. The
-[paired host tests](../parity/tests/factory.rs) exercise actual deployment,
-address derivation, duplicate salts, ledger lifetime and code replacement.
+can allocate a constructor vector later, after creating the tag. See the
+[lifecycle tests](../host/tests/lifecycle/) for host behavior.
 
 These three suites use the same [request checks](protocol.rs). Successful
 allocations return opaque tagged handles. Every host request can fail
@@ -738,4 +728,4 @@ Wasm validation, the Rust test harness and Z3. They do not establish
 compiler correctness for arbitrary source, Soroban host behavior,
 all optimizing transformations, resource costs or cryptographic properties.
 [Contract proof obligations](../../soroban.md#proof-boundaries) and
-[host comparisons](../parity/) check different properties.
+[host tests](../host/tests/) check different properties.

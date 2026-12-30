@@ -33,7 +33,7 @@ Use the [editor commands](../editor/#check-a-proof) for individual checks.
 | Which quote priced a withdrawal, and who gets the rounding unit? | [Named replies and rounding](#name-a-quote) | [Vault](../examples/vault/) |
 | Which checks repeat for each recipient in a batch? | [Batch steps and writer checks](#regulated-assets-and-batches) | [Token and policy](../examples/rwa/) |
 | Can an enumeration return the wrong collectible after a swap? | [Inverse indexes](#collectibles) | [Collectible](../examples/collectible/) |
-| Does a refused payout leave the shares intact? | [Linked settlement](#link-the-regulated-vault) | [Three bindings](../examples/regulated-vault.toml) |
+| Does a refused payout leave the shares intact? | [Linked settlement](#link-the-regulated-vault) | [Three bindings](../regulated-vault.toml) |
 | Can a refactor drop a guarantee without changing the guest? | [Compare and replay](#compare-a-change) | [Small review exercise](../examples/proof-review/) |
 | What did the release actually check? | [Results per example](#reproduce-the-five-examples) | [Reviewed inventory](#check-the-reviewed-example-inventory) |
 
@@ -215,8 +215,8 @@ supply a witness. Contradictory cases fail individually.
 Compare `one_ledger_late`. At ledger 81 the grant record can still exist
 with 4 units. Its business deadline was 80. A positive request must return
 `InsufficientAllowance`. Storage lifetime and logical expiry are separate.
-The [paired host test](tests/host/tests/sep41.rs) constructs these starting
-conditions with public calls and checks both implementations across the
+The [host test](tests/host/tests/sep41.rs) constructs these starting
+conditions with public calls and checks both compilation modes across the
 ledger change. Two separate `cover` clauses by themselves make no claim
 about how the initial state was reached.
 
@@ -456,11 +456,11 @@ standard-compliance certificate.
 ## Link the regulated vault
 
 What happens if Bob has shares but the underlying asset refuses to pay
-him? Run the [pinned scenario](../examples/regulated-vault.toml) in the
+him? Run the [pinned scenario](../regulated-vault.toml) in the
 same shell as the token example.
 
 ```sh
-rattle-soroban verify-linked examples/regulated-vault.toml --smt-dir "$work/linked"
+rattle-soroban verify-linked regulated-vault.toml --smt-dir "$work/linked"
 ```
 
 `regulated-vault@1` is a closed scenario for three specific CPU modules
@@ -481,8 +481,8 @@ also needs feasible witnesses at both endpoints. Check the per-step trace
 for target addresses, arguments, authorization requests, balance snapshots,
 daily accounting, storage and events. Failure checks compare the first
 policy error, committed effects and the presence and value of touched
-keys. The [SDK host fixture](tests/parity/tests/apps/vault/rwa.rs) supplies
-a separate end-to-end check at concrete amounts.
+keys. The [linked verification tests](tests/linked.rs) also check that a
+changed binding invalidates the scenario.
 
 The [scenario definition](src/soroban/proof/linked/scenario.rs) states the
 initial storage and assumes distinct participants, unit price, ledger
@@ -527,8 +527,8 @@ Run these from the repository root with Python 3.11 or later and `z3` on `PATH`.
 
 ```sh
 rattle-soroban verify "$work/token/spec.json" "$work/token.wasm"
-python3 -B compiler/tests/parity/resources/replay.py --bundle "$work/token" "$work/token.wasm" --jobs 1 --timeout 90
-python3 -B compiler/tests/parity/resources/replay.py --linked "$work/linked" examples/regulated-vault.toml --jobs 1 --timeout 90
+python3 -B compiler/tests/replay_proofs.py --bundle "$work/token" "$work/token.wasm" --jobs 1 --timeout 90
+python3 -B compiler/tests/replay_proofs.py --linked "$work/linked" regulated-vault.toml --jobs 1 --timeout 90
 ```
 
 The first command rechecks the specification against the supplied guest.
@@ -666,7 +666,7 @@ Unsupported features, unknown results and timeouts do not establish a proof.
 
 Keep three measures separate. **Proof scope** identifies the obligations
 actually checked. **Test coverage** measures executed compiler code.
-**Host comparisons** run concrete programs with selected inputs. Even
+**Host tests** run concrete programs with selected inputs. Even
 complete line and function coverage does not prove that the compiler is
 correct for every contract. Resource exhaustion, fees, signatures, network
 admission and unmodeled external behavior remain outside the local result.

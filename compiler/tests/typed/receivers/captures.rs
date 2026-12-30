@@ -157,7 +157,7 @@ fn callback_forwarding_preserves_a_single_callers_alias_or_move_snapshot() {
 fn private_callback_parameters_leave_only_the_declared_sdk_entries() {
     use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
     let source = include_str!("../../parity/transforms/contract.rt");
-    let reference = include_str!("../../parity/transforms/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/transforms/contract.rt"));
     let body = source
         .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
         .unwrap();

@@ -449,7 +449,7 @@ fn raw_box_positions_are_non_null_opaque_and_consumed_once() {
 fn buffers_preserve_all_five_exports_and_prove_the_rust_guest() {
     use rattle_soroban::{compile_unverified, inspect_sdk_wasm};
     let source = include_str!("../../parity/buffers/contract.rt");
-    let reference = include_str!("../../parity/buffers/lib.rs");
+    let reference = &*crate::plain(include_str!("../../parity/buffers/contract.rt"));
     let body = source
         .strip_prefix("#![dialect(Rust)]\n#![soroban]\n")
         .unwrap();

@@ -1,36 +1,11 @@
 //! Count the conversions in ledger state, including the first rejected
 //! field. Compare both guests with the same independent expectations.
 use soroban_sdk::{
-    contract, contractclient, contractimpl,
+    contractclient,
     testutils::EnvTestConfig,
     xdr::{ScErrorCode, ToXdr},
     Address, Env, Error, IntoVal, Symbol, Val,
 };
-
-#[contract]
-struct Responder;
-
-#[contractimpl]
-impl Responder {
-    pub fn mix(first: u32, later: u32) -> u32 {
-        first + later
-    }
-    pub fn maybe_digit(v: Option<u32>) -> Option<u32> {
-        v
-    }
-    pub fn small() -> u32 {
-        7
-    }
-    pub fn large() -> u32 {
-        42
-    }
-    pub fn other() -> bool {
-        false
-    }
-    pub fn reject() -> Result<u32, Error> {
-        Err(Error::from_contract_error(73))
-    }
-}
 
 #[allow(dead_code)]
 #[contractclient(name = "PrivateClient")]
@@ -54,17 +29,15 @@ trait PrivateInputs {
 
 #[test]
 fn aggregate_conversions_and_nested_call_channels_match_the_sdk() {
+    let peer = rattle_soroban::compile_unverified(include_str!("responder.rt")).unwrap();
     let bad = ScErrorCode::UnexpectedType as u32;
     let invalid = ScErrorCode::InvalidInput as u32;
-    for (compiler, wasm) in super::independent_guests(
-        include_str!("private_inputs.rs"),
-        "RATTLE_PRIVATE_INPUTS_WASM",
-    ) {
+    for (compiler, wasm) in super::emitted_guests(include_str!("private_inputs.rt")) {
         let e = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
         let id = e.register(wasm.as_slice(), ());
-        let responder = e.register(Responder, ());
+        let responder = e.register(peer.wasm.as_slice(), ());
         let client = PrivateClient::new(&e, &id);
         let mut previous = 0;
         let mut used = |n, op: &str| {

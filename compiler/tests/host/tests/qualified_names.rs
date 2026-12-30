@@ -11,8 +11,9 @@ use soroban_spec::{
 mod fixture;
 use fixture::{market, record, rejected, wasm};
 
-#[path = "qualified_names/desk.rs"]
-mod desk;
+mod desk {
+    include!(concat!(env!("OUT_DIR"), "/desk.rs"));
+}
 
 #[test]
 fn the_same_imported_contract_trait_runs_on_the_sdk_and_in_compiled_wasm() {
@@ -21,14 +22,9 @@ fn the_same_imported_contract_trait_runs_on_the_sdk_and_in_compiled_wasm() {
     use soroban_sdk::{testutils::EnvTestConfig, Env};
     use std::path::Path;
 
-    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let input = include_str!("qualified_names/desk.rs");
-    let (source, _) = embed_contract_files(
-        format!("#![no_std]\n{input}"),
-        package.parent().unwrap(),
-        package,
-    )
-    .unwrap();
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/files");
+    let input = include_str!("../../parity/files/desk.rt");
+    let (source, _) = embed_contract_files(input.to_owned(), &package, &package).unwrap();
     let compiled = compile_unverified(&source).unwrap();
     let env = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

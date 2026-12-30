@@ -1,0 +1,43 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, vec, Env, Vec};
+
+pub mod rates {
+    soroban_sdk::contractimport!(
+        file = "rates.wasm",
+        sha256 = "a56b4ad24c081195aac5c76c14a0606edf20791db7ae7ccc39da9cbb95ae8139"
+    );
+}
+use rates::Quote;
+
+#[contract]
+pub struct Desk;
+
+#[contractimpl]
+impl rates::Contract for Desk {
+    fn quote(_env: Env, n: u32) -> Quote
+        reads {}
+        ensures { result.local == n }
+        ensures { result.remote >= n }
+    {
+        Quote {
+            local: n,
+            remote: n.saturating_add(3),
+        }
+    }
+
+    fn row(env: Env, n: u32) -> Vec<u32>
+        reads {}
+        ensures { result.len() == 2 }
+    {
+        vec![&env, n, n.saturating_add(3)]
+    }
+
+    fn cap(_env: Env, n: u32) -> u32
+        reads {}
+        ensures { result <= 17 && result <= n }
+    {
+        n.min(17)
+    }
+}

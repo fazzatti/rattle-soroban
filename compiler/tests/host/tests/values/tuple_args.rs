@@ -1,14 +1,15 @@
 //! Compile the same source through the SDK and direct compiler. Inspect
 //! the encoded arguments independently of the tuple conversion being tested.
-#[path = "tuple_args/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/tuple_args/guest.rs"));
+}
 use guest::{TupleArgs, TupleArgsClient};
 use rattle_soroban::compile_unverified;
 use soroban_sdk::{testutils::EnvTestConfig, xdr::ToXdr, Bytes, Env, IntoVal, String, Val, Vec};
 
 #[test]
 fn typed_tuple_arguments_match_the_sdk_in_both_conversion_targets() {
-    let source = concat!("#![no_std]\n", include_str!("tuple_args/guest.rs"));
+    let source = include_str!("tuple_args/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

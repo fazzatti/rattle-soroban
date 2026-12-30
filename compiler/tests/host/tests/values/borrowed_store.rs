@@ -1,7 +1,8 @@
 //! Check the guest's typed reads and independently inspect all three
 //! raw ledger values after successful writes and rolled-back invocations.
-#[path = "borrowed_store/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/borrowed_store/guest.rs"));
+}
 
 use guest::{BorrowedStore, BorrowedStoreClient};
 use rattle_soroban::compile_unverified;
@@ -23,7 +24,7 @@ fn ledger(e: &Env, id: &Address) -> [Option<Bytes>; 3] {
 
 #[test]
 fn borrowed_text_and_slice_values_round_trip_with_distinct_ledger_tags() {
-    let source = concat!("#![no_std]\n", include_str!("borrowed_store/guest.rs"));
+    let source = include_str!("borrowed_store/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -65,7 +66,7 @@ fn borrowed_text_and_slice_values_round_trip_with_distinct_ledger_tags() {
 
 #[test]
 fn void_empty_and_present_inputs_and_tuple_width_checks_match_the_sdk() {
-    let source = concat!("#![no_std]\n", include_str!("borrowed_store/guest.rs"));
+    let source = include_str!("borrowed_store/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

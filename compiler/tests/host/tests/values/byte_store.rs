@@ -1,7 +1,8 @@
 //! Run the same SDK source natively and as direct Wasm. Observe the
 //! underlying ledger words separately from the contract's typed getter.
-#[path = "byte_store/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/byte_store/guest.rs"));
+}
 
 use guest::{ByteStore, ByteStoreClient};
 use rattle_soroban::compile_unverified;
@@ -18,7 +19,7 @@ fn ledger(e: &Env, id: &Address, key: &BytesN<2>) -> (Option<Bytes>, Option<Byte
 
 #[test]
 fn checked_arrays_share_bytes_keys_and_preserve_error_and_trap_semantics() {
-    let source = concat!("#![no_std]\n", include_str!("byte_store/guest.rs"));
+    let source = include_str!("byte_store/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -80,7 +81,7 @@ fn checked_arrays_share_bytes_keys_and_preserve_error_and_trap_semantics() {
 
 #[test]
 fn an_optional_array_has_separate_absent_void_and_bytes_states() {
-    let source = concat!("#![no_std]\n", include_str!("byte_store/guest.rs"));
+    let source = include_str!("byte_store/guest.rt");
     let module = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,

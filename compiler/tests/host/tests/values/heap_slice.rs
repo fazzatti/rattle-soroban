@@ -3,8 +3,9 @@
     clippy::zero_repeat_side_effects,
     reason = "the guest must evaluate its repeat expression exactly once even for an empty slice"
 )]
-#[path = "heap_slice/guest.rs"]
-mod guest;
+mod guest {
+    include!(concat!(env!("OUT_DIR"), "/values/heap_slice/guest.rs"));
+}
 use guest::{BorrowedIds, BorrowedIdsClient};
 use rattle_soroban::compile_unverified;
 use soroban_sdk::{
@@ -13,7 +14,7 @@ use soroban_sdk::{
 
 #[test]
 fn sdk_vector_slice_methods_snapshot_only_live_items() {
-    let source = concat!("#![no_std]\n", include_str!("heap_slice/guest.rs"));
+    let source = include_str!("heap_slice/guest.rt");
     let guest = compile_unverified(source).unwrap();
     let e = Env::new_with_config(EnvTestConfig {
         capture_snapshot_at_drop: false,
@@ -87,7 +88,7 @@ fn assert_nested_pages(e: &Env, id: &soroban_sdk::Address, compiler: &str) {
 
 #[test]
 fn slice_extensions_allocate_one_guest_handle_per_pushed_scalar() {
-    let guest = compile_unverified(include_str!("wire/storage_order.rs")).unwrap();
+    let guest = compile_unverified(include_str!("wire/storage_order.rt")).unwrap();
     let reference =
         std::env::var_os("RATTLE_STORAGE_ORDER_WASM").map(|p| ("rustc", std::fs::read(p).unwrap()));
     for (compiler, bytes) in std::iter::once(("Rattle", guest.wasm)).chain(reference) {

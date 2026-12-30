@@ -1,0 +1,22 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{contract, contractimpl, Bytes, Env, String};
+
+#[contract]
+pub struct ArchiveService;
+
+#[contractimpl]
+impl ArchiveService {
+    pub fn put(e: Env, label: String, data: Bytes) -> u32 {
+        let store = e.storage().instance();
+        let n = store.get::<_, u32>(&0u32).unwrap_or(0) + 1;
+        store.set(&0u32, &n);
+        store.set(&1u32, &(label, data));
+        n
+    }
+
+    pub fn saved(e: Env) -> (String, Bytes) {
+        e.storage().instance().get(&1u32).unwrap()
+    }
+}
