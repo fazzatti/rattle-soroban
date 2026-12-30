@@ -5,3 +5,8 @@ resolver = "2"
 [profile.dev]
 debug = false
 incremental = false
+
+# Verification receipts stream the pinned prover's core library (hundreds
+# of MiB). Use the normal optimized digest in development and test builds.
+[profile.dev.package.sha2]
+opt-level = 3

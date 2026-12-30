@@ -91,6 +91,9 @@ impl Document {
     ) -> Option<Value> {
         let s = &self.src;
         let name = s.word(i);
+        if let Some(label) = self.reply(i) {
+            return Some(self.location(label, uri));
+        }
         let sdk = |key: &str| {
             locations
                 .get(key)
@@ -170,6 +173,12 @@ impl Document {
     }
 
     pub fn references(&self, i: usize, uri: &str, include: bool) -> Vec<Value> {
+        if let Some(label) = self.reply(i) {
+            return (0..self.src.tokens.len())
+                .filter(|&j| (include || j != label) && self.reply(j) == Some(label))
+                .map(|j| self.location(j, uri))
+                .collect();
+        }
         let Some(decl) = self.resolve(i) else {
             return vec![];
         };
@@ -198,6 +207,9 @@ impl Document {
             if let Some(entry) = crate::sdk_docs::catalog().types.get(name) {
                 return Some(entry.render(None, true));
             }
+        }
+        if let Some(help) = self.proof_help(i) {
+            return Some(help);
         }
         if let Some(help) = self.condition_help(i) {
             return Some(help);

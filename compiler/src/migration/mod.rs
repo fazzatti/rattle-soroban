@@ -74,6 +74,11 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> BuildResult<()> {
                 println!("  {}  →  {}", path.display(), target.display());
                 if !plan.pending.is_empty() {
                     println!("    Add verification rules for {}", plan.pending.join(", "));
+                    for name in &plan.pending {
+                        if let Some(tip) = rules::review(name) {
+                            println!("    Review {name} · {tip}");
+                        }
+                    }
                 }
                 plans.push((target, plan.text));
             }

@@ -13,6 +13,7 @@ These measurements describe the code, interfaces and execution paths tested.
 | Compare Rust integer operations | `SDK_TOOLCHAIN=1.96.0 make test-integers` | [All 1,325 method and type combinations](integer_methods/) in the pinned Rust inventory have successful paired calls. Outcomes, side effects and simulation match on the recorded inputs. |
 | Measure compiler coverage | `make coverage` | The gate requires execution of 100% of the measured compiler lines and functions. Region coverage is reported separately. |
 | Compare with Rust | `SDK_TOOLCHAIN=1.96.0 make test-parity` | Verified guests and migrated inputs agree with independently compiled Rust Wasm on the [comparison suite](parity/), including [older SDK calls](parity/#older-sdk-contracts), [109 named SDK items](parity/#named-sdk-items), [446 Rust core methods](parity/#rust-core-methods) and [285 allocation library methods](parity/#rust-collections). |
+| Recheck the five verification examples | `make verify-examples` | Both emission modes, preservation across builds, all SAT and UNSAT queries and the linked regulated vault. |
 | Check Unicode data and code | `SDK_TOOLCHAIN=1.96.0 make test-unicode` | [All valid scalars](unicode/) have matching properties and case expansions in Rust, the constant evaluator and the emitted Wasm. |
 | Build a complete Rust SDK workspace | `SDK_TOOLCHAIN=1.96.0 make test-sdk` | The [pace application](../../examples/pace/) uses a path dependency and two feature selections. Both Rust artifacts match Stellar builds. Their migrated versions and the verified guest agree with Rust on all three exports. |
 | Build a guest with an imported contract | `SDK_TOOLCHAIN=1.96.0 make test-sdk-workspace` | [Two local libraries and an imported Wasm](parity/#sdk-workspace-with-an-imported-contract) build with identical bytes. The local SDK checks administration, authorization, stored records and token balances. |
@@ -289,6 +290,54 @@ The [borrowed event tests](sdk_syntax/borrowed_events.rs) inspect the
 export and event XDR, replay valid rules and reject a missing authorization
 check. Use [the paired cases](parity/#shared-arguments-and-event-shapes)
 to check the published topics and payloads in the SDK host.
+
+## Soroban verification
+
+Follow the [verification guide](../verification.md) to build a complete
+bundle, replay each expected solver outcome and compare two source versions.
+For the Rust tests, start at the repository root with the
+[prover resources](../README.md#build-the-compiler) and Z3 prepared.
+
+Run `make verify-examples` for a complete local reproduction. It requires
+`z3` on `PATH`, Python 3.11 or newer and the compiler toolchain. This
+[driver](verify_examples.py) also compares the memory build to the CPU
+receipt for each source and runs the linked fixture. Every invocation
+must finish successfully. A witness query needs SAT, a violation query
+needs UNSAT. To keep the bundles in a new directory, use
+`python3 -B compiler/tests/verify_examples.py --out target/example-proofs`
+after building the compiler. Use a fresh output path for each run.
+`RATTLE` can name a different compiler executable.
+The [release inventory check](../verification.md#check-the-reviewed-example-inventory)
+also binds the ten module hashes and the method guarantees to a reviewed
+record. It catches a lost promise even if both builds lost it and the
+total counts stayed equal. The [reader test](../../release/tests/linked_replay.py)
+uses temporary copies of real linked outputs to check eight changes.
+
+```sh
+cargo test --locked --test proof_scenarios --test proof_review --test linked -- --test-threads=1
+cargo test --locked --test typed -- proof_library
+cargo test --locked --lib -- linked:: token::tests
+```
+
+- [Example scenarios](proof_scenarios.rs) check both optimization targets,
+  121 exported entries across five contracts and negative cases with a
+  specific expected reason. A parse failure cannot satisfy a semantic test.
+- [Language checks](typed/proof_library.rs) separate existential cases,
+  first failures, alias-aware bounds, conditional replies, lifetime changes
+  and contract-wide preservation. A newly added writer must preserve the
+  invariant even outside its local success promise.
+- [Review tests](proof_review.rs) exercise the [three example files](../../examples/proof-review/),
+  old versus new domains, incomplete or altered evidence and case replay.
+- [Linked CLI tests](linked.rs) verify the source and CPU bindings.
+  [Transition controls](internal/linked.rs) change a target, an
+  authorization child, an event schema and a retained share debit.
+  [Profile tests](internal/token_profile.rs) check event and positive-case
+  requirements separately from the implementation's own promises.
+
+The full coverage gates are separate from the number of rules or examples
+proved. Run the [coverage command](#compiler-coverage) after batching the
+changes. A successful CLI test invokes the actual upstream prover on a
+supported local host.
 
 ## Reusable conditions
 

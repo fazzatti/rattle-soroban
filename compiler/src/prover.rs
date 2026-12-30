@@ -10,19 +10,59 @@ use std::{
 const CORE: &str = "bazel-out/k8-fastbuild/bin/library/core/core";
 const TACTIC: &str = "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n";
 
+/// Only a completed source check can produce this binding.
+pub struct Theorem {
+    pub(crate) model_sha256: String,
+}
+
 pub enum Verdict {
-    Proved,
+    Proved(Theorem),
     Unproved(String),
 }
 
-pub fn prove(source: &str, temp: &Path, verbose: bool) -> crate::BuildResult<Verdict> {
-    // Stellar plugin installs and source checkouts may use a symlink.
-    let exe = env::current_exe()?.canonicalize()?;
-    let root = exe
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("Missing compiler resources")?
-        .join("prover");
+impl Verdict {
+    pub(crate) fn require(self) -> crate::verifier::Result<Theorem> {
+        match self {
+            Self::Proved(theorem) => Ok(theorem),
+            Self::Unproved(reason) => Err(reason.into()),
+        }
+    }
+}
+
+/// Always use a fresh private directory. Existing theorem files and
+/// cached successes cannot satisfy a request, including a linked one.
+pub fn prove(source: &str, verbose: bool) -> crate::verifier::Result<Verdict> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REQUEST: AtomicUsize = AtomicUsize::new(0);
+    let id = REQUEST.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("rattle-check-{}-{id}", std::process::id()));
+    let mut directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(&path)?;
+    let outcome = path
+        .canonicalize()
+        .map_err(Into::into)
+        .and_then(|temp| run(source, &temp, verbose));
+    fs::remove_dir_all(path)?;
+    outcome
+}
+
+pub(crate) fn resources(exe: &Path) -> std::path::PathBuf {
+    let bin = exe.parent().unwrap();
+    let release = if bin.ends_with("deps") {
+        bin.parent().unwrap()
+    } else {
+        bin
+    };
+    release.join("../prover")
+}
+
+fn run(source: &str, temp: &Path, verbose: bool) -> crate::verifier::Result<Verdict> {
+    let root = resources(&env::current_exe()?.canonicalize()?);
     let recipe = fs::read_to_string(root.join("theorem.args")).map_err(|_| {
         "  ✗ Verification resources missing. Use the complete compiler or run make compiler in the checkout."
     })?;
@@ -95,7 +135,9 @@ pub fn prove(source: &str, temp: &Path, verbose: bool) -> crate::BuildResult<Ver
         std::thread::sleep(Duration::from_millis(25));
     };
     if status.success() && fs::metadata(theorem).is_ok_and(|m| m.len() > 0) {
-        return Ok(Verdict::Proved);
+        return Ok(Verdict::Proved(Theorem {
+            model_sha256: crate::verifier::digest(source.as_bytes()),
+        }));
     }
     let bytes = fs::read(&log)?;
     let error = String::from_utf8_lossy(&bytes);

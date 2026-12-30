@@ -1,0 +1,12 @@
+#![dialect(Rust)]
+#![soroban]
+
+#[contract]
+pub fn echo(x: u32) -> u32
+    requires { x > 0 }
+    cover { x == 7 }
+    reads {}
+    ensures { result == x }
+{
+    x
+}

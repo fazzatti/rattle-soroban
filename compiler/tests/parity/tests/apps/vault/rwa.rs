@@ -59,6 +59,19 @@ fn denied(vault: &Pair, method: &str, args: (i128, &Address, &Address, &Address)
 
 #[test]
 fn both_the_pool_and_the_redeeming_holder_need_eligible_identities() {
+    redemption(20_000_000);
+}
+
+// Exercise both edges and a non-round interior value of the linked proof's
+// symbolic range. Each run starts from freshly installed SDK and Rattle guests.
+#[test]
+fn partial_redemption_retries_pay_only_the_request() {
+    for amount in [1, 7_654_321, 19_999_999] {
+        redemption(amount);
+    }
+}
+
+fn redemption(request: i128) {
     let token_code = bytes("rwa");
     let policy_code = bytes("policy");
     let (vault, [admin, issuer, alice, bob, asset, verifier]) =
@@ -125,7 +138,7 @@ fn both_the_pool_and_the_redeeming_holder_need_eligible_identities() {
     policy.returns("is_eligible", (&bob,), false);
     vault.returns("transfer", (&alice, &bob, amount), ());
     events(&vault, &[(pool, "transfer")]);
-    let redeem = (amount, &bob, &bob, &bob);
+    let redeem = (request, &bob, &bob, &bob);
     denied(&vault, "redeem", redeem, 3);
     policy.returns("set_eligibility", (&bob, 2u32, 2_000u64), ());
     denied(&vault, "redeem", redeem, 4); // Valid grant, disallowed country.
@@ -135,16 +148,19 @@ fn both_the_pool_and_the_redeeming_holder_need_eligible_identities() {
     token.returns("balance", (&bob,), 0i128);
 
     policy.returns("set_eligibility", (&bob, 1u32, 2_000u64), ());
-    vault.returns("redeem", redeem, amount);
+    vault.returns("redeem", redeem, request);
     // The vault itself authorizes the outbound transfer as direct invoker.
     assert_eq!(
         vault.env().auths(),
         vec![(bob.clone(), invocation(pool, "redeem", redeem, vec![]))]
     );
     events(&vault, &[(&asset, "transfer"), (pool, "withdraw")]);
-    vault.returns("total_supply", (), 0i128);
-    vault.returns("total_assets", (), 0i128);
-    vault.returns("balance", (&bob,), 0i128);
-    token.returns("balance", (&bob,), amount);
+    let remaining = amount - request;
+    vault.returns("total_supply", (), remaining);
+    vault.returns("total_assets", (), remaining);
+    vault.returns("balance", (&bob,), remaining);
+    token.returns("balance", (pool,), remaining);
+    token.returns("balance", (&bob,), request);
+    token.returns("balance", (&alice,), 100_000_000i128 - amount);
     token.returns("total_supply", (), 100_000_000i128);
 }

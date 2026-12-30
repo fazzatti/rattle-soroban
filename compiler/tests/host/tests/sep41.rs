@@ -66,11 +66,11 @@ impl Host {
         )
     }
 
-    fn deploy(wasm: &[u8]) -> Self {
+    fn deploy(wasm: &[u8], ledger: u32) -> Self {
         let env = Env::new_with_config(EnvTestConfig {
             capture_snapshot_at_drop: false,
         });
-        env.ledger().set_sequence_number(100);
+        env.ledger().set_sequence_number(ledger);
         env.ledger().set_max_entry_ttl(1_000_000);
         env.ledger().set_min_persistent_entry_ttl(20_000);
         env.ledger().set_min_temp_entry_ttl(5);
@@ -161,9 +161,13 @@ struct Pair {
 
 impl Pair {
     fn new(rust: &[u8], rattle: &[u8]) -> Self {
+        Self::at(rust, rattle, 100)
+    }
+
+    fn at(rust: &[u8], rattle: &[u8], ledger: u32) -> Self {
         let p = Self {
-            rust: Host::deploy(rust),
-            rattle: Host::deploy(rattle),
+            rust: Host::deploy(rust, ledger),
+            rattle: Host::deploy(rattle, ledger),
         };
         assert_ne!(p.rust.code, p.rattle.code);
         assert_eq!(ScAddress::from(&p.rust.id), ScAddress::from(&p.rattle.id));
@@ -372,6 +376,30 @@ fn direct(p: Pair) {
     p.expect("burn", (owner, 3i128), ());
     p.event("burn", &[owner], Units { amount: 3 });
     p.expect("balance", (owner,), ISSUE - 19);
+}
+
+// Build the named self_transfer case from the constructor using public
+// methods only. The SMT witness itself promises no deployment history.
+fn delegated_boundary(p: Pair) {
+    let owner = &p.rust.owner;
+    let op = &p.rust.spender;
+    p.expect("burn", (owner, ISSUE - 12), ());
+    p.expect("approve", (owner, op, 7i128, 80u32), ());
+    p.grant(Some((7, 80, 4)));
+    p.expect("transfer_from", (op, owner, owner, 3i128), ());
+    p.event("transfer", &[owner, owner], 3i128);
+    p.expect("balance", (owner,), 12i128);
+    p.grant(Some((4, 80, 4)));
+    p.expect("allowance", (owner, op), 4i128);
+    p.reject("burn_from", (owner, owner, 1i128), 101);
+    p.advance(81);
+    p.expect("allowance", (owner, op), 0i128);
+    p.reject("transfer_from", (op, owner, owner, 3i128), 101);
+    p.expect("transfer_from", (op, owner, owner, 0i128), ());
+    p.grant(Some((4, 80, 3)));
+    p.expect("approve", (owner, op, 7i128, 85u32), ());
+    p.expect("approve", (owner, op, 2i128, 85u32), ());
+    p.grant(Some((2, 85, 4)));
 }
 
 fn delegated(p: Pair) {
@@ -642,6 +670,7 @@ fn openzeppelin_base_and_rattle_match_on_the_soroban_host() {
     metadata::projections(Pair::new(&rust, &rattle));
     wide::routes(Pair::new(&rust, &rattle));
     wide::spending(Pair::new(&rust, &rattle));
+    delegated_boundary(Pair::at(&rust, &rattle, 80));
     delegated(Pair::new(&rust, &rattle));
     failures(Pair::new(&rust, &rattle));
     allowance_projections(Pair::new(&rust, &rattle));

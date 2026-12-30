@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 #![soroban]
 
+use rattle::proof::nft;
 use soroban_sdk::{
     assert_with_error, contract, contracterror, contractevent, contractimpl, contracttype,
     symbol_short, Address, Bytes, Env, String, Symbol, I256,
@@ -104,9 +105,15 @@ struct Batch {
 #[contract]
 pub struct Collectible;
 
+// Both owner and global indexes are mutual inverses, with no gaps.
+invariant {
+    nft::enumerated(Owner, Count, Index, Tokens, GlobalIndex, GlobalTokens, Supply, Next)
+}
+
 #[contractimpl]
 impl Collectible {
     pub fn __constructor(env: Env, uri: String, name: String, symbol: String, owner: Address)
+        reads {}
         modifies { Issuer, BaseUri, Name, Ticker, Next, Supply, DefaultRoyalty }
         ensures { Issuer == owner && Next == 0 && Supply == 0 }
         ensures { Name == name && Ticker == symbol && BaseUri == uri }
@@ -262,6 +269,7 @@ impl Collectible {
 
     pub fn mint(env: Env, to: Address) -> u32
         requires_auth { Issuer }
+        reads { Issuer, Next, Supply, Count[to] }
         modifies {
             Supply, Next, GlobalIndex[Next], GlobalTokens[Supply], Owner[Next], Count[to],
             Index[Next], Tokens[(to,Count[to])]
@@ -284,8 +292,16 @@ impl Collectible {
 
     pub fn mint_range(env: Env, to: Address, amount: u32) -> u32
         requires_auth { Issuer }
+        reads { Issuer, Next, Supply, Count[to] }
         modifies { Next, Supply, Owner, Count[to], Index, Tokens, GlobalIndex, GlobalTokens }
         traps_if { amount == 0 || amount > 8 }
+        rejects {
+            Issuer.has() && (amount == 0 || amount > 8) => NonFungibleTokenError::InvalidAmount
+        }
+        cover { single: amount == 1 }
+        cover { full_range: amount == 8 }
+        cover { below_min: Issuer.has() && amount == 0 => NonFungibleTokenError::InvalidAmount }
+        cover { above_max: Issuer.has() && amount == 9 => NonFungibleTokenError::InvalidAmount }
         ensures { result == old(Next) }
         ensures { Next == old(Next) + amount }
         ensures { Supply == old(Supply) + amount }
@@ -330,6 +346,7 @@ impl Collectible {
         modifies { env.storage().persistent().extend_ttl(&DataKey::Owner(token_id), TOKEN_TTL_THRESHOLD, TOKEN_TTL) }
         traps_if { !Owner.has(token_id) }
         ensures { result.is_some() == (Approved.has(token_id) && env.ledger().sequence() <= Until[token_id]) }
+        ensures { result.is_none() || result.unwrap() == old(Approved[token_id]) }
     {
         let persistent = env.storage().persistent();
         Self::owner_of(env.clone(), token_id);
@@ -363,6 +380,7 @@ impl Collectible {
 
     pub fn approve_for_all(env: Env, owner: Address, operator: Address, live_until_ledger: u32)
         requires_auth { owner }
+        reads {}
         modifies { Operators[(owner,operator)] }
         ensures { Operators[(owner,operator)] == live_until_ledger }
         emits { ApproveForAll(owner,operator,live_until_ledger) }
@@ -394,6 +412,10 @@ impl Collectible {
         live_until_ledger: u32,
     )
         requires_auth { approver }
+        reads {
+            Owner[token_id], Operators[(Owner[token_id], approver)], Approved[token_id],
+            Until[token_id], temporary[token_id]
+        }
         modifies {
             Approved[token_id], Until[token_id], temporary[token_id],
             env.storage().persistent().extend_ttl(&DataKey::Owner(token_id), TOKEN_TTL_THRESHOLD, TOKEN_TTL)
@@ -408,6 +430,7 @@ impl Collectible {
                 Approve(approver,token_id,old(Approved[token_id]),live_until_ledger)
             }
         }
+        ensures { live_until_ledger == 0 || Approved[token_id] == approved }
     {
         let persistent = env.storage().persistent();
         approver.require_auth();
@@ -502,13 +525,23 @@ impl Collectible {
 
     pub fn transfer(env: Env, from: Address, to: Address, token_id: u32)
         requires_auth { from }
+        reads {
+            Owner[token_id], Index[token_id], Count[from],
+            if Count[from] > 0 { Tokens[(from, Count[from] - 1)] },
+            Count[to]
+        }
         modifies { Owner[token_id], Count[from], Count[to], Index, Tokens, Approved[token_id], Until[token_id], temporary[token_id] }
         traps_if { from != Owner[token_id] }
-        ensures { Owner[token_id] == to && !Approved.has(token_id) }
+        apply { nft::owner(Owner, token_id, to) }
+        apply { nft::clear_approval(Approved, Until, token_id) }
         ensures { from == to || Count[from] == old(Count[from]) - 1 }
         ensures { from == to || Count[to] == old(Count[to]) + 1 }
         ensures { from != to || Count[from] == old(Count[from]) }
         emits { Transfer(from,to,token_id) }
+        ensures { temporary[token_id].is_none() }
+        cover { self_with_approval: from == to && Approved.has(token_id) && Until.has(token_id) }
+        cover { swap_tail: from != to && Count[from] == 2 && Index[token_id] == 0
+            && Tokens.has((from, 1)) && Tokens[(from, 1)] != token_id }
     {
         from.require_auth();
         Self::move_token(&env, from, to, token_id);
@@ -516,13 +549,26 @@ impl Collectible {
 
     pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, token_id: u32)
         requires_auth { spender }
+        reads {
+            Operators[(from, spender)], Approved[token_id], Until[token_id], Owner[token_id],
+            Index[token_id], Count[from],
+            if Count[from] > 0 { Tokens[(from, Count[from] - 1)] },
+            Count[to]
+        }
         modifies { Owner[token_id], Count[from], Count[to], Index, Tokens, Approved[token_id], Until[token_id], temporary[token_id] }
         traps_if { !Self::authorized(&env, spender, from, token_id) || from != Owner[token_id] }
-        ensures { Owner[token_id] == to && !Approved.has(token_id) }
+        apply { nft::owner(Owner, token_id, to) }
+        apply { nft::clear_approval(Approved, Until, token_id) }
         ensures { from == to || Count[from] == old(Count[from]) - 1 }
         ensures { from == to || Count[to] == old(Count[to]) + 1 }
         ensures { from != to || Count[from] == old(Count[from]) }
         emits { Transfer(from,to,token_id) }
+        ensures { temporary[token_id].is_none() }
+        cover { last_operator_ledger: from != spender && from != to && !Approved.has(token_id)
+            && env.ledger().sequence() > 0 && Operators[(from, spender)] == env.ledger().sequence() }
+        cover { operator_expired: from != spender && !Approved.has(token_id) && Owner.has(token_id)
+            && Operators[(from, spender)] > 0 && Operators[(from, spender)] < env.ledger().sequence()
+            => NonFungibleTokenError::InsufficientApproval }
     {
         spender.require_auth();
         assert_with_error!(
@@ -557,6 +603,12 @@ impl Collectible {
 
     pub fn burn(env: Env, from: Address, token_id: u32)
         requires_auth { from }
+        reads {
+            Owner[token_id], Index[token_id], Count[from],
+            if Count[from] > 0 { Tokens[(from, Count[from] - 1)] },
+            Supply, GlobalIndex[token_id],
+            if Supply > 0 { GlobalTokens[Supply - 1] }
+        }
         modifies {
             Owner[token_id], Count[from], Index, Tokens, Approved[token_id], Until[token_id], temporary[token_id],
             Supply, GlobalIndex, GlobalTokens, Royalty[token_id]
@@ -565,6 +617,9 @@ impl Collectible {
         ensures { Supply == old(Supply) - 1 }
         ensures { !Owner.has(token_id) && !Royalty.has(token_id) }
         emits { Burn(from,token_id) }
+        apply { nft::clear_approval(Approved, Until, token_id) }
+        ensures { temporary[token_id].is_none() }
+        cover { last_token: Supply == 1 && Count[from] == 1 && GlobalIndex[token_id] == 0 }
     {
         from.require_auth();
         Self::destroy(&env, from, token_id);
@@ -572,6 +627,13 @@ impl Collectible {
 
     pub fn burn_from(env: Env, spender: Address, from: Address, token_id: u32)
         requires_auth { spender }
+        reads {
+            Operators[(from, spender)], Approved[token_id], Until[token_id], Owner[token_id],
+            Index[token_id], Count[from],
+            if Count[from] > 0 { Tokens[(from, Count[from] - 1)] },
+            Supply, GlobalIndex[token_id],
+            if Supply > 0 { GlobalTokens[Supply - 1] }
+        }
         modifies {
             Owner[token_id], Count[from], Index, Tokens, Approved[token_id], Until[token_id], temporary[token_id],
             Supply, GlobalIndex, GlobalTokens, Royalty[token_id]
@@ -580,6 +642,8 @@ impl Collectible {
         ensures { Supply == old(Supply) - 1 }
         ensures { !Owner.has(token_id) && !Royalty.has(token_id) }
         emits { Burn(from,token_id) }
+        apply { nft::clear_approval(Approved, Until, token_id) }
+        ensures { temporary[token_id].is_none() }
     {
         spender.require_auth();
         assert_with_error!(
@@ -606,6 +670,7 @@ impl Collectible {
 
     pub fn set_default_royalty(env: Env, receiver: Address, basis_points: u32, operator: Address)
         requires_auth { operator }
+        reads { Issuer }
         modifies { DefaultRoyalty }
         traps_if { operator != Issuer || basis_points > 10000 }
         ensures { DefaultRoyalty.0 == receiver && DefaultRoyalty.1 == basis_points }
@@ -626,6 +691,7 @@ impl Collectible {
         operator: Address,
     )
         requires_auth { operator }
+        reads { Issuer, Owner[token_id] }
         modifies { Royalty[token_id] }
         traps_if { operator != Issuer || !Owner.has(token_id) || basis_points > 10000 }
         ensures { Royalty[token_id].0 == receiver && Royalty[token_id].1 == basis_points }
@@ -643,6 +709,7 @@ impl Collectible {
 
     pub fn remove_token_royalty(env: Env, token_id: u32, operator: Address)
         requires_auth { operator }
+        reads { Issuer }
         modifies { Royalty[token_id] }
         traps_if { operator != Issuer }
         ensures { !Royalty.has(token_id) }
@@ -655,6 +722,7 @@ impl Collectible {
 
     pub fn mint_with_royalty(env: Env, to: Address, receiver: Address, basis_points: u32) -> u32
         requires_auth { Issuer }
+        reads { Issuer, Next, Supply, Count[to] }
         modifies { Next, Supply, GlobalIndex, GlobalTokens, Owner, Count[to], Index, Tokens, Royalty }
         traps_if { basis_points > 10000 }
         ensures { Owner[result] == to && Royalty[result].0 == receiver && Royalty[result].1 == basis_points }

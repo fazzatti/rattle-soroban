@@ -87,6 +87,8 @@ mod imports;
 #[cfg(feature = "compiler")]
 pub use imports::embed_contract_files;
 #[cfg(feature = "compiler")]
+pub mod prover;
+#[cfg(feature = "compiler")]
 mod rattle;
 #[cfg(feature = "compiler")]
 pub mod report;
@@ -97,7 +99,7 @@ mod wasm;
 #[cfg(feature = "compiler")]
 pub use manifest::OptimizationGoal;
 #[cfg(feature = "compiler")]
-pub use soroban::{client, inspect_sdk_wasm, interface, Interface, SdkArtifact};
+pub use soroban::{client, inspect_sdk_wasm, interface, review, Interface, SdkArtifact};
 
 /// Compilation prepares both proof inputs. Projecting a supported loop
 /// summary requires local induction checks. Verifying the complete contract
@@ -113,7 +115,7 @@ pub struct Compilation {
 /// Direct dependencies of a method in a focused proof. A repeated call is
 /// listed once here. Its exact count and order are still checked in the proof.
 #[cfg(feature = "compiler")]
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct Callees {
     pub caller: String,
     pub entries: Vec<String>,
@@ -140,14 +142,20 @@ impl Checks {
         output: Option<&std::path::Path>,
         report: Option<report::Report>,
     ) -> verifier::Result<()> {
-        let scope = match self.target.as_deref() {
+        verifier::verify_all(wasm, &self.contracts, self.scope(output)?, report)
+    }
+
+    fn scope<'a>(
+        &'a self,
+        output: Option<&'a std::path::Path>,
+    ) -> verifier::Result<verifier::Scope<'a>> {
+        Ok(match self.target.as_deref() {
             Some(_) if output.is_some() => {
                 return Err("Saved proof files require whole-contract verification.".into())
             }
             Some(name) => verifier::Scope::Function(name),
             None => verifier::Scope::Contract(output),
-        };
-        verifier::verify_all(wasm, &self.contracts, scope, report)
+        })
     }
 }
 
@@ -161,6 +169,17 @@ fn unknown_entry(name: &str) -> String {
 #[cfg(feature = "compiler")]
 pub fn compile_function(source: &str, name: &str) -> Result<Compilation, String> {
     prepare(source, true, Some(name))
+}
+
+/// Select one typed Soroban entry while preserving the optimization
+/// goal (and the full exported Wasm) of its corresponding whole build.
+#[cfg(feature = "compiler")]
+pub fn compile_function_for(
+    source: &str,
+    name: &str,
+    goal: OptimizationGoal,
+) -> Result<Compilation, String> {
+    soroban::compile(source, true, false, Some(name), goal)
 }
 
 /// Collect checks for annotated contracts, or require them for every export.

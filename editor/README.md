@@ -181,6 +181,32 @@ help. The extension leaves your project's `.rs` files to your Rust tools.
 
 ## Check a proof
 
+Use extension 0.2.0 with the 0.4.0 compiler for the
+[reusable proof library](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/verification.md).
+Open a saved `.rt` file in a trusted workspace. The Command Palette offers
+two additional reviews.
+
+- **Rattle: Verify and Explain Proofs** runs `verify --expand --explain`
+  on the saved contract. The expansion describes what the author asked for.
+  A completed result identifies the checked properties, scope and assumptions.
+- **Rattle: Compare Proofs with a Receipt** lets you choose a previously
+  approved `receipt.json`. Keep it alongside its entire proof directory.
+  The editor passes the selected path, optimization goal and profile to the
+  compiler, which reconstructs and rechecks the baseline. A missing or
+  incompatible baseline requires review.
+
+Try the [change review](https://github.com/fazzatti/rattle-soroban/tree/main/examples/proof-review)
+from the terminal first, then compare `stronger.rt` with the receipt from
+`echo.rt`. Changing the file makes the previous result stale. Save and run
+the command again. No background proof runs as you type.
+
+Hover over `cover`, `rejects`, `renews`, `live_until`, `invariant` and
+imported laws to inspect their scope. Follow `response(price)` to its call
+declaration. Under **Refactor**, review suggestions for an open read set,
+a zero-amount case, the returned identity, a required renewal or a named
+reply. Apply only the edits that express your intent. Every suggestion
+still needs a proof.
+
 Live checks report the first syntax or type error in the current buffer.
 They do not open neighboring Wasm files. In the [file import example](https://github.com/fazzatti/rattle-soroban/blob/main/compiler/tests/parity/files/contract.rt),
 the editor places an informational message on `contractimport!` when
@@ -236,7 +262,7 @@ A passing `total` can share a file with an unrelated method that breaks
 its own rules. A verified build will reject that file. Use **Verify Current
 Contract** to check every entry point before building.
 
-Both VS Code verification commands run locally and leave existing Wasm and
+All four verification commands run locally and leave existing Wasm and
 proof files alone. They never run on save or send transactions. Cancel from
 the progress notification. If the file changes during a proof, save and
 verify again.

@@ -35,6 +35,7 @@ mod typed {
     mod patterns;
     mod presence;
     mod primitive;
+    mod proof_library;
     mod receivers;
     mod schemas;
     mod scratch;

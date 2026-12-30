@@ -45,6 +45,32 @@ test('the bundled front end has no system, network or host imports', async () =>
   assert.deepEqual(WebAssembly.Module.imports(module), []);
 });
 
+test('the packaged bridge clears proof actions on malformed or silent frames', async () => {
+  const { instance } = await WebAssembly.instantiate(await readFile(wasm));
+  const server = instance.exports;
+  function exchange(message) {
+    const bytes = Buffer.from(typeof message === 'string' ? message : JSON.stringify(message));
+    const offset = server.input(bytes.length);
+    new Uint8Array(server.memory.buffer, offset, bytes.length).set(bytes);
+    const reply = server.dispatch();
+    const size = server.output_len();
+    return size ? JSON.parse(Buffer.from(server.memory.buffer, reply, size).toString('utf8')) : null;
+  }
+
+  const text = await readFile(new URL('../../examples/verified-counter/counter.rt', import.meta.url), 'utf8');
+  assert.equal(exchange({ id: 1, method: 'initialize', params: {} }).id, 1);
+  const document = { uri, languageId: 'rattle', version: 4, text };
+  assert.equal(exchange({ method: 'textDocument/didOpen', params: { textDocument: document } }).method,
+    'textDocument/publishDiagnostics');
+  const query = { method: 'textDocument/codeLens', params: { textDocument: { uri } } };
+  assert.equal(exchange({ id: 2, ...query }).result[1].command.command, 'rattle.verifyFunction');
+  assert.equal(exchange('{'), null);
+  const next = exchange({ id: 3, ...query });
+  assert.equal(next.id, 3);
+  assert.deepEqual(next.result[1].command.arguments, [{ uri, version: 4, name: 'increment' }]);
+  assert.equal(exchange({ method: 'initialized', params: {} }), null);
+});
+
 test('the isolated worker publishes a diagnostic and clears it on a new version', async t => {
   const send = await connect(t);
   const invalid = await send({ method: 'textDocument/didOpen', params: {
@@ -225,11 +251,13 @@ test('the RWA batch_mint signature places each loop hint on its own closing line
   const editor = editorAt(text, 'pub fn batch_mint(');
   const start = editor.selection.active.line;
   const options = decorations(editor, result.hints, 'active');
-  assert.deepEqual(options.map(item => item.range.end.line - start), [1, 2, 6, 12, 16, 17]);
-  assert.equal(options[2].renderOptions.after.contentText, 'May change only the listed storage entries for each i in 0..to_list.len()');
-  assert.equal(options[4].renderOptions.after.contentText, 'Must hold for each i in 0..to_list.len()');
-  editor.selection.active.line = start + 10;
+  assert.deepEqual(options.map(item => item.range.end.line - start), [1, 2, 6, 7, 11, 17, 21, 22]);
+  assert.equal(options[1].renderOptions.after.contentText, 'May read only from Members[symbol_short!("manager")]');
+  assert.equal(options[2].renderOptions.after.contentText, 'May read only the listed storage entries for each i in 0..to_list.len()');
+  assert.equal(options[4].renderOptions.after.contentText, 'May change only the listed storage entries for each i in 0..to_list.len()');
+  assert.equal(options[6].renderOptions.after.contentText, 'Must hold for each i in 0..to_list.len()');
+  editor.selection.active.line = start + 15;
   const [calls] = decorations(editor, result.hints, 'active');
-  assert.equal(calls.range.end.line, start + 12);
+  assert.equal(calls.range.end.line, start + 17);
   assert.equal(calls.renderOptions.after.contentText, 'Must make the specified calls with these arguments for each i in 0..to_list.len()');
 });

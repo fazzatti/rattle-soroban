@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 #![soroban]
 
+use rattle::proof::{fungible, grant, vault};
 use soroban_sdk::{
     assert_with_error, contract, contracterror, contractevent, contractimpl, contracttype,
     symbol_short, token, Address, Env, MuxedAddress, String, Symbol, I256,
@@ -126,6 +127,11 @@ enum FungibleTokenError {
 #[contract]
 pub struct Vault;
 
+// Fresh deployment and every committed entry, including transfers to self.
+invariant { Supply == sum(Shares) }
+invariant { grant::paired(Allowance, Expiry) }
+invariant { for owner in keys(Shares) { Shares[owner] >= 0 } }
+
 #[contractimpl]
 impl Vault {
     pub fn __constructor(
@@ -135,15 +141,18 @@ impl Vault {
         asset: Address,
         decimals_offset: u32,
     )
+        reads {}
         modifies { Name, Ticker, Asset, Supply, Decimals, Virtual }
-        calls { token::decimals(asset) }
+        calls { precision: token::decimals(asset) }
         ensures { Asset == asset }
         ensures { Supply == 0 }
         traps_if { decimals_offset > 10 }
         ensures { Name == name && Ticker == symbol }
-        ensures { Decimals == response(0) + decimals_offset }
+        ensures { Decimals == response(precision) + decimals_offset }
         ensures { Virtual >= 1 && Virtual <= 10000000000 }
-        ensures { decimals_offset != 0 || Virtual == 1 }
+        ensures { vault::scale(Virtual, decimals_offset) }
+        cover { largest_scale: decimals_offset == 10 && response(precision) == 7 }
+        cover { invalid_offset: decimals_offset == 11 => VaultTokenError::VaultMaxDecimalsOffsetExceeded }
     {
         let instance = env.storage().instance();
         assert_with_error!(&env, decimals_offset <= 10, VaultTokenError::VaultMaxDecimalsOffsetExceeded);
@@ -171,8 +180,8 @@ impl Vault {
 
     pub fn total_assets(env: Env) -> i128
         reads { Asset }
-        calls { token::balance(Asset, env.current_contract_address()) }
-        ensures { result == response(0) }
+        calls { held: token::balance(Asset, env.current_contract_address()) }
+        ensures { result == response(held) }
         ensures { result >= 0 }
     {
         let assets = token::TokenClient::new(&env, &env.storage().instance().get(&ASSET).unwrap())
@@ -208,9 +217,9 @@ impl Vault {
 
     pub fn decimals(env: Env) -> u32
         reads { Asset, Virtual }
-        calls { token::decimals(Asset) }
-        ensures { result >= response(0) && result - response(0) <= 10 }
-        ensures { Virtual != 1 || result == response(0) }
+        calls { precision: token::decimals(Asset) }
+        ensures { result >= response(precision) && result - response(precision) <= 10 }
+        ensures { Virtual != 1 || result == response(precision) }
     {
         // The previous layout stores 10^offset. Recover the offset so a
         // change in the underlying token's precision is reflected immediately.
@@ -268,14 +277,9 @@ impl Vault {
 
     pub fn convert_to_shares(env: Env, assets: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if assets > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if assets > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { assets < 0 }
-        ensures { assets != 0 || result == 0 }
-        ensures {
-            assets == 0 || result as I256
-                == (assets as I256 * (Supply as I256 + Virtual as I256))
-                    / (response(0) as I256 + 1)
-        }
+        ensures { vault::deposit_floor(result, assets, Supply, Virtual, response(price)) }
     {
         assert_with_error!(&env, assets >= 0, VaultTokenError::VaultInvalidAssetsAmount);
         if assets == 0 {
@@ -292,14 +296,9 @@ impl Vault {
 
     pub fn convert_to_assets(env: Env, shares: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if shares > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if shares > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { shares < 0 }
-        ensures { shares != 0 || result == 0 }
-        ensures {
-            shares == 0 || result as I256
-                == (shares as I256 * (response(0) as I256 + 1))
-                    / (Supply as I256 + Virtual as I256)
-        }
+        ensures { vault::redeem_floor(result, shares, Supply, Virtual, response(price)) }
     {
         assert_with_error!(&env, shares >= 0, VaultTokenError::VaultInvalidSharesAmount);
         if shares == 0 {
@@ -316,29 +315,24 @@ impl Vault {
 
     pub fn preview_deposit(env: Env, assets: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if assets > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if assets > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { assets < 0 }
-        ensures { assets != 0 || result == 0 }
-        ensures {
-            assets == 0 || result as I256
-                == (assets as I256 * (Supply as I256 + Virtual as I256))
-                    / (response(0) as I256 + 1)
-        }
+        ensures { vault::deposit_floor(result, assets, Supply, Virtual, response(price)) }
+        cover { empty: assets == 1 && Supply == 0 && Virtual == 1 && response(price) == 0 && result == 1 }
+        cover { donated: assets == 1 && Supply == 0 && Virtual == 1 && response(price) == 1 && result == 0 }
+        cover { maximum: assets == i128::MAX && Supply == 0 && Virtual == 1 && response(price) == 0 && result == i128::MAX }
+        cover { no_quote: assets == 0 && result == 0 }
     {
         Self::convert_to_shares(env.clone(), assets)
     }
 
     pub fn preview_mint(env: Env, shares: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if shares > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if shares > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { shares < 0 }
-        ensures { shares != 0 || result == 0 }
-        ensures {
-            shares == 0 || result as I256
-                == (shares as I256 * (response(0) as I256 + 1)
-                    + (Supply as I256 + Virtual as I256 - 1))
-                    / (Supply as I256 + Virtual as I256)
-        }
+        ensures { vault::mint_ceil(result, shares, Supply, Virtual, response(price)) }
+        cover { round_up: shares == 1 && Supply == 1 && Virtual == 1 && response(price) == 2 && result == 2 }
+        cover { exact: shares == 2 && Supply == 1 && Virtual == 1 && response(price) == 2 && result == 3 }
     {
         assert_with_error!(&env, shares >= 0, VaultTokenError::VaultInvalidSharesAmount);
         if shares == 0 {
@@ -355,14 +349,11 @@ impl Vault {
 
     pub fn preview_withdraw(env: Env, assets: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if assets > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if assets > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { assets < 0 }
-        ensures { assets != 0 || result == 0 }
-        ensures {
-            assets == 0 || result as I256
-                == (assets as I256 * (Supply as I256 + Virtual as I256) + response(0) as I256)
-                    / (response(0) as I256 + 1)
-        }
+        ensures { vault::withdraw_ceil(result, assets, Supply, Virtual, response(price)) }
+        cover { round_up: assets == 1 && Supply == 1 && Virtual == 1 && response(price) == 2 && result == 1 }
+        cover { exact: assets == 3 && Supply == 1 && Virtual == 1 && response(price) == 2 && result == 2 }
     {
         assert_with_error!(&env, assets >= 0, VaultTokenError::VaultInvalidAssetsAmount);
         if assets == 0 {
@@ -379,14 +370,10 @@ impl Vault {
 
     pub fn preview_redeem(env: Env, shares: i128) -> i128
         reads { Asset, Supply, Virtual }
-        calls { if shares > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if shares > 0 { price: token::balance(Asset, env.current_contract_address()) } }
         traps_if { shares < 0 }
-        ensures { shares != 0 || result == 0 }
-        ensures {
-            shares == 0 || result as I256
-                == (shares as I256 * (response(0) as I256 + 1))
-                    / (Supply as I256 + Virtual as I256)
-        }
+        ensures { vault::redeem_floor(result, shares, Supply, Virtual, response(price)) }
+        cover { round_down: shares == 2 && Supply == 2 && Virtual == 1 && response(price) == 3 && result == 2 }
     {
         Self::convert_to_assets(env.clone(), shares)
     }
@@ -432,9 +419,9 @@ impl Vault {
     pub fn max_deposit(env: Env, receiver: Address) -> i128
         reads { Asset, Supply, Virtual }
         calls {
-            if Supply < i128::MAX - Virtual { token::balance(Asset, env.current_contract_address()) },
-            if Supply < i128::MAX - Virtual && response(0) < i128::MAX {
-                token::balance(Asset, env.current_contract_address())
+            if Supply < i128::MAX - Virtual { limit: token::balance(Asset, env.current_contract_address()) },
+            if Supply < i128::MAX - Virtual && response(limit) < i128::MAX {
+                price: token::balance(Asset, env.current_contract_address())
             }
         }
         ensures { result >= 0 }
@@ -459,11 +446,11 @@ impl Vault {
     pub fn max_redeem(env: Env, owner: Address) -> i128
         reads { Asset, Supply, Virtual, Shares[owner] }
         modifies { env.storage().persistent().extend_ttl(&DataKey::Shares(owner), TOKEN_TTL_THRESHOLD, TOKEN_TTL) }
-        calls { if Shares[owner] > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if Shares[owner] > 0 { held: token::balance(Asset, env.current_contract_address()) } }
         ensures { result == 0 || result == Shares[owner] }
         ensures {
             Shares[owner] == 0 || (result == 0) ==
-                ((Shares[owner] as I256 * (response(0) as I256 + 1))
+                ((Shares[owner] as I256 * (response(held) as I256 + 1))
                     / (Supply as I256 + Virtual as I256) == 0)
         }
     {
@@ -478,12 +465,12 @@ impl Vault {
     pub fn max_withdraw(env: Env, owner: Address) -> i128
         reads { Asset, Supply, Virtual, Shares[owner] }
         modifies { env.storage().persistent().extend_ttl(&DataKey::Shares(owner), TOKEN_TTL_THRESHOLD, TOKEN_TTL) }
-        calls { if Shares[owner] > 0 { token::balance(Asset, env.current_contract_address()) } }
+        calls { if Shares[owner] > 0 { held: token::balance(Asset, env.current_contract_address()) } }
         ensures { result >= 0 }
         ensures { Shares[owner] != 0 || result == 0 }
         ensures {
             Shares[owner] == 0 || result as I256 ==
-                (Shares[owner] as I256 * (response(0) as I256 + 1))
+                (Shares[owner] as I256 * (response(held) as I256 + 1))
                     / (Supply as I256 + Virtual as I256)
         }
     {
@@ -532,9 +519,10 @@ impl Vault {
         operator: Address,
     ) -> i128
         requires_auth { operator }
+        reads { Asset, Supply, Virtual, Shares[receiver] }
         modifies { Shares[receiver], Supply }
         calls {
-            if assets > 0 { token::balance(Asset, env.current_contract_address()) },
+            if assets > 0 { price: token::balance(Asset, env.current_contract_address()) },
             if operator == from { token::transfer(Asset, from, env.current_contract_address(), assets) },
             if operator != from {
                 token::transfer_from(Asset, operator, from, env.current_contract_address(), assets)
@@ -542,11 +530,7 @@ impl Vault {
         }
         traps_if { assets < 0 }
         ensures { (assets == 0 && result == 0) || (assets > 0 && result > 0) }
-        ensures {
-            assets == 0 || result as I256
-                == (assets as I256 * (old(Supply) as I256 + Virtual as I256))
-                    / (response(0) as I256 + 1)
-        }
+        ensures { vault::deposit_floor(result, assets, old(Supply), Virtual, response(price)) }
         ensures { Shares[receiver] == old(Shares[receiver]) + result }
         ensures { Supply == old(Supply) + result }
         emits { Deposit(operator, from, receiver, assets, result) }
@@ -571,10 +555,11 @@ impl Vault {
         operator: Address,
     ) -> i128
         requires_auth { operator }
+        reads { Asset, Supply, Virtual, Shares[receiver] }
         modifies { Shares[receiver], Supply }
         calls {
-            if Supply < i128::MAX - Virtual { token::balance(Asset, env.current_contract_address()) },
-            if shares > 0 { token::balance(Asset, env.current_contract_address()) },
+            if Supply < i128::MAX - Virtual { limit: token::balance(Asset, env.current_contract_address()) },
+            if shares > 0 { price: token::balance(Asset, env.current_contract_address()) },
             if operator == from { token::transfer(Asset, from, env.current_contract_address(), result) },
             if operator != from {
                 token::transfer_from(Asset, operator, from, env.current_contract_address(), result)
@@ -582,12 +567,7 @@ impl Vault {
         }
         traps_if { shares < 0 }
         ensures { (shares == 0 && result == 0) || (shares > 0 && result > 0) }
-        ensures {
-            shares == 0 || result as I256
-                == (shares as I256 * (response(1) as I256 + 1)
-                    + (old(Supply) as I256 + Virtual as I256 - 1))
-                    / (old(Supply) as I256 + Virtual as I256)
-        }
+        ensures { vault::mint_ceil(result, shares, old(Supply), Virtual, response(price)) }
         ensures { Shares[receiver] == old(Shares[receiver]) + shares }
         ensures { Supply == old(Supply) + shares }
         emits { Deposit(operator, from, receiver, result, shares) }
@@ -603,11 +583,9 @@ impl Vault {
     pub fn allowance(env: Env, owner: Address, spender: Address) -> i128
         reads { Allowance[(owner, spender)], Expiry[(owner, spender)] }
         ensures {
-            result == (if env.ledger().sequence() <= Expiry[(owner, spender)] {
-                Allowance[(owner, spender)]
-            } else {
-                0
-            })
+            result == grant::remaining(grant::split_or_zero(
+                Allowance[(owner, spender)], Expiry[(owner, spender)]
+            ))
         }
     {
         let persistent = env.storage().persistent();
@@ -632,9 +610,16 @@ impl Vault {
         live_until_ledger: u32,
     )
         requires_auth { owner }
+        reads {}
         modifies { Allowance[(owner, spender)], Expiry[(owner, spender)] }
-        ensures { Allowance[(owner, spender)] == amount }
-        ensures { Expiry[(owner, spender)] == live_until_ledger }
+        requires { amount >= 0 && live_until_ledger <= env.ledger().max_live_until_ledger() }
+        requires { amount == 0 || live_until_ledger >= env.ledger().sequence() }
+        apply {
+            grant::approve(
+                grant::split(Allowance[(owner, spender)], Expiry[(owner, spender)]),
+                amount, live_until_ledger
+            )
+        }
         emits { Approve(owner, spender, amount, live_until_ledger) }
     {
         let persistent = env.storage().persistent();
@@ -719,20 +704,20 @@ impl Vault {
         operator: Address,
     ) -> i128
         requires_auth { operator }
+        reads {
+            Asset, Supply, Virtual, Shares[owner], Allowance[(owner, operator)],
+            Expiry[(owner, operator)]
+        }
         modifies { Shares[owner], Supply, Allowance[(owner, operator)] }
         calls {
-            if Shares[owner] > 0 { token::balance(Asset, env.current_contract_address()) },
-            if assets > 0 { token::balance(Asset, env.current_contract_address()) },
+            if Shares[owner] > 0 { limit: token::balance(Asset, env.current_contract_address()) },
+            if assets > 0 { price: token::balance(Asset, env.current_contract_address()) },
             token::transfer(Asset, env.current_contract_address(), receiver, assets)
         }
         traps_if { assets < 0 }
         traps_if { assets > 0 && operator != owner && Expiry[(owner, operator)] < env.ledger().sequence() }
         ensures { (assets == 0 && result == 0) || (assets > 0 && result > 0) }
-        ensures {
-            assets == 0 || result as I256
-                == (assets as I256 * (old(Supply) as I256 + Virtual as I256) + response(1) as I256)
-                    / (response(1) as I256 + 1)
-        }
+        ensures { vault::withdraw_ceil(result, assets, old(Supply), Virtual, response(price)) }
         ensures { Shares[owner] == old(Shares[owner]) - result }
         ensures { Supply == old(Supply) - result }
         ensures {
@@ -760,20 +745,20 @@ impl Vault {
         operator: Address,
     ) -> i128
         requires_auth { operator }
+        reads {
+            Asset, Supply, Virtual, Shares[owner], Allowance[(owner, operator)],
+            Expiry[(owner, operator)]
+        }
         modifies { Shares[owner], Supply, Allowance[(owner, operator)] }
         calls {
-            if Shares[owner] > 0 { token::balance(Asset, env.current_contract_address()) },
-            if shares > 0 { token::balance(Asset, env.current_contract_address()) },
+            if Shares[owner] > 0 { limit: token::balance(Asset, env.current_contract_address()) },
+            if shares > 0 { price: token::balance(Asset, env.current_contract_address()) },
             token::transfer(Asset, env.current_contract_address(), receiver, result)
         }
         traps_if { shares < 0 }
         traps_if { shares > 0 && operator != owner && Expiry[(owner, operator)] < env.ledger().sequence() }
         ensures { (shares == 0 && result == 0) || (shares > 0 && result > 0) }
-        ensures {
-            shares == 0 || result as I256
-                == (shares as I256 * (response(1) as I256 + 1))
-                    / (old(Supply) as I256 + Virtual as I256)
-        }
+        ensures { vault::redeem_floor(result, shares, old(Supply), Virtual, response(price)) }
         ensures { Shares[owner] == old(Shares[owner]) - shares }
         ensures { Supply == old(Supply) - shares }
         ensures {
@@ -783,6 +768,8 @@ impl Vault {
                 old(Allowance[(owner, operator)]) - shares
             })
         }
+        cover { independent_quotes: operator == owner && shares == 1 && Shares[owner] == 2
+            && Supply == 2 && Virtual == 1 && response(limit) == 2 && response(price) == 5 && result == 2 }
         emits { Withdraw(operator, receiver, owner, result, shares) }
     {
         operator.require_auth();
@@ -825,6 +812,7 @@ impl Vault {
 
     pub fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128)
         requires_auth { from }
+        reads { Shares[from], Shares[to.address()] }
         modifies { Shares[from], Shares[to.address()] }
         traps_if { amount < 0 }
         ensures { from == to.address() || Shares[from] == old(Shares[from]) - amount }
@@ -842,13 +830,10 @@ impl Vault {
 
     pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128)
         requires_auth { spender }
+        reads { Shares[from], Shares[to], Allowance[(from, spender)], Expiry[(from, spender)] }
         modifies { Shares[from], Shares[to], Allowance[(from, spender)] }
-        traps_if { amount < 0 }
-        traps_if { amount > 0 && Expiry[(from, spender)] < env.ledger().sequence() }
-        ensures { from == to || Shares[from] == old(Shares[from]) - amount }
-        ensures { from == to || Shares[to] == old(Shares[to]) + amount }
-        ensures { from != to || Shares[from] == old(Shares[from]) }
-        ensures { Allowance[(from, spender)] == old(Allowance[(from, spender)]) - amount }
+        apply { fungible::move_exact(Shares, from, to, amount) }
+        apply { grant::spend(grant::split_or_zero(Allowance[(from, spender)], Expiry[(from, spender)]), amount) }
         emits { Transfer(from, to, amount) }
     {
         spender.require_auth();

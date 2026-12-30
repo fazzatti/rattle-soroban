@@ -1,0 +1,90 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    assert_with_error, contract, contracterror, contractevent, contractimpl,
+    contracttype, symbol_short, Address, Env, Symbol,
+};
+
+const DEADLINE: Symbol = symbol_short!("Deadline");
+
+#[contracttype]
+enum Key {
+    Ballot(Address),
+}
+
+#[contracterror]
+enum PollError {
+    Closed = 1,
+}
+
+#[contractevent(data_format = "single-value")]
+struct Voted {
+    #[topic]
+    voter: Address,
+    choice: bool,
+}
+
+#[contractevent(data_format = "single-value")]
+struct Retracted {
+    voter: Address,
+}
+
+fn check_open(env: &Env) {
+    let deadline: u32 = env.storage().instance().get(&DEADLINE).unwrap_or(0);
+    assert_with_error!(env, env.ledger().sequence() < deadline, PollError::Closed);
+}
+
+#[contract]
+pub struct Poll;
+
+#[contractimpl]
+impl Poll {
+    pub fn __constructor(env: Env, deadline: u32)
+        reads {}
+        modifies { Deadline }
+        ensures { Deadline == deadline }
+    {
+        env.storage().instance().set(&DEADLINE, &deadline);
+    }
+
+    pub fn vote(env: Env, voter: Address, choice: bool)
+        requires_auth { voter }
+        modifies { Ballot[voter] }
+        reads { Deadline }
+        requires { env.ledger().sequence() < Deadline }
+        rejects {
+            env.ledger().sequence() >= Deadline => PollError::Closed
+        }
+        cover { last_open: Deadline == 500 && env.ledger().sequence() == 499 }
+        cover { at_close: Deadline == 500 && env.ledger().sequence() == 500
+            => PollError::Closed }
+        ensures { Ballot.has(voter) && Ballot[voter] == choice }
+        emits { Voted(voter, choice) }
+    {
+        voter.require_auth();
+        check_open(&env);
+        env.storage().persistent().set(&Key::Ballot(voter.clone()), &choice);
+        Voted { voter, choice }.publish(&env);
+    }
+
+    pub fn retract(env: Env, voter: Address)
+        requires_auth { voter }
+        modifies { Ballot[voter] }
+        reads { Deadline }
+        requires { env.ledger().sequence() < Deadline }
+        rejects {
+            env.ledger().sequence() >= Deadline => PollError::Closed
+        }
+        cover { last_open: Deadline == 500 && env.ledger().sequence() == 499 }
+        cover { at_close: Deadline == 500 && env.ledger().sequence() == 500
+            => PollError::Closed }
+        ensures { !Ballot.has(voter) }
+        emits { Retracted(voter) }
+    {
+        voter.require_auth();
+        check_open(&env);
+        env.storage().persistent().remove(&Key::Ballot(voter.clone()));
+        Retracted { voter }.publish(&env);
+    }
+}

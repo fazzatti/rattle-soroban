@@ -117,11 +117,52 @@ impl Execution<'_> {
         })
     }
 
+    fn confine(&mut self, rule: &Rule, success: &Bool) -> Res<()> {
+        let mut bindings = vec![];
+        for entry in &rule.effects {
+            let active = if entry.when.is_empty() {
+                boolean(true)
+            } else {
+                self.spec(&entry.when, Phase::Before)?.pop().unwrap().test()
+            };
+            let args = self.spec_on(&entry.args, Phase::Before, active.clone())?;
+            bindings.push(Effect {
+                prefix: 0,
+                active,
+                op: entry.op.clone(),
+                args,
+            });
+        }
+        for effect in &self.effects {
+            let Op::Storage(key, _) = &effect.op else {
+                continue;
+            };
+            if effect.op.category() != "modifies" {
+                continue;
+            }
+            let allowed = bindings
+                .iter()
+                .filter(|b| matches!(&b.op,Op::Storage(k,_) if key == k))
+                .map(|b| all(&[b.active.clone(), execute::same_key(&b.args, &effect.args)]))
+                .collect::<Vec<_>>();
+            if !allowed.is_empty() {
+                self.obligations.push(Obligation {
+                    origin: Origin::Rule(self.current_rule),
+                    label: label(rule),
+                    holds: all(&[success.clone(), effect.active.clone()]).implies(any(&allowed)),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_effects(&mut self) -> Res<()> {
         let success = all(&self.guards);
         let mut expected: BTreeMap<&str, Vec<Effect>> = BTreeMap::new();
         let mut labels = BTreeMap::new();
         let mut call_position = Int::from(0);
+        let mut rejections = vec![];
+        let mut cases = vec![];
         for (i, rule) in self.method.rules.iter().enumerate() {
             self.current_rule = i;
             let kind = rule.kind.as_str();
@@ -143,6 +184,30 @@ impl Execution<'_> {
                     });
                 }
                 "ensures" => {}
+                "confines" => self.confine(rule, &success)?,
+                "rejects" => self.rejections(rule, &mut rejections)?,
+                "cover" => {
+                    // A case asks whether a *defined* observation can hold.
+                    // Include branch, response and arithmetic guards locally.
+                    // They cannot remove inputs from a universal obligation.
+                    let prior = self.obligations.len();
+                    let condition = self.spec(&rule.condition, Phase::Case)?.pop().unwrap();
+                    let mut defined: Vec<_> =
+                        self.obligations.drain(prior..).map(|q| q.holds).collect();
+                    defined.push(condition.test());
+                    if let Some(Expected {
+                        op: Op::Guard(Some(code), _),
+                        ..
+                    }) = rule.effects.first()
+                    {
+                        // A refused call lives outside the success precondition.
+                        // The same model must exhibit its first observable code.
+                        defined.push(self.first_error(*code));
+                        self.witnesses.push((label(rule), all(&defined)));
+                    } else {
+                        cases.push((label(rule), all(&defined)));
+                    }
+                }
                 _ => {
                     // A trace is ordered across declarations and applications.
                     // Its failure cannot be attributed to the final row alone.
@@ -168,6 +233,7 @@ impl Execution<'_> {
                         };
                         let args = self.spec_on(&entry.args, Phase::Before, active.clone())?;
                         let effect = Effect {
+                            prefix: 0,
                             active,
                             op: entry.op.clone(),
                             args,
@@ -183,6 +249,18 @@ impl Execution<'_> {
             }
         }
         let pre = all(&self.premises);
+        self.success_cases = self.witnesses.len()..self.witnesses.len() + cases.len();
+        for (name, predicate) in cases {
+            self.witnesses
+                .push((name, all(&[pre.clone(), success.clone(), predicate])));
+        }
+        if !rejections.is_empty() && !self.premises.is_empty() {
+            self.obligations.push(Obligation {
+                origin: Origin::Group("rejects"),
+                label: "requires and rejects must account for every input".into(),
+                holds: any(&[pre.clone(), any(&rejections)]),
+            });
+        }
         if !self.premises.is_empty() {
             self.obligations.push(Obligation {
                 origin: Origin::Group("requires"),
@@ -237,6 +315,7 @@ impl Execution<'_> {
                 let allowed = expected
                     .get(group)
                     .into_iter()
+                    .chain(expected.get("renews").filter(|_| e.op.renewal()))
                     .flatten()
                     .map(|a| {
                         let matched = if group == "uses" && a.args.is_empty() {
@@ -247,7 +326,12 @@ impl Execution<'_> {
                         all(&[a.active.clone(), matched])
                     })
                     .collect::<Vec<_>>();
-                let mut reason = labels.get(group).cloned().unwrap_or_else(|| {
+                let scope = if e.op.renewal() && expected.contains_key("renews") {
+                    "renews"
+                } else {
+                    group
+                };
+                let mut reason = labels.get(scope).cloned().unwrap_or_else(|| {
                     if !self.program.defs.contracts.is_empty() {
                         format!("Missing {group} rule")
                     } else {
@@ -262,7 +346,7 @@ impl Execution<'_> {
                         } else {
                             "extend_ttl_with_limits"
                         };
-                        reason.push_str(&format!("\n    Unexpected lifetime extension of '{name}'. Check the key and arguments to {operation} in modifies."));
+                        reason.push_str(&format!("\n    Unexpected lifetime extension of '{name}'. Check the key and arguments to {operation} in {scope}."));
                     } else {
                         let what = if group == "reads" {
                             "read of"
@@ -288,7 +372,17 @@ impl Execution<'_> {
                 });
             }
         }
-        for group in ["requires_auth", "calls", "emits", "validates", "authorizes"] {
+        for group in [
+            "requires_auth",
+            "calls",
+            "emits",
+            "validates",
+            "authorizes",
+            "renews",
+        ] {
+            if group == "renews" && !expected.contains_key(group) {
+                continue;
+            }
             let declared = expected.get(group).map(Vec::as_slice).unwrap_or_default();
             // Only enabled declarations occupy a position. Match actual and
             // expected effects at the same position even when guards differ.
@@ -300,7 +394,11 @@ impl Execution<'_> {
             }
             let mut index = Int::from(0);
             let mut checks = vec![];
-            for actual in self.effects.iter().filter(|e| e.op.category() == group) {
+            for actual in self
+                .effects
+                .iter()
+                .filter(|e| e.op.category() == group || (group == "renews" && e.op.renewal()))
+            {
                 let options = declared
                     .iter()
                     .enumerate()

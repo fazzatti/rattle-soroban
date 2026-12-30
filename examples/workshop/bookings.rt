@@ -1,0 +1,93 @@
+#![dialect(Rust)]
+#![soroban]
+
+use soroban_sdk::{
+    assert_with_error, contract, contracterror, contractimpl, contracttype,
+    symbol_short, Address, Env, Symbol,
+};
+
+const RESERVED: Symbol = symbol_short!("Reserved");
+
+#[contracttype]
+enum Key {
+    Seats(Address),
+}
+
+#[contracterror]
+enum BookingError {
+    InvalidSize = 1,
+}
+
+#[contract]
+pub struct Bookings;
+
+invariant { Reserved == sum(Seats) }
+invariant { for guest in keys(Seats) { Seats[guest] >= 0 } }
+
+conditions edit_booking(guest: Address) {
+    requires_auth { guest }
+    reads { Seats[guest], Reserved }
+    modifies { Seats[guest], Reserved }
+}
+
+#[contractimpl]
+impl Bookings {
+    pub fn __constructor(env: Env)
+        reads {}
+        modifies { Reserved }
+        ensures { Reserved == 0 }
+    {
+        env.storage().instance().set(&RESERVED, &0i128);
+    }
+
+    pub fn book(env: Env, guest: Address, count: i128)
+        apply { edit_booking(guest) }
+        traps_if { count < 1 || count > 6 }
+        ensures { Seats[guest] == count }
+        cover { change: Reserved == 2 && Seats[guest] == 2 && count == 3 }
+    {
+        guest.require_auth();
+        assert_with_error!(&env, count >= 1 && count <= 6, BookingError::InvalidSize);
+        let key = Key::Seats(guest);
+        let seats = env.storage().persistent();
+        let state = env.storage().instance();
+        let previous: i128 = seats.get(&key).unwrap_or(0);
+        let total: i128 = state.get(&RESERVED).unwrap_or(0);
+        seats.set(&key, &count);
+        state.set(&RESERVED, &(total - previous + count));
+    }
+
+    pub fn cancel(env: Env, guest: Address)
+        apply { edit_booking(guest) }
+        ensures { !Seats.has(guest) }
+    {
+        guest.require_auth();
+        let key = Key::Seats(guest);
+        let seats = env.storage().persistent();
+        let state = env.storage().instance();
+        let previous: i128 = seats.get(&key).unwrap_or(0);
+        let total: i128 = state.get(&RESERVED).unwrap_or(0);
+        seats.remove(&key);
+        state.set(&RESERVED, &(total - previous));
+    }
+
+    pub fn reserved(env: Env, guest: Address) -> i128
+        reads { Seats[guest] }
+        renews {
+            if Seats.has(guest) {
+                Seats[guest].extend_ttl(100, 500)
+            }
+        }
+        ensures { result == old(Seats[guest]) }
+        ensures { !Seats.has(guest) || live_until(Seats[guest]) >= old(live_until(Seats[guest])) }
+        cover { found: Seats.has(guest) && result == 3 }
+        cover { missing: !Seats.has(guest) && result == 0 }
+    {
+        let seats = env.storage().persistent();
+        let key = Key::Seats(guest);
+        if seats.has(&key) {
+            seats.extend_ttl(&key, 100, 500);
+        }
+        seats.get(&key).unwrap_or(0)
+    }
+}

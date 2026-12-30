@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 #![soroban]
 
+use rattle::proof::{fungible, grant};
 use soroban_sdk::{
     assert_with_error, contract, contracterror, contractevent, contractimpl, contractmeta,
     contracttype, panic_with_error, Address, Env, MuxedAddress, String,
@@ -222,6 +223,39 @@ fn metadata(env: &Env) -> Metadata {
         .unwrap_or_else(|| panic_with_error!(env, FungibleTokenError::UnsetMetadata))
 }
 
+// Fixed issuance has no supply slot. Account for committed Burn amounts.
+invariant { sum(Balance) + burned(Burn) == ISSUANCE }
+invariant { for owner in keys(Balance) { Balance[owner] >= 0 } }
+
+// One typed binding for both delegated operations. These model cases are
+// additional obligations. They never narrow either method's input domain.
+conditions spend_grant(owner: Address, spender: Address, amount: i128) {
+    apply { grant::spend(Allowance[pair(owner, spender)], amount) }
+    cover { no_grant: amount == 0 && !Allowance.has(pair(owner, spender)) }
+    cover { last_unit: amount > 0 && Allowance[pair(owner, spender)].amount == amount
+        && Allowance[pair(owner, spender)].live_until_ledger == env.ledger().sequence() }
+    cover { expired_yesterday: env.ledger().sequence() > 0 && amount > 0
+        && Allowance.has(pair(owner, spender)) && Allowance[pair(owner, spender)].amount >= amount
+        && Allowance[pair(owner, spender)].live_until_ledger == env.ledger().sequence() - 1
+        => FungibleTokenError::InsufficientAllowance }
+    cover { no_self_exemption: owner == spender && amount == 1 && !Allowance.has(pair(owner, spender))
+        => FungibleTokenError::InsufficientAllowance }
+}
+
+// Refusal order and concrete boundary cases for a delegated transfer.
+// Neither changes the success domain declared at the entry point.
+conditions transfer_outcomes(spender: Address, from: Address, to: Address, amount: i128) {
+    apply { grant::transfer_errors(Allowance[pair(from, spender)], Balance, from, to, amount, FungibleTokenError) }
+    cover { self_transfer: amount == 3 && from == to && Balance[from] == 12
+        && Allowance[pair(from, spender)].amount == 7 && env.ledger().sequence() == 80
+        && Allowance[pair(from, spender)].live_until_ledger == 80 }
+    cover { one_ledger_late: amount == 3 && from == to && Balance[from] == 12
+        && env.ledger().sequence() == 81 && Allowance.has(pair(from, spender))
+        && Allowance[pair(from, spender)].amount == 4
+        && Allowance[pair(from, spender)].live_until_ledger == 80
+        => FungibleTokenError::InsufficientAllowance }
+}
+
 #[contractimpl]
 impl Token {
     /// Issue 100,000 tokens to the owner at seven decimal places.
@@ -250,14 +284,14 @@ impl Token {
     pub fn allowance(env: Env, from: Address, spender: Address) -> i128
         requires { true }
         reads { Allowance[pair(from, spender)] }
-        ensures {
-            result == if Allowance.has(pair(from, spender))
-                && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence() {
-                Allowance[pair(from, spender)].amount
-            } else {
-                0
-            }
-        }
+        ensures { result == grant::remaining(Allowance[pair(from, spender)]) }
+        cover { absent: !Allowance.has(pair(from, spender)) && result == 0 }
+        cover { expired: Allowance.has(pair(from, spender))
+            && Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence() && result == 0 }
+        cover { exhausted: Allowance.has(pair(from, spender))
+            && Allowance[pair(from, spender)].amount == 0 && result == 0 }
+        cover { last_ledger: result > 0
+            && Allowance[pair(from, spender)].live_until_ledger == env.ledger().sequence() }
     {
         allowance_data(&env, from, spender).amount
     }
@@ -271,11 +305,27 @@ impl Token {
         requires { amount == 0 || live_until_ledger >= env.ledger().sequence() }
         reads { }
         modifies { Allowance[pair(from, spender)] }
-        traps_if { amount < 0 || live_until_ledger > env.ledger().max_live_until_ledger() }
-        traps_if { amount > 0 && live_until_ledger < env.ledger().sequence() }
-        ensures { Allowance.has(pair(from, spender)) }
-        ensures { Allowance[pair(from, spender)].amount == amount }
-        ensures { Allowance[pair(from, spender)].live_until_ledger == live_until_ledger }
+        renews {
+            if amount > 0 {
+                Allowance[pair(from, spender)].extend_ttl(
+                    live_until_ledger - env.ledger().sequence(),
+                    live_until_ledger - env.ledger().sequence()
+                )
+            }
+        }
+        ensures { amount == 0 || live_until(Allowance[pair(from, spender)]) >= live_until_ledger }
+        apply { grant::approve(Allowance[pair(from, spender)], amount, live_until_ledger) }
+        rejects {
+            amount < 0 => FungibleTokenError::LessThanZero,
+            amount >= 0 && (live_until_ledger > env.ledger().max_live_until_ledger()
+                || (amount > 0 && live_until_ledger < env.ledger().sequence()))
+                => FungibleTokenError::InvalidLiveUntilLedger
+        }
+        cover { precedence: amount < 0 && live_until_ledger > env.ledger().max_live_until_ledger()
+            => FungibleTokenError::LessThanZero }
+        cover { replace: amount > 0 && live_until_ledger == env.ledger().max_live_until_ledger()
+            && Allowance.has(pair(from, spender)) && Allowance[pair(from, spender)].amount != amount }
+        cover { revoke: amount == 0 && live_until_ledger < env.ledger().sequence() }
         emits { Approve(from, spender, amount, live_until_ledger) }
     {
         from.require_auth();
@@ -287,12 +337,17 @@ impl Token {
     pub fn balance(env: Env, id: Address) -> i128
         requires { true }
         reads { Balance[id] }
-        modifies {
-            env.storage().persistent().extend_ttl(
-                &FungibleStorageKey::Balance(id), BALANCE_TTL_THRESHOLD, BALANCE_EXTEND_AMOUNT
-            )
+        renews {
+            if Balance.has(id) {
+                Balance[id].extend_ttl(BALANCE_TTL_THRESHOLD, BALANCE_EXTEND_AMOUNT)
+            }
         }
         ensures { result == old(Balance[id]) }
+        ensures { !Balance.has(id) || live_until(Balance[id]) >= old(live_until(Balance[id])) }
+        cover { present: Balance.has(id) }
+        cover { absent: !Balance.has(id) }
+        cover { at_threshold: Balance.has(id)
+            && live_until(Balance[id]) - env.ledger().sequence() == BALANCE_TTL_THRESHOLD }
     {
         read_balance(&env, id)
     }
@@ -300,17 +355,20 @@ impl Token {
     /// Transfer units to a plain or muxed destination.
     pub fn transfer(env: Env, from: Address, to: MuxedAddress, amount: i128)
         requires_auth { from }
-        requires { amount >= 0 && amount <= Balance[from] }
-        requires { from == to.address() || amount == 0 || Balance[to.address()] <= i128::MAX - amount }
+        requires { fungible::can_move(Balance, from, to.address(), amount) }
         reads { Balance[from], Balance[to.address()] }
         modifies { Balance[from], Balance[to.address()] }
-        traps_if { amount < 0 || amount > Balance[from] }
-        traps_if { from != to.address() && amount > 0 && Balance[to.address()] > i128::MAX - amount }
-        ensures { from == to.address() || Balance[from] == old(Balance[from]) - amount }
-        ensures { from == to.address() || Balance[to.address()] == old(Balance[to.address()]) + amount }
-        ensures { from != to.address() || Balance[from] == old(Balance[from]) }
-        ensures { Balance[from] >= 0 }
-        ensures { from == to.address() || Balance[from] + Balance[to.address()] == old(Balance[from]) + old(Balance[to.address()]) }
+        rejects {
+            amount < 0 => FungibleTokenError::LessThanZero,
+            amount >= 0 && Balance[from] < amount => FungibleTokenError::InsufficientBalance,
+            amount >= 0 && Balance[from] >= amount && from != to.address()
+                && Balance[to.address()] > i128::MAX - amount => FungibleTokenError::MathOverflow
+        }
+        cover { from == to.address() && amount > 0 && Balance[from] == i128::MAX }
+        cover { to.id().is_some() && to.id().unwrap() == 0 }
+        cover { to.id().is_none() && amount == 0 }
+        apply { fungible::move_exact(Balance, from, to.address(), amount) }
+        cover { amount > 0 && from != to.address() && to.id().is_some() }
         emits {
             if to.id().is_some() { MuxedTransfer(from, to.address(), to.id(), amount) },
             if to.id().is_none() { Transfer(from, to.address(), amount) }
@@ -331,33 +389,12 @@ impl Token {
     /// Spend an allowance to transfer units.
     pub fn transfer_from(env: Env, spender: Address, from: Address, to: Address, amount: i128)
         requires_auth { spender }
-        requires { amount >= 0 && amount <= Balance[from] }
-        requires { from == to || amount == 0 || Balance[to] <= i128::MAX - amount }
-        requires { amount == 0 || (Allowance.has(pair(from, spender))
-            && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence()
-            && Allowance[pair(from, spender)].live_until_ledger <= env.ledger().max_live_until_ledger()
-            && Allowance[pair(from, spender)].amount >= amount) }
-        requires { !Allowance.has(pair(from, spender))
-            || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
-            || Allowance[pair(from, spender)].amount >= 0 }
-        reads { Allowance[pair(from, spender)], Balance[from], Balance[to] }
-        modifies { Allowance[pair(from, spender)], Balance[from], Balance[to] }
-        traps_if { amount < 0 || amount > Balance[from] }
-        traps_if { from != to && amount > 0 && Balance[to] > i128::MAX - amount }
-        traps_if {
-            amount > 0 && (!Allowance.has(pair(from, spender))
-                || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
-                || amount > Allowance[pair(from, spender)].amount)
-        }
-        ensures { amount == 0 || Allowance.has(pair(from, spender)) }
-        ensures { amount != 0 || Allowance.has(pair(from, spender)) == old(Allowance.has(pair(from, spender))) }
-        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].amount == old(Allowance[pair(from, spender)].amount) - amount }
-        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].live_until_ledger == old(Allowance[pair(from, spender)].live_until_ledger) }
-        ensures { from == to || Balance[from] == old(Balance[from]) - amount }
-        ensures { from == to || Balance[to] == old(Balance[to]) + amount }
-        ensures { from != to || Balance[from] == old(Balance[from]) }
-        ensures { Balance[from] >= 0 }
-        ensures { from == to || Balance[from] + Balance[to] == old(Balance[from]) + old(Balance[to]) }
+        requires { fungible::can_move(Balance, from, to, amount) && grant::available(Allowance[pair(from, spender)], amount) }
+        reads { Balance[from], Balance[to], Allowance[pair(from, spender)] }
+        modifies { Balance[from], Balance[to], Allowance[pair(from, spender)] }
+        apply { fungible::move_exact(Balance, from, to, amount) }
+        apply { spend_grant(from, spender, amount) }
+        apply { transfer_outcomes(spender, from, to, amount) }
         emits { Transfer(from, to, amount) }
     {
         spender.require_auth();
@@ -373,9 +410,11 @@ impl Token {
         requires { amount >= 0 && amount <= Balance[from] }
         reads { Balance[from] }
         modifies { Balance[from] }
-        traps_if { amount < 0 || amount > Balance[from] }
-        ensures { Balance[from] == old(Balance[from]) - amount }
-        ensures { Balance[from] >= 0 }
+        apply { fungible::burn(Balance, from, amount) }
+        rejects {
+            amount < 0 => FungibleTokenError::LessThanZero,
+            amount >= 0 && amount > Balance[from] => FungibleTokenError::InsufficientBalance
+        }
         emits { Burn(from, amount) }
     {
         from.require_auth();
@@ -386,28 +425,12 @@ impl Token {
     /// Spend an allowance to burn units.
     pub fn burn_from(env: Env, spender: Address, from: Address, amount: i128)
         requires_auth { spender }
-        requires { amount >= 0 && amount <= Balance[from] }
-        requires { amount == 0 || (Allowance.has(pair(from, spender))
-            && Allowance[pair(from, spender)].live_until_ledger >= env.ledger().sequence()
-            && Allowance[pair(from, spender)].live_until_ledger <= env.ledger().max_live_until_ledger()
-            && Allowance[pair(from, spender)].amount >= amount) }
-        requires { !Allowance.has(pair(from, spender))
-            || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
-            || Allowance[pair(from, spender)].amount >= 0 }
-        reads { Allowance[pair(from, spender)], Balance[from] }
-        modifies { Allowance[pair(from, spender)], Balance[from] }
-        traps_if { amount < 0 || amount > Balance[from] }
-        traps_if {
-            amount > 0 && (!Allowance.has(pair(from, spender))
-                || Allowance[pair(from, spender)].live_until_ledger < env.ledger().sequence()
-                || amount > Allowance[pair(from, spender)].amount)
-        }
-        ensures { amount == 0 || Allowance.has(pair(from, spender)) }
-        ensures { amount != 0 || Allowance.has(pair(from, spender)) == old(Allowance.has(pair(from, spender))) }
-        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].amount == old(Allowance[pair(from, spender)].amount) - amount }
-        ensures { !Allowance.has(pair(from, spender)) || Allowance[pair(from, spender)].live_until_ledger == old(Allowance[pair(from, spender)].live_until_ledger) }
-        ensures { Balance[from] == old(Balance[from]) - amount }
-        ensures { Balance[from] >= 0 }
+        requires { amount >= 0 && amount <= Balance[from] && grant::available(Allowance[pair(from, spender)], amount) }
+        reads { Balance[from], Allowance[pair(from, spender)] }
+        modifies { Balance[from], Allowance[pair(from, spender)] }
+        apply { fungible::burn(Balance, from, amount) }
+        apply { spend_grant(from, spender, amount) }
+        apply { grant::burn_errors(Allowance[pair(from, spender)], Balance, from, amount, FungibleTokenError) }
         emits { Burn(from, amount) }
     {
         spender.require_auth();

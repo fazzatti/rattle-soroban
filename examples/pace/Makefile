@@ -4,7 +4,7 @@ RATTLE ?= cargo run --quiet --locked --manifest-path ../../compiler/Cargo.toml -
 .PHONY: build demo inspect replay
 
 build:
-	$(RATTLE) build pace.rt --smt-dir out/proof -o out/pace.wasm $(if $(filter 1,$(VERBOSE)),--verbose)
+	@bash ../build.sh pace out/proof "$(VERBOSE)" $(RATTLE)
 
 demo:
 	$(MAKE) -C ../.. test-sdk SDK_TOOLCHAIN="$(SDK_TOOLCHAIN)"

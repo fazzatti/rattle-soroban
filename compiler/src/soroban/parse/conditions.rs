@@ -18,8 +18,84 @@ pub(super) fn clause(input: ParseStream) -> syn::Result<Clause> {
     let keyword = input.parse::<Ident>()?;
     let entries;
     braced!(entries in input);
+    if keyword == "rejects" {
+        let mut cases = vec![];
+        while !entries.is_empty() {
+            let test: syn::Expr = entries.parse()?;
+            entries.parse::<Token![=>]>()?;
+            let error: syn::Expr = entries.parse()?;
+            cases.push(syn::parse_quote!((#test, #error)));
+            if !entries.is_empty() {
+                entries.parse::<Token![,]>()?;
+            }
+        }
+        return Ok((keyword, cases));
+    }
+    if keyword == "cover"
+        && entries.peek(Ident)
+        && entries.peek2(Token![:])
+        && !entries.peek2(Token![::])
+    {
+        let label = entries.parse::<Ident>()?;
+        entries.parse::<Token![:]>()?;
+        let mut condition = entries.parse::<syn::Expr>()?;
+        if entries.peek(Token![=>]) {
+            entries.parse::<Token![=>]>()?;
+            let error = entries.parse::<syn::Expr>()?;
+            condition = syn::parse_quote!((#condition, #error));
+        }
+        if !entries.is_empty() {
+            entries.parse::<Token![,]>()?;
+        }
+        if !entries.is_empty() {
+            return Err(entries.error("give each named case its own cover clause"));
+        }
+        return Ok((keyword, vec![syn::parse_quote!(#label = #condition)]));
+    }
+    if keyword == "calls" {
+        let tokens = labels(entries.parse()?);
+        let args = syn::parse::Parser::parse2(
+            Punctuated::<syn::Expr, Token![,]>::parse_terminated,
+            tokens,
+        )?;
+        return Ok((keyword, args.into_iter().collect()));
+    }
     let args = Punctuated::<syn::Expr, Token![,]>::parse_terminated(&entries)?;
     Ok((keyword, args.into_iter().collect()))
+}
+
+// Translate a label at the start of a call declaration to a syn assignment.
+// Leave paths (::), arguments, struct fields and ordinary Rust untouched.
+// Conditional blocks are the only nested lists that allow call labels.
+fn labels(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenTree as T};
+    let mut head = true;
+    let mut name = false;
+    let mut conditional = false;
+    tokens
+        .into_iter()
+        .map(|tt| {
+            let was_name = name;
+            name = head && matches!(&tt, T::Ident(_));
+            if name {
+                conditional = matches!(&tt, T::Ident(id) if id == "if" || id == "for");
+            }
+            head = matches!(&tt, T::Punct(p) if matches!(p.as_char(), ',' | ';'));
+            match tt {
+                T::Punct(p) if was_name && p.as_char() == ':' && p.spacing() == Spacing::Alone => {
+                    let mut eq = Punct::new('=', Spacing::Alone);
+                    eq.set_span(p.span());
+                    T::Punct(eq)
+                }
+                T::Group(g) if conditional && g.delimiter() == Delimiter::Brace => {
+                    let mut body = Group::new(Delimiter::Brace, labels(g.stream()));
+                    body.set_span(g.span());
+                    T::Group(body)
+                }
+                token => token,
+            }
+        })
+        .collect()
 }
 
 impl Parse for Declaration {
@@ -56,12 +132,6 @@ impl Parse for Declaration {
         let mut rules = vec![];
         while !body.is_empty() {
             let rule = clause(&body)?;
-            if rule.0 == "apply" {
-                return Err(syn::Error::new(
-                    rule.0.span(),
-                    "apply groups directly on a method, not inside another group",
-                ));
-            }
             rules.push(rule);
         }
         Ok(Self {
@@ -114,7 +184,18 @@ impl Declaration {
         }
         let mut frames = BTreeSet::new();
         for (word, entries) in &self.rules {
-            frontend::rule_shape(word, entries, &mut frames)?;
+            if word == "apply" {
+                // A built-in expansion terminates here. User-defined groups
+                // cannot refer to one another, even through an unused group.
+                if !matches!(&entries[..], [syn::Expr::Call(call)] if frontend::path(&call.func)?.starts_with("rattle::proof::"))
+                {
+                    return Err(format!(
+                        "line {line}: apply groups directly on a method, not inside another group"
+                    ));
+                }
+            } else {
+                frontend::rule_shape(word, entries, &mut frames)?;
+            }
         }
         Ok(Group {
             line,

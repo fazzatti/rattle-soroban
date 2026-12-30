@@ -14,7 +14,7 @@ pub(super) fn pure(
         Step::Call(c) => match &c.op {
             Op::Storage(_, op) => matches!(
                 op.as_str(),
-                "read" | "get" | "lookup" | "has" | "get_or" | "any"
+                "read" | "get" | "lookup" | "has" | "get_or" | "any" | "live_until"
             ),
             Op::Host(id) | Op::ExplicitHost(id) => {
                 host::observer(id)
@@ -67,7 +67,7 @@ impl Scope<'_> {
             };
             let ty = ty.clone();
             let value = slot.value.clone();
-            let expr = self.expr(index, Some(&ty))?;
+            let expr = self.expr(index, Some(&ty))?.expect(&ty)?;
             return Ok(Expr::call(
                 Op::Storage(key, "read".into()),
                 vec![expr],
@@ -81,11 +81,53 @@ impl Scope<'_> {
         ))
     }
 
+    // Only the slot spelling needs special handling. Ordinary SDK and
+    // table calls go through expression checking and the same trace check.
+    fn indexed_renewal(&mut self, call: &syn::ExprMethodCall) -> Res<Option<Expr>> {
+        let E::Index(ix) = &*call.receiver else {
+            return Ok(None);
+        };
+        let table = path(&ix.expr)?;
+        if self.slot_info(&table).is_none() {
+            return Ok(None);
+        }
+        let op = if call.method == "extend_ttl" {
+            "extend_ttl"
+        } else if call.method == "extend_ttl_with_limits" {
+            "extend_ttl_v2"
+        } else {
+            return Ok(None);
+        };
+        let mut args = vec![&*ix.index];
+        args.extend(&call.args);
+        self.slot(&table, op, args).map(Some)
+    }
+
     fn effect(&mut self, rule: &mut Rule, label: &str, when: &Code, e: &E) -> Res<()> {
         let kind = rule.kind.as_str();
-        let mut v = match kind {
-            "modifies" if matches!(e, E::MethodCall(_)) => {
-                let operation = self.expr(e, None)?;
+        let mut reply = None;
+        let e = match e {
+            E::Assign(binding) if kind == "calls" => {
+                let name = path(&binding.left)?;
+                if name.contains("::")
+                    || self
+                        .response_names
+                        .insert(name.clone(), self.responses.len())
+                        .is_some()
+                {
+                    return Err(format!("{label}: expected a unique call label, got {name}"));
+                }
+                reply = Some(name);
+                &*binding.right
+            }
+            _ => e,
+        };
+        let mut v = match (kind, e) {
+            ("modifies" | "renews", E::MethodCall(call)) => {
+                let operation = match self.indexed_renewal(call)? {
+                    Some(op) => op,
+                    None => self.expr(e, None)?,
+                };
                 if !matches!(operation.code.last(), Some(Step::Call(Call {
                     op: Op::Storage(_, op), ..
                 })) if matches!(op.as_str(), "extend_ttl" | "extend_ttl_v2"))
@@ -94,8 +136,9 @@ impl Scope<'_> {
                 }
                 operation
             }
-            "reads" | "modifies" => self.frame(e)?,
-            "requires_auth" => {
+            ("renews", _) => return Err(format!("{label} expects a keyed lifetime extension")),
+            ("reads" | "modifies", _) => self.frame(e)?,
+            ("requires_auth", _) => {
                 let v = self.expr(e, None)?;
                 if matches!(v.code.last(),Some(Step::Call(Call{op:Op::Host(id),..})) if id=="require_auth_for_args")
                 {
@@ -108,7 +151,7 @@ impl Scope<'_> {
                     )
                 }
             }
-            "uses" => {
+            ("uses", _) => {
                 if let Ok(id) = path(e) {
                     host::get(&id)?;
                     Expr::call(Op::Host(id), vec![], Ty::Void)
@@ -154,6 +197,7 @@ impl Scope<'_> {
             self.responses.push(v.ty);
         }
         rule.effects.push(Expected {
+            reply,
             when: when.clone(),
             op: effect,
             args: v.code,
@@ -277,12 +321,20 @@ impl Scope<'_> {
         let mut rules = vec![];
         let mut frames = BTreeSet::new();
         let base = self.locals.len();
+        self.response_names.clear();
         for clause in &f.rules {
             if clause.0 == "apply" {
                 self.apply(clause, &mut frames, &mut rules)?;
             } else {
                 rules.push(self.rule(clause, &mut frames, None)?);
             }
+        }
+        if frames.contains("renews")
+            && rules.iter().any(|rule| {
+                rule.kind == "modifies" && rule.effects.iter().any(|effect| effect.op.renewal())
+            })
+        {
+            return Err("list keyed lifetime extensions in renews or modifies, not both".into());
         }
         // Local slots introduced by callbacks and value observers belong
         // only to the proof. Do not perturb actual Wasm local numbering,
@@ -316,16 +368,63 @@ impl Scope<'_> {
             line,
             text,
             applied,
+            bindings: vec![],
+            expansions: vec![],
+            lemmas: BTreeSet::new(),
             condition: vec![],
             effects: vec![],
             limits: vec![],
         };
-        if matches!(rule.kind.as_str(), "ensures" | "requires" | "traps_if") {
-            let v = self.predicate(&entries[0], &label)?;
+        if rule.kind == "rejects" {
+            for case in entries {
+                // The parser constructs a pair for each guard => contract error.
+                let E::Tuple(pair) = case else { unreachable!() };
+                let guard = self.predicate(&pair.elems[0], &label)?;
+                let (condition, error) = (&pair.elems[0], &pair.elems[1]);
+                self.expanded_predicates
+                    .push(generated(quote::quote!(#condition => #error)));
+                if !pure(&guard.code, self.defs, false, Some(self.sig.args.len())) {
+                    return Err(format!("{label} expects a pure entry-state predicate"));
+                }
+                rule.effects.push(Expected {
+                    reply: None,
+                    when: guard.code,
+                    op: self.error(&pair.elems[1])?,
+                    args: vec![],
+                });
+            }
+        } else if matches!(
+            rule.kind.as_str(),
+            "ensures" | "requires" | "traps_if" | "cover"
+        ) {
+            let mut condition = &entries[0];
+            if rule.kind == "cover" {
+                if let E::Assign(case) = condition {
+                    let id = path(&case.left)?;
+                    if id.contains("::") || !frames.insert(format!("cover:{id}")) {
+                        return Err(format!("{label} expects a unique case name, found {id}"));
+                    }
+                    condition = &case.right;
+                    rule.text = format!("{id}: {}", spelling(condition));
+                    if let E::Tuple(pair) = condition {
+                        count(&label, pair.elems.len(), 2)?;
+                        let error = &pair.elems[1];
+                        condition = &pair.elems[0];
+                        rule.text = format!("{id}: {} => {}", spelling(condition), spelling(error));
+                        rule.effects.push(Expected {
+                            reply: None,
+                            when: vec![],
+                            op: self.error(error)?,
+                            args: vec![],
+                        });
+                    }
+                }
+            }
+            let v = self.predicate(condition, &label)?;
             if !pure(
                 &v.code,
                 self.defs,
-                rule.kind == "ensures",
+                matches!(rule.kind.as_str(), "ensures" | "cover") && rule.effects.is_empty(),
                 Some(self.sig.args.len()),
             ) {
                 return Err(format!("{label} expects a pure specification expression"));
@@ -336,8 +435,51 @@ impl Scope<'_> {
                 self.effects(&mut rule, &label, e)?;
             }
         }
+        rule.expansions = std::mem::take(&mut self.expanded_predicates);
+        if rule.kind == "rejects" {
+            rule.text = rule
+                .expansions
+                .iter()
+                .filter(|line| line.contains("=>"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        rule.lemmas = std::mem::take(&mut self.lemmas);
         Ok(rule)
     }
+}
+
+// Format generated terms only. Token boundaries keep quoted text intact.
+// This is display text and never re-enters the compiler or a proof query.
+pub(super) fn generated(term: impl ToTokens) -> String {
+    use rustc_lexer::{tokenize, TokenKind};
+    let text = term.to_token_stream().to_string();
+    let mut out = String::new();
+    let mut offset = 0;
+    let mut space = false;
+    let mut previous = "";
+    let mut identifier = false;
+    for token in tokenize(&text) {
+        let end = offset + token.len;
+        let word = &text[offset..end];
+        offset = end;
+        if token.kind == TokenKind::Whitespace {
+            space = true;
+            continue;
+        }
+        let tight = matches!(word, "." | "," | ":")
+            || matches!(previous, "." | ":" | "!")
+            || (identifier && matches!(word, "[" | "(") && !matches!(previous, "if" | "else"));
+        if space && !tight {
+            out.push(' ');
+        }
+        out.push_str(word);
+        space = false;
+        previous = word;
+        identifier = matches!(token.kind, TokenKind::Ident | TokenKind::RawIdent);
+    }
+    out
 }
 
 // Keep the author's spelling, including dotted paths, subscripts and spaces
@@ -359,9 +501,11 @@ pub(in crate::soroban) fn rule_shape(
     let line = word.span().start().line;
     let label = format!("line {line}: {kind}");
     match kind.as_str() {
-        "reads" | "modifies" | "uses" if frames.insert(kind.clone()) => Ok(()),
-        "ensures" | "requires" | "traps_if" => count(&label, entries.len(), 1),
-        "requires_auth" | "calls" | "emits" | "validates" | "authorizes" if !entries.is_empty() => {
+        "reads" | "modifies" | "uses" | "renews" if frames.insert(kind.clone()) => Ok(()),
+        "ensures" | "requires" | "traps_if" | "cover" => count(&label, entries.len(), 1),
+        "requires_auth" | "calls" | "emits" | "validates" | "authorizes" | "rejects"
+            if !entries.is_empty() =>
+        {
             Ok(())
         }
         _ => Err(format!("{label} is unknown, empty or repeated")),

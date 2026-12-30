@@ -36,6 +36,16 @@ use the upstream function list and XDR variants to check all production
 signatures, all 26 specification types and all six entry kinds. They also
 check that the compiler rejects both test functions.
 
+## Formal verification scope
+
+SDK API availability, host comparisons and proof coverage answer different
+questions. Version 0.4.0 adds [typed contract laws](verification.md), a
+[pinned SEP-41 checklist](verification.md#the-token-profile) and a
+[three-contract proof](verification.md#link-the-regulated-vault). Read the
+host assumptions and the actual contract's statements before reusing a
+result. A Rust SDK build, a mechanically migrated contract and an annotated
+Rattle port have separate evidence. Proofs do not transfer between them.
+
 ## What the tests measure
 
 | Question | Evidence | Scope |

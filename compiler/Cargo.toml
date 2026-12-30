@@ -1,6 +1,6 @@
 [package]
 name = "rattle-soroban"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Compile Rattle contracts for Stellar Soroban and verify the final Wasm"
@@ -11,6 +11,7 @@ include = [
     "/Cargo.lock",
     "/README.md",
     "/soroban.md",
+    "/verification.md",
     "/compatibility.md",
 ]
 publish = false

@@ -73,6 +73,23 @@ fn keyed(domain: &str, key: &str) -> Vec<u8> {
     )
 }
 
+#[test]
+fn required_renewal_is_erased_and_the_final_threshold_cannot_move() {
+    let call = "e.storage().persistent().extend_ttl(&key,threshold,ledgers)";
+    let exact = request("key:Address,threshold:u32,ledgers:u32", "renews", call);
+    assert_eq!(exact, keyed("persistent", "Address"));
+    unsat("required renewal", keyed_obligation(&exact, 77, 1));
+    let swapped = kernel(
+        "key:Address,threshold:u32,ledgers:u32",
+        &format!("renews {{ {call} }}"),
+        "e.storage().persistent().extend_ttl(&key,ledgers,threshold);",
+    );
+    assert_eq!(
+        solver_for(keyed_obligation(&swapped, 77, 1)).check(),
+        SatResult::Sat
+    );
+}
+
 fn keyed_obligation(bytes: &[u8], tag: u32, domain: u64) -> Bool {
     let (args, valid) = inputs([tag, 4, 4]);
     let [key, threshold, ledgers] = args.clone();

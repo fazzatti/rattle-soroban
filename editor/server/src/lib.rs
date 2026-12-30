@@ -10,6 +10,7 @@ mod intrinsics;
 mod language;
 mod navigation;
 mod patterns;
+mod proofs;
 mod reference;
 mod sdk;
 mod sdk_docs;
@@ -17,7 +18,7 @@ mod signature;
 mod source;
 mod structure;
 mod symbols;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod wasm;
 use structure::Function;
 use symbols::Index;
@@ -79,6 +80,8 @@ enum Query {
     References,
     #[serde(rename = "textDocument/hover")]
     Hover,
+    #[serde(rename = "textDocument/codeAction")]
+    CodeAction,
     #[serde(rename = "textDocument/codeLens")]
     CodeLens,
     #[serde(rename = "textDocument/foldingRange")]
@@ -124,6 +127,7 @@ impl Server {
                     "capabilities":{
                         "positionEncoding":"utf-16",
                         "codeLensProvider":{"resolveProvider":false},
+                        "codeActionProvider":{"codeActionKinds":["refactor.rewrite"]},
                         "foldingRangeProvider":true,
                         "documentSymbolProvider":true,
                         "definitionProvider":true,
@@ -196,6 +200,12 @@ impl Server {
                 req.params.pointer("/context/includeDeclaration") == Some(&Value::Bool(true))
             ))),
             Query::Hover => json!(name.and_then(|i| doc.hover(i))),
+            Query::CodeAction => req
+                .params
+                .pointer("/range/start")
+                .and_then(|p| serde_json::from_value(p.clone()).ok())
+                .and_then(|p| doc.src.byte(p))
+                .map_or_else(|| json!([]), |at| doc.proof_actions(uri, at)),
             Query::CodeLens => doc.verification_lenses(uri),
             Query::FoldingRange => json!(structure::folds(&doc.src, &doc.blocks)),
             Query::Specifications => {

@@ -555,6 +555,19 @@ impl Layout {
             "num_integer" if parts.get(1).is_some_and(|p| p == "Roots") => {
                 return Ok(Some((Target::Core("Roots"), 2)))
             }
+            // Library names resolve like other explicitly imported paths.
+            // No filesystem lookup and no executable Rust are involved.
+            "rattle" if parts.get(1).is_some_and(|s| s == "proof") => {
+                let family = match parts.get(2).map(String::as_str) {
+                    Some("fungible") => "rattle::proof::fungible",
+                    Some("grant") => "rattle::proof::grant",
+                    Some("nft") => "rattle::proof::nft",
+                    Some("vault") => "rattle::proof::vault",
+                    Some("policy") => "rattle::proof::policy",
+                    _ => return Err(error("unknown rattle::proof library")),
+                };
+                return Ok(Some((Target::Core(family), 3)));
+            }
             "soroban_token_sdk" => return Ok(Some((Target::Token(vec![]), 1))),
             "soroban_sdk" => return Ok(Some((Target::Sdk(vec![]), 1))),
             _ => {}
@@ -1233,6 +1246,14 @@ impl Scope<'_> {
 
 fn qualify(path: &mut syn::Path, n: usize, qualified: &str) -> syn::Result<()> {
     let mut canonical: syn::Path = syn::parse_str(qualified)?;
+    // The first token must still originate in the user's file. Otherwise
+    // syn joins spans from two files and the diagnostic may read only
+    // "rattle" instead of the complete clause that used a proof import.
+    if qualified.starts_with("rattle::proof::") {
+        canonical.segments[0]
+            .ident
+            .set_span(path.segments[0].ident.span());
+    }
     // A qualified Bound::<T>::Included retains the type on the enum.
     // For an imported variant or Included::<T>, the type is on the tail.
     if n > 1 && qualified.starts_with("Bound::") && path.segments[n - 2].ident == "Bound" {
@@ -1493,6 +1514,18 @@ pub(super) fn contents(
                 .all(|a| is_doc_or_lint(a) || a.path().is_ident("contracttrait"))
         {
             traits.declaration(input, &mut scope)?;
+        } else if look.peek(Ident) && look.fork().parse::<Ident>()? == "invariant" {
+            if scope.nested() || !attrs.is_empty() {
+                return Err(
+                    input.error("declare invariants at contract file scope without attributes")
+                );
+            }
+            let mut clause = conditions::clause(input)?;
+            for e in &mut clause.1 {
+                scope.visit_expr_mut(e);
+            }
+            scope.check()?;
+            items.push(Item::Invariant(clause));
         } else if look.peek(Ident) && look.parse::<Ident>()? == "conditions" {
             let mut group: conditions::Declaration = input.parse()?;
             group.resolve(&mut scope);

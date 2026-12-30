@@ -1,6 +1,6 @@
 # Compiler guide
 
-[Use the package](#single-file-compiler) · [Stellar CLI plugin](../plugin/) · [Migrate Rust](#migrate-rust-source) · [Build from source](#build-the-compiler) · [CLI](#compiler-cli) · [Soroban](soroban.md) · [Numeric subset](#rattle-and-soroban-source-files) · [Verification](#read-verification-output) · [Implementation](#implementation)
+[Use the package](#single-file-compiler) · [Stellar CLI plugin](../plugin/) · [Migrate Rust](#migrate-rust-source) · [Build from source](#build-the-compiler) · [CLI](#compiler-cli) · [Soroban](soroban.md) · [Numeric subset](#rattle-and-soroban-source-files) · [Verification](#read-verification-output) · [Reusable proofs](verification.md) · [Implementation](#implementation)
 
 ## Single-file compiler
 
@@ -227,9 +227,32 @@ to compare the two modes.
 | Option | Use |
 | --- | --- |
 | `-o <file.wasm>` | Choose an output path. A successful build replaces any file there. |
-| `--smt-dir <dir>` | Save the specification and proof queries. Requires verification. |
+| `--smt-dir <dir>` | Save the specification, proof queries and typed proof receipt in a new or empty directory for whole-contract verification. |
+| `--expand` | Show applied definitions before proving. |
+| `--optimize-for cpu\|memory` | Build or verify the typed CPU or memory artifact. CPU is the default. |
+| `--explain` | Report checked scope, properties, assumptions and Wasm digest. |
+| `--compare <receipt.json>` | Recheck a previous whole-contract baseline and require its promises to survive. |
+| `--profile sep41@0.5.2` | Add the local token checklist and its positive cases. |
+| `--counterexample <new.json>` | Save a reproducible symbolic violation when available. |
 | `--verbose` | Show individual proof diagnostics and the Wasm hash. |
 | `--verify` | Explicitly select the default. Cannot be combined with `--unverified`. |
+
+### Review typed proofs
+
+The [verification guide](verification.md) walks through the 0.4.0
+commands, imports, proof boundaries and output files. All review options
+require verification. Use `verify file.rt --function name --expand --explain`
+for focused feedback. Omit `--function` for a receipt, comparison or profile.
+A saved specification plus Wasm runs the Wasm check only. Select the profile
+again when rebuilding from source.
+
+Two additional commands work offline.
+
+- `rattle-soroban verify-linked manifest.toml [--verbose] [--smt-dir new-directory]`
+  rebuilds the pinned [vault scenario](../examples/regulated-vault.toml).
+- `rattle-soroban replay-case file.rt case.json [--optimize-for cpu|memory] [--host-test new.rs]`
+  reproduces a violation and optionally emits an SDK test for a
+  self-contained scalar case. Try the [review exercise](../examples/proof-review/).
 
 ### Build an existing Rust SDK project
 
@@ -378,6 +401,13 @@ must produce a counterexample with the original rules.
 | A checked sum or a counter returning a contract error at a limit | `requires` states when local checks succeed. `traps_if` excludes success on the failure inputs. Test the precise error code on the host. |
 | A direct client call returning a `u32` | `calls` binds the target and ordered arguments. `result == response(0)` ties the return to the reply. Verify the callee separately. |
 | A lifetime extension or an authorized Wasm update | Check the key, storage class, thresholds or `BytesN<32>` argument. `modifies` and `uses` grant permissions. They do not guarantee the host extends a lifetime or installs code. |
+
+For methods with pending rules, `migrate --dry-run` can also suggest
+questions about authority, the returned delegate, required renewals and
+price rounding. For example, an unannotated `balance` may need `renews`
+if refreshing a live record is mandatory. These prompts never add laws to
+the contract. Bind storage and [select the promises](verification.md#reuse-a-rule)
+after deciding which behavior callers need.
 
 Unknown statements and keys that may alias need manual review. A proof
 checks the stated [properties](soroban.md#proof-boundaries). Decide
@@ -552,8 +582,9 @@ requests it as `contract.theorem`, checks that Rattle exited successfully
 and wrote a fresh, nonempty file, then removes the temporary files.
 
 Rattle Soroban generates the checklist and can save the inputs for replay.
-Use `--smt-dir` to save these files. The counter's `make build` already
-does this.
+Use `--smt-dir` with a fresh directory to save these files. The counter's
+`make build` already does this and archives the previous build on success.
+From a fresh example directory you can also invoke the compiler directly.
 
 ```sh
 rattle-soroban build counter.rt --smt-dir out/proof

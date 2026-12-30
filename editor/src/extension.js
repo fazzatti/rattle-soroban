@@ -1,17 +1,17 @@
 const vscode = require('vscode');
 const { Worker, MessageChannel } = require('node:worker_threads');
-const { join, basename } = require('node:path');
+const { join } = require('node:path');
 const { readFile } = require('node:fs/promises');
 const { PortMessageReader, PortMessageWriter } = require('vscode-jsonrpc/node');
 // The common client accepts our message ports directly. The Node client
 // also bundles launchers and process-tree termination for external servers.
 const { LanguageClient, State } = require('vscode-languageclient');
-const { findCompiler, unavailable, currentTarget, verify } = require('./verify');
+const { registerVerification } = require('./proof-actions');
 const { registerConditions } = require('./conditions');
 
 let client;
 let activeWorker;
-let proof;
+let cancelProof;
 
 // The diagnostics middleware receives the URI but not the document version.
 // Drop out-of-date publications before handing them to the language client.
@@ -70,71 +70,6 @@ async function foldSpecifications(collapse) {
   });
 }
 
-async function verifyCurrent(output, target) {
-  const document = vscode.window.activeTextEditor?.document;
-  const reason = unavailable(document, vscode.workspace.isTrusted);
-  if (reason || proof) {
-    void vscode.window.showWarningMessage(reason || 'A Rattle verification is already running.');
-    return 'unavailable';
-  }
-  if (target !== undefined && !currentTarget(document, target)) {
-    void vscode.window.showWarningMessage('This verification link is out of date. Select Verify on the current function.');
-    return 'unavailable';
-  }
-  const version = document.version;
-  const path = document.uri.fsPath;
-  const scope = target ? `${target.name} in ${basename(path)}` : basename(path);
-  const title = `Verifying ${scope}`;
-  const controller = new AbortController();
-  proof = controller;
-  try {
-    const binary = await findCompiler(vscode.workspace.getConfiguration('rattle').get('compilerPath'));
-    if (!binary) {
-      const action = 'Installation guide';
-      void vscode.window.showWarningMessage(
-        'Install the Rattle compiler to run proofs, or set rattle.compilerPath.', action,
-      ).then(choice => {
-        if (choice === action) {
-          void vscode.env.openExternal(vscode.Uri.parse('https://github.com/fazzatti/rattle-soroban#quick-start'));
-        }
-      });
-      return 'unavailable';
-    }
-    output.clear();
-    output.show(true);
-    return await vscode.window.withProgress({
-      title, location: vscode.ProgressLocation.Notification, cancellable: true,
-    }, async (_, token) => {
-      const cancel = token.onCancellationRequested(() => controller.abort());
-      try {
-        const code = await verify(binary, path, chunk => output.append(chunk), controller.signal, target?.name);
-        if (document.isClosed || document.isDirty || document.version !== version) {
-          output.appendLine('\nThe file changed during verification. Verify the saved version again.');
-          void vscode.window.showWarningMessage('Rattle verification is out of date. Save and verify again.');
-          return 'stale';
-        }
-        if (code !== 0) {
-          void vscode.window.showErrorMessage(`Verification failed for ${scope}. See Rattle Verification for details.`);
-          return 'failed';
-        }
-        void vscode.window.showInformationMessage(`Verified ${scope}.`);
-        return 'verified';
-      } finally {
-        cancel.dispose();
-      }
-    });
-  } catch (error) {
-    if (error.name === 'AbortError') {
-      output.appendLine('\nVerification cancelled.');
-      return 'cancelled';
-    }
-    void vscode.window.showErrorMessage(`Rattle could not start verification. ${error.message}`);
-    return 'unavailable';
-  } finally {
-    proof = undefined;
-  }
-}
-
 // Virtual Rust documents are backed only by the bundled archive. A URI
 // selects a key in this map and can never be used as a filesystem path.
 async function registerSdk(context) {
@@ -190,19 +125,18 @@ async function activate(context) {
     vscode.commands.registerCommand('rattle.toggleConditions', () => foldSpecifications()),
     vscode.commands.registerCommand('rattle.foldSpecifications', () => foldSpecifications(true)),
     vscode.commands.registerCommand('rattle.unfoldSpecifications', () => foldSpecifications(false)),
-    vscode.commands.registerCommand('rattle.verify', () => verifyCurrent(output)),
-    vscode.commands.registerCommand('rattle.verifyFunction', target => verifyCurrent(output, target ?? null)),
     vscode.commands.registerCommand('rattle.restartServer', async () => {
       await client.stop();
       await client.start();
     }),
   );
+  cancelProof = registerVerification(context, vscode, output);
   await client.start();
   registerConditions(context, vscode, client, log);
 }
 
 async function deactivate() {
-  proof?.abort();
+  cancelProof?.();
   try { await client?.dispose(); }
   finally { await activeWorker?.terminate(); }
 }

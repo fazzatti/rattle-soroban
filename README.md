@@ -22,6 +22,31 @@ to `.rt` contracts.
 > [Compiler proofs](compiler/tests/compiler_proofs/) cover selected Wasm kernels.
 > The rest of the compiler and the host remain trusted. Keep real funds out of these examples.
 
+## Review a contract change
+
+Version 0.4.0 adds [reusable Soroban proofs](compiler/verification.md).
+The [workshop examples](examples/workshop/) show how to write shared
+rules for a poll, check seat reservations and verify how a contract
+uses replies from other contracts.
+Try a [three-file exercise](examples/proof-review/) to preserve a promise
+across a refactor and replay a failing case. Then open the [token](examples/sep41/)
+to check why sending tokens to yourself still consumes a delegate's grant.
+
+The [regulated vault](compiler/verification.md#link-the-regulated-vault)
+links three contracts. It checks two refused redemptions and the successful
+retry for every amount from one to 20,000,000 units under explicit assumptions.
+From the repository root with the local compiler on `PATH`, run
+
+```sh
+rattle-soroban verify examples/sep41/token.rt --function transfer_from --expand --explain
+rattle-soroban verify-linked examples/regulated-vault.toml
+```
+
+The [release checks](compiler/verification.md#check-the-reviewed-example-inventory)
+compare all five example contracts against their recorded guarantees
+and module hashes. The [verification guide](compiler/verification.md#choose-a-contract-question)
+maps each contract question to its rules and runnable example.
+
 ## Requirements
 
 Both installation options run on the same platforms.
@@ -40,7 +65,7 @@ Choose **one** installation. The [Stellar CLI plugin](#stellar-cli-plugin)
 includes the compiler. Choose [standalone](#standalone-compiler) if you
 only want the `rattle-soroban` command.
 
-The commands below install [v0.3.0](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.3.0).
+The commands below install [v0.4.0](https://github.com/fazzatti/rattle-soroban/releases/tag/v0.4.0).
 If the release is still pending, [build locally](#build-locally).
 
 Both options install to `~/.local/bin`. If the installer prints an
@@ -53,7 +78,7 @@ first. It [discovers plugins on `PATH`](https://developers.stellar.org/docs/tool
 Run this command to install the plugin and its matching compiler.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.4.0/install.sh | bash
 ```
 
 Check the installation, then create and verify a Hello World contract.
@@ -75,7 +100,7 @@ Use `--standalone` to install just the compiler. This option works without
 Stellar CLI.
 
 ```sh
-curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.3.0/install.sh | bash -s -- --standalone
+curl -fsSL https://github.com/fazzatti/rattle-soroban/releases/download/v0.4.0/install.sh | bash -s -- --standalone
 ```
 
 Save [hello.rt](examples/hello-world/hello.rt) in an empty directory.

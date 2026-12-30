@@ -364,6 +364,15 @@ impl Document {
         self.rule_at(i).is_some()
     }
     pub fn rule_at(&self, i: usize) -> Option<&str> {
+        // Whole-contract assertions belong to the module, outside any
+        // function or reusable group. Include nested bindings and keys.
+        let mut scope = self.src.parent(i);
+        while let Some(open) = scope {
+            if open > 0 && self.src.word(open) == "{" && self.src.word(open - 1) == "invariant" {
+                return Some("invariant");
+            }
+            scope = self.src.parent(open);
+        }
         self.function_at(i)
             .map(|f| &f.rules)
             .or_else(|| self.group_at(i).map(|g| &g.rules))?
@@ -412,6 +421,9 @@ impl Document {
     pub fn response_type(&self, i: usize) -> Option<&str> {
         let fun = self.function_at(i)?;
         let name = self.src.word(fun.keyword + 1);
+        if self.reply(i + 2).is_some() {
+            return self.reply_type(i + 2);
+        }
         let pos = self.src.word(i + 2).parse::<usize>().ok()?;
         self.analysis
             .responses

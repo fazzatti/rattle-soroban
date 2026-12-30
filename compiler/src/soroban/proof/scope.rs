@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::VecDeque;
 
-pub(super) struct Plan<'a> {
+pub(in crate::soroban) struct Plan<'a> {
     pub entries: Vec<&'a Method>,
     pub calls: Vec<crate::Callees>,
 }
@@ -78,7 +78,7 @@ pub(in crate::soroban) fn keep_referenced(p: &Program, retired: &mut BTreeSet<St
     }
 }
 
-pub(super) fn plan<'a>(p: &'a Program, target: Option<&str>) -> Res<Plan<'a>> {
+pub(in crate::soroban) fn plan<'a>(p: &'a Program, target: Option<&str>) -> Res<Plan<'a>> {
     let Some(name) = target else {
         return Ok(Plan {
             entries: exports(p).collect(),

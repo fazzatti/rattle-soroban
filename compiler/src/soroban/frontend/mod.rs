@@ -31,6 +31,7 @@ pub(super) use helpers::Helper;
 mod inference;
 mod iteration;
 mod iterators;
+mod laws;
 mod local_traits;
 mod mutation;
 mod nonzero;
@@ -108,10 +109,14 @@ struct Scope<'a> {
     expanding: BTreeSet<String>,
     spec: bool,
     responses: Vec<Ty>,
+    response_names: BTreeMap<String, usize>,
+    expanded_predicates: Vec<String>,
+    lemmas: BTreeSet<Lemma>,
     iteration: Option<(String, u32)>,
 }
 
 pub fn methods(defs: &mut Defs, mut bodies: Vec<parse::Body>) -> Res<Vec<Method>> {
+    defs.key_constructors = bodies.iter().filter_map(laws::constructor).collect();
     defs.trait_constants = constants::trait_values(defs)?;
     let mut instances = specialize::Instances::default();
     let mut schema = storage::Schema::default();
@@ -230,6 +235,9 @@ fn empty_scope<'a>(
         expanding: BTreeSet::new(),
         spec: true,
         responses: vec![],
+        response_names: BTreeMap::new(),
+        expanded_predicates: vec![],
+        lemmas: BTreeSet::new(),
         iteration: None,
     }
 }
@@ -343,7 +351,7 @@ fn attempt(
     })
 }
 
-fn path(expr: &E) -> Res<String> {
+pub(super) fn path(expr: &E) -> Res<String> {
     if let E::Path(p) = expr {
         if p.qself.is_none() && p.path.segments.iter().all(|part| part.arguments.is_none()) {
             return Ok(p

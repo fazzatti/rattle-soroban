@@ -1,4 +1,4 @@
-.PHONY: compiler package test test-host test-sep41 test-plugin test-parity test-stellar test-ark test-release test-openzeppelin test-openzeppelin-clients test-integers test-conversions test-sdk test-sdk-workspace test-unicode prove-core coverage resources benchmark-strict replay-proofs
+.PHONY: compiler package test test-host test-sep41 test-plugin test-parity test-stellar test-ark test-release test-openzeppelin test-openzeppelin-clients test-integers test-conversions test-sdk test-sdk-workspace test-unicode prove-core coverage resources benchmark-strict replay-proofs verify-examples
 
 compiler: target/prover/ready
 	cargo build --locked
@@ -16,6 +16,9 @@ test: target/prover/ready
 # The SDK test host has its own lockfile and newer Rust requirements.
 test-host:
 	@bash compiler/tests/host.sh
+
+verify-examples: compiler
+	@python3 -B compiler/tests/verify_examples.py
 
 test-sep41: compiler
 	@bash compiler/tests/sep41.sh
@@ -70,7 +73,7 @@ test-release:
 	@python3 -B compiler/tests/parity/resources/test_uploads.py
 	@python3 -B compiler/tests/parity/resources/rpc/test_summary.py
 	@python3 release/tests/guides.py
-	@python3 -B -m unittest release.tests.test_marketplace
+	@python3 -B -m unittest release.tests.test_marketplace release.tests.test_example_build
 	@python3 -B compiler/tests/prover_bootstrap.py
 	@bash release/tests/installer.sh
 	@bash release/tests/publish.sh

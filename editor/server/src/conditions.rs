@@ -152,6 +152,15 @@ impl Document {
         let using = i >= 2 && s.word(i - 2) == "apply" && s.word(i - 1) == "{";
         let pos = if using { i - 2 } else { i };
         let summary = &self.hints.get(&pos)?.text;
+        let line = s.position(s.start(pos)).line as usize + 1;
+        if let Some(rules) = self.analysis.expansions.get(&line) {
+            return Some(markdown(
+                &rules.join("\n"),
+                &format!(
+                    "{summary}.\n\nExpanded obligations at this line. Run Verify to check them."
+                ),
+            ));
+        }
         if s.word(pos) == "apply" {
             let d = self
                 .index

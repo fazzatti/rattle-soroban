@@ -136,11 +136,127 @@ class ProofBundle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different compiler"):
                 replay.workspace(tool)
 
+    def test_review_requires_the_original_model_complete_claims_and_receipt(self):
+        self.spec.write_text(json.dumps([{"typed": "contract"}]))
+        model = self.folder / "model.rt"
+        model.write_bytes(b"model")
+        index = json.loads(self.index.read_bytes())
+        index.update(profile=None, model_sha256=replay.sha(model.read_bytes()),
+                     spec_sha256=replay.sha(self.spec.read_bytes()), units={}, cases={})
+        cases = self.folder / "cases"
+        cases.mkdir()
+        for name in ["run", "run.item", "run.context"]:
+            index["units"][name] = dict(method="run", cases=["modeled success"],
+                obligations=1, claims=[{"origin": {"rule": 0}, "violation": "wrong value"}],
+                induction=["base"] if name == "run" else [])
+            path = cases / f"{name}.0.json"
+            path.write_text(json.dumps(dict(expect="sat", label="modeled success", arguments={},
+                query=f"; {name} witness, wasm sha256 {replay.sha(MODULE)}\n(assert true)\n(check-sat)\n")))
+            index["cases"]["cases/" + path.name] = replay.sha(path.read_bytes())
+        self.index.write_text(json.dumps(index))
+        with self.assertRaisesRegex(ValueError, "incomplete review"):
+            self.jobs()
+        inventory = dict(model_sha256=index["model_sha256"], wasm_sha256=replay.sha(MODULE),
+                         source_sha256=replay.sha(b"contract"), profile=None, optimization="cpu",
+                         entries=[dict(function="run", stage="entry")])
+        data = dict(inventory=inventory, stages=["source projection", "lifted Wasm"],
+                    status="proved", queries_sha256=replay.sha(self.index.read_bytes()))
+        receipt = self.folder / "receipt.json"
+        receipt.write_text(json.dumps(data))
+        self.assertEqual(len(self.jobs()), 7)
+        for change in [dict(status="unknown"), dict(stages=["source projection"]),
+                       dict(queries_sha256="changed")]:
+            receipt.write_text(json.dumps({**data, **change}))
+            with self.assertRaisesRegex(ValueError, "incomplete review"):
+                self.jobs()
+        receipt.write_text(json.dumps({**data, "inventory": {**inventory, "entries": []}}))
+        with self.assertRaisesRegex(ValueError, "review scope"):
+            self.jobs()
+        index["units"]["run"]["claims"] = []
+        self.index.write_text(json.dumps(index))
+        receipt.write_text(json.dumps({**data, "queries_sha256": replay.sha(self.index.read_bytes())}))
+        with self.assertRaisesRegex(ValueError, "incomplete claims"):
+            self.jobs()
+        index["model_sha256"] = None
+        self.index.write_text(json.dumps(index))
+        with self.assertRaisesRegex(ValueError, "stale receipt"):
+            self.jobs()
+
     def test_missing_or_malformed_exports_fail(self):
         for data in [b"", MODULE[:8], MODULE[:-1], MODULE.replace(b"\x10\x02", b"\x10\x03"),
                      MODULE.replace(b"\x03run", b"\x7frun"), MODULE + MODULE[23:41]]:
             with self.subTest(module=data), self.assertRaises(ValueError):
                 replay.exports(data)
+
+    def test_feasibility_needs_a_separate_sat_answer_and_bound_case(self):
+        path = self.folder / "cases/run.item.0.json"
+        path.parent.mkdir()
+        query = f"; run.item witness, wasm sha256 {replay.sha(MODULE)}\n(assert true)\n(check-sat)\n"
+        data = dict(expect="sat", label="covered", arguments={}, query=query)
+
+        def save(case=data, target=path):
+            target.write_text(json.dumps(case))
+            self.save()
+            index = json.loads(self.index.read_text())
+            index["cases"] = {"cases/" + target.name: replay.sha(target.read_bytes())}
+            self.index.write_text(json.dumps(index))
+
+        save()
+        self.assertEqual(len(self.jobs()), 5)
+        job = self.jobs()[-1]
+        with patch.object(subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b"sat\n", b"")
+            self.assertIsNone(replay.replay(job, 5))
+            self.assertEqual(run.call_args.kwargs["input"], query.encode())
+            for wrong in [b"unsat", b"unknown", b"sat\nsat"]:
+                run.return_value = subprocess.CompletedProcess([], 0, wrong, b"")
+                self.assertIsNotNone(replay.replay(job, 5))
+        path.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "changed witness"):
+            self.jobs()
+        for patch_data, error in [
+            (dict(expect="unknown"), "invalid witness"),
+            (dict(query=query.replace("run.item", "run")), "wrong witness header"),
+            (dict(query=query.replace("(assert true)", "")), "incomplete query"),
+        ]:
+            save({**data, **patch_data})
+            with self.assertRaisesRegex(ValueError, error):
+                self.jobs()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or extra"):
+            self.jobs()
+        save(target=path.with_name("run.item.1.json"))
+        with self.assertRaisesRegex(ValueError, "wrong witness unit"):
+            self.jobs()
+
+    def test_current_inventory_binds_every_successful_execution(self):
+        index = json.loads(self.index.read_bytes())
+        cases = self.folder / "cases"
+        cases.mkdir()
+        index["units"], index["cases"] = {}, {}
+        for unit in ["run", "run.context", "run.item"]:
+            index["units"][unit] = dict(method="run", cases=["modeled success"],
+                                       induction=["base"] if unit == "run" else [])
+            path = cases / f"{unit}.0.json"
+            query = f"; {unit} witness, wasm sha256 {replay.sha(MODULE)}\n(assert true)\n(check-sat)\n"
+            path.write_text(json.dumps(dict(expect="sat", arguments={}, label="modeled success", query=query)))
+            index["cases"]["cases/" + path.name] = replay.sha(path.read_bytes())
+        self.index.write_text(json.dumps(index))
+        self.assertEqual(len(self.jobs()), 7)
+        for field, change, reason in [
+            ("cases", ["unexpected"], "missing successful execution"),
+            ("induction", [], "missing induction"),
+            ("cases", ["missing", "modeled success"], "missing required case"),
+        ]:
+            copy = json.loads(json.dumps(index))
+            copy["units"]["run"][field] = change
+            self.index.write_text(json.dumps(copy))
+            with self.assertRaisesRegex(ValueError, reason):
+                self.jobs()
+        del index["units"]["run.item"]
+        self.index.write_text(json.dumps(index))
+        with self.assertRaisesRegex(ValueError, "missing or extra proof unit"):
+            self.jobs()
 
     def test_only_one_clean_unsat_answer_passes(self):
         job = self.jobs()[0]

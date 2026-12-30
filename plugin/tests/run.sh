@@ -64,6 +64,10 @@ stellar rattle --version > restored
 cmp version restored
 
 reject 'No contract found' build
+reject 'No contract found' verify --compare baseline.json
+reject 'No contract found' verify --counterexample case.json
+reject 'Linked verification stopped' verify-linked missing.toml
+reject 'No violation reproduced' replay-case missing.rt bad.json
 reject 'Usage' new
 reject 'stellar rattle new' unknown
 stellar rattle new "my project"
@@ -92,12 +96,18 @@ if [[ ${1:-} != --without-vm ]]; then
     reject 'No public entry point' verify contract.rt --function missing
     reject 'whole-contract' verify --function hello --smt-dir partial
     test ! -e partial
-    stellar rattle verify --verbose > check
+    stellar rattle verify --verbose --expand --explain > check
+    grep -F 'Proof scope' check
+    grep -F 'Expanded obligations' check
     grep -F 'All functions verified.' check
     test ! -e out/contract.wasm
     stellar rattle build --smt-dir out/proof
     cmp out/unverified/contract.wasm out/contract.wasm
     stellar rattle verify out/proof/spec.json out/contract.wasm
+    stellar rattle verify --compare out/proof/receipt.json > compared
+    grep -F 'Previous guarantees retained' compared
+    stellar rattle verify --counterexample 'unexpected case.json'
+    test ! -e 'unexpected case.json'
     stellar rattle client out/contract.wasm --name GreetingClient > client.txt
     grep -F 'GreetingClient' client.txt >/dev/null
     stellar rattle interface out/contract.wasm --name GreetingAPI > interface.txt

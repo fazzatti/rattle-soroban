@@ -153,6 +153,13 @@ impl<'a> Module<'a> {
         Self::layout(bytes, expected, 0, 1)
     }
 
+    // A memory-optimized pure adapter needs no memory page at entry.
+    pub fn scalar(bytes: &'a [u8]) -> Self {
+        let module = Self::layout(bytes, &[], 0, 0);
+        module.no_memory_access();
+        module
+    }
+
     // Scalar SDK integer adapters can import arithmetic while keeping
     // both the mutable global prefix and initial page count at zero.
     // Pin the one numeric import and reject any data or memory access.

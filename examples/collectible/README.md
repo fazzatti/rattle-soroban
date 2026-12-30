@@ -42,6 +42,27 @@ make build
 
 The compiler verifies the rules and saves `out/collectible.wasm`.
 
+## Verify ownership and enumeration
+
+From this directory, use the 0.4.0 compiler to compare a single method
+with the complete [enumeration proof](../../compiler/verification.md#collectibles).
+
+```sh
+rattle-soroban verify collectible.rt --function transfer --expand --explain
+rattle-soroban verify collectible.rt --explain
+```
+
+A transfer sets the destination owner and clears both approval entries.
+`self_with_approval` requires an instance where the owner stays the same
+and an approval actually exists at entry. `swap_tail` requires two owned
+tokens and removal at index zero. `last_token` covers burning the final
+global token. Compare `last_operator_ledger` with `operator_expired` to
+see the inclusive deadline. The whole-contract check covers the constructor and all
+writers. It relates every token to its owner's list and the global list
+in both directions, including a swap with the last token after removal.
+Find `mint_range` for successful ranges of one and eight, and the specified
+errors at zero and nine. These cases document this contract's range policy.
+
 ## Mint and transfer on Testnet
 
 Follow the [Testnet setup](../README.md#deploy-to-testnet). The [script](testnet.sh) uses the admin as issuer, Alice as the initial holder and Bob as the recipient. New IDs begin at zero.

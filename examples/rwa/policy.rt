@@ -1,6 +1,7 @@
 #![dialect(Rust)]
 #![soroban]
 
+use rattle::proof::policy;
 use soroban_sdk::{
     assert_with_error, contract, contracterror, contractevent, contractimpl, contracttype,
     symbol_short, Address, Env, Symbol,
@@ -86,6 +87,7 @@ pub struct TransferPolicy;
 #[contractimpl]
 impl TransferPolicy {
     pub fn __constructor(env: Env, admin: Address, issuer: Address)
+        reads {}
         modifies { Admin, Issuer, Issued, Permitted[1] }
         ensures { Admin == admin && Issuer == issuer }
         ensures { Issued == 0 && Permitted[1] }
@@ -102,6 +104,7 @@ impl TransferPolicy {
     // The token can call the hooks only after its address is bound once.
     pub fn bind_token(env: Env, token: Address, operator: Address)
         requires_auth { Admin }
+        reads { Admin, Token }
         modifies { Token }
         traps_if { operator != Admin || Token.has() }
         ensures { Token == token }
@@ -118,6 +121,7 @@ impl TransferPolicy {
 
     pub fn set_country(env: Env, country: u32, allowed: bool)
         requires_auth { Admin }
+        reads { Admin }
         modifies { Permitted[country] }
         ensures { Permitted[country] == allowed }
     {
@@ -130,6 +134,7 @@ impl TransferPolicy {
     // Zero revokes a grant. Expiry is an exclusive Unix timestamp.
     pub fn set_eligibility(env: Env, account: Address, country: u32, until: u64)
         requires_auth { Issuer }
+        reads { Issuer }
         modifies { ValidUntil[account], Country[account] }
         traps_if { until != 0 && until <= env.ledger().timestamp() }
         ensures { ValidUntil[account] == until && Country[account] == country }
@@ -158,7 +163,7 @@ impl TransferPolicy {
 
     pub fn is_eligible(env: Env, account: Address) -> bool
         reads { ValidUntil[account], Country[account], Permitted[Country[account]] }
-        ensures { result == (ValidUntil[account] > env.ledger().timestamp() && Permitted[Country[account]]) }
+        ensures { result == policy::eligible(ValidUntil[account], Permitted[Country[account]]) }
     {
         let persistent = env.storage().persistent();
         persistent
@@ -176,6 +181,17 @@ impl TransferPolicy {
 
     pub fn verify_identity(env: Env, account: Address)
         reads { ValidUntil[account], Country[account], Permitted[Country[account]] }
+        requires { policy::eligible(ValidUntil[account], Permitted[Country[account]]) }
+        rejects {
+            ValidUntil[account] <= env.ledger().timestamp() => PolicyError::Expired,
+            ValidUntil[account] > env.ledger().timestamp()
+                && !Permitted[Country[account]] => PolicyError::Country
+        }
+        cover { last_second: ValidUntil[account] > 0 && ValidUntil[account] - 1 == env.ledger().timestamp() }
+        cover { at_expiry: ValidUntil.has(account) && ValidUntil[account] == env.ledger().timestamp()
+            => PolicyError::Expired }
+        cover { expired: ValidUntil.has(account) && ValidUntil[account] < env.ledger().timestamp()
+            => PolicyError::Expired }
         traps_if { ValidUntil[account] <= env.ledger().timestamp() || !Permitted[Country[account]] }
     {
         let persistent = env.storage().persistent();
@@ -204,6 +220,7 @@ impl TransferPolicy {
     // has independently designated the replacement account.
     pub fn approve_recovery(env: Env, account: Address, target: Address, until: u64)
         requires_auth { Admin }
+        reads { Admin, ValidUntil[target], Country[target], Permitted[Country[target]] }
         modifies { Recovery[account], RecoveryUntil[account] }
         traps_if { account == target || until <= env.ledger().timestamp() }
         traps_if { until > ValidUntil[target] || !Permitted[Country[target]] }
@@ -235,6 +252,7 @@ impl TransferPolicy {
 
     pub fn cancel_recovery(env: Env, account: Address)
         requires_auth { Admin }
+        reads { Admin }
         modifies { Recovery[account], RecoveryUntil[account] }
         ensures { !Recovery.has(account) && !RecoveryUntil.has(account) }
         emits { RecoveryCancelled(account) }
@@ -278,6 +296,7 @@ impl TransferPolicy {
 
     pub fn created(env: Env, to: AccountSnapshot, amount: i128, token: Address)
         requires_auth { Token }
+        reads { Token, Issued }
         modifies { Issued }
         traps_if { amount <= 0 || token != Token }
         traps_if { to.balance + amount > HOLDING_CAP }
@@ -299,6 +318,7 @@ impl TransferPolicy {
 
     pub fn destroyed(env: Env, from: AccountSnapshot, amount: i128, token: Address)
         requires_auth { Token }
+        reads { Token, Issued }
         modifies { Issued }
         traps_if { amount <= 0 || amount > from.balance || token != Token }
         ensures { Issued == old(Issued) - amount }
@@ -328,6 +348,12 @@ impl TransferPolicy {
         token: Address,
     )
         requires_auth { Token }
+        reads {
+            Token, Sent[(from.address, env.ledger().timestamp() / 86400)],
+            if kind == TransferKind::Recovery { Sent[(to.address, env.ledger().timestamp() / 86400)] },
+            if kind == TransferKind::Recovery { Recovery[from.address] },
+            if kind == TransferKind::Recovery { RecoveryUntil[from.address] }
+        }
         modifies {
             Sent[(from.address, env.ledger().timestamp() / 86400)],
             if kind == TransferKind::Recovery { Sent[(to.address, env.ledger().timestamp() / 86400)] },
@@ -340,7 +366,13 @@ impl TransferPolicy {
             kind == TransferKind::Recovery
                 && (from.address == to.address || RecoveryUntil[from.address] <= env.ledger().timestamp())
         }
-        ensures { Sent[(from.address, env.ledger().timestamp() / 86400)] <= DAILY_CAP }
+        ensures { policy::daily_cap(Sent, from.address, DAILY_CAP) }
+        ensures { kind == TransferKind::Recovery
+            || Sent[(from.address, env.ledger().timestamp() / 86400)]
+                == old(Sent[(from.address, env.ledger().timestamp() / 86400)]) + amount }
+        cover { before_midnight: env.ledger().timestamp() == 86399 && kind != TransferKind::Recovery }
+        cover { new_day: env.ledger().timestamp() == 86400 && kind != TransferKind::Recovery
+            && Sent[(from.address, 0)] == DAILY_CAP && !Sent.has((from.address, 1)) }
         ensures {
             kind != TransferKind::Recovery
                 || (!Recovery.has(from.address) && !RecoveryUntil.has(from.address))

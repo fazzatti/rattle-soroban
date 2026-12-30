@@ -144,7 +144,8 @@ impl Scope<'_> {
                 }
                 let permitted = match kind.to_string().as_str() {
                     "ensures" | "traps_if" | "reads" => true,
-                    "modifies" | "emits" | "calls" | "uses" => !f.custom_auth,
+                    "apply" | "cover" => traversal == Traversal::Independent,
+                    "modifies" | "renews" | "emits" | "calls" | "uses" => !f.custom_auth,
                     "authorizes" => f.custom_auth,
                     "validates" => traversal == Traversal::Signatures,
                     _ => false,
@@ -156,7 +157,14 @@ impl Scope<'_> {
             } else {
                 let final_count = traversal == Traversal::Membership
                     && matches!(kind.to_string().as_str(), "ensures" | "modifies");
+                // The entry proves only the prefix before the loop. A
+                // witnessed refusal there terminates the entire call.
+                // A successful prefix alone says nothing about later items.
+                let refusal = traversal == Traversal::Independent
+                    && kind == "cover"
+                    && matches!(&entries[..], [E::Assign(c)] if matches!(&*c.right, E::Tuple(_)));
                 if !final_count
+                    && !refusal
                     && !matches!(
                         kind.to_string().as_str(),
                         "requires_auth" | "traps_if" | "reads" | "calls" | "validates" | "uses"

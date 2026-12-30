@@ -44,6 +44,36 @@ checked source. The proof does not certify the whole compiler, host or
 network. The host checks below exercise the actual guests, including TTL
 behavior, authorization failures, errors and rollback.
 
+## Review the proof
+
+Run from this directory with the [0.4.0 compiler](../../README.md#build-locally).
+
+```sh
+proof=$(mktemp -d)
+rattle-soroban verify token.rt --function transfer_from --expand --explain
+rattle-soroban build token.rt --profile sep41@0.5.2 --smt-dir "$proof/base" -o "$proof/token.wasm"
+rattle-soroban verify token.rt --profile sep41@0.5.2 --compare "$proof/base/receipt.json"
+```
+
+Find `self_transfer` in [token.rt](token.rt). The owner starts with 12 and
+the delegate with a grant of 7 through ledger 80. Spending 3 at ledger 80
+leaves the balance at 12 and the grant at 4. `cover` requires this case to
+exist. `fungible::move_exact` and `grant::spend` establish the result for
+all admitted inputs. Both delegated functions reuse `spend_grant`. The
+`transfer_outcomes` group ties the example to the first error at ledger
+81. The record still has 4 units then, but its **spendable** amount
+is zero. The [paired SDK host case](../../compiler/tests/host/tests/sep41.rs)
+`delegated_boundary` starts from issuance, burns down to 12, approves 7
+and performs this sequence in both guests. It also checks a zero transfer
+and a replacement grant. The symbolic cases are separate witnesses.
+
+Check `approve` for replacement, revocation, invalid deadline and the first
+error when more than one input is invalid. `balance` requires the renewal
+on a present key. The module-level conservation law adds all live balances
+and cumulative burns. The [profile](../../compiler/verification.md#the-token-profile)
+adds an independent event and signature checklist. Rebuilding from source
+checks the selected profile again. The receipt is private review material.
+
 ## Build without submitting transactions
 
 Run from the repository root. Follow the [compiler prerequisites](../../compiler/README.md),
@@ -65,7 +95,7 @@ make target/prover/ready
 cargo build --locked --release --bin rattle-soroban
 compiler="$PWD/target/release/rattle-soroban"
 "$compiler" build "$example/token.rt" --optimize-for memory \
-  --smt-dir "$out/proof" -o "$out/rattle.wasm" --verbose
+  --profile sep41@0.5.2 --smt-dir "$out/proof" -o "$out/rattle.wasm" --verbose
 "$compiler" verify "$out/proof/spec.json" "$out/rattle.wasm"
 
 export STELLAR_CLI="$(command -v stellar)"
@@ -84,7 +114,12 @@ Expect `All functions verified.` for the constructor and ten methods,
 a Rust file at `$out/rust/sep41_oz.wasm`, and passing paired host,
 workload and analysis tests. Preserve the direct Wasm unchanged after
 verification. `proof/queries.json` identifies the exact spec, Wasm and
-eleven SMT queries. Running `z3` on each query should produce `unsat`.
+eleven violation queries. Each violation query must give `unsat` and
+each witness must give `sat`. Check both with the actual saved inputs.
+
+```sh
+python3 -B compiler/tests/parity/resources/replay.py --bundle "$out/proof" "$out/rattle.wasm"
+```
 
 The memory setting defers the first 64 KiB on the four getters that
 can work directly with host values. To prioritize CPU, use the default

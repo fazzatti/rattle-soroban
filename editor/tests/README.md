@@ -68,6 +68,13 @@ test reads the three assets from the installed VSIX.
 
 ## Test the editor
 
+The [proof server tests](../server/tests/proofs.rs) exercise hints,
+completion, typed explanations, suggested edits and named call navigation.
+The [client tests](verify.test.mjs) check exact command arguments, baseline
+selection and error handling. The [extension-host scenario](host/run.cjs)
+checks the packaged commands. See [proof review](../README.md#check-a-proof)
+for a manual acceptance run with the local compiler.
+
 Run these commands from `editor/`. Package again before a host test if
 you change the extension.
 
@@ -143,10 +150,27 @@ To measure native Rust coverage, install `cargo-llvm-cov` and
 cargo llvm-cov --locked --ignore-filename-regex '/compiler/src/' --fail-under-lines 100 --fail-under-functions 100
 ```
 
-This measures the native server. The [compiler suite](../../compiler/tests/#compiler-coverage)
-measures the shared front end. The worker tests exercise the Wasm bridge,
-which is compiled only for `wasm32`. JavaScript and the Wasm bridge are
-outside the native coverage figure.
+The native tests compile the same [message bridge](../server/src/wasm.rs)
+that the Wasm build exports. They check buffer identity, reply length and
+reuse after an invalid request or a notification. The
+[worker tests](worker.test.mjs) also call the built Wasm directly. A
+malformed frame must clear the previous proof action and leave the server
+ready for the next request. LLVM counts native Rust execution. The
+[method tables](../server/src/intrinsics.rs) contain only constant data.
+The [compiler suite](../../compiler/tests/#compiler-coverage) measures
+the shared front end.
+
+After building, run `npm run test:client-coverage` from `editor/` with
+Node 24 on Linux or macOS. This separate gate requires 100% line, function
+and branch coverage of the JavaScript in [src](../src/). Its [host
+fixture](extension.test.mjs) supplies VS Code interfaces and uses the
+actual JSON-RPC ports, SDK source files and language server Wasm. It
+exercises stale diagnostics, server restarts, folding and workspace trust.
+The [command tests](proof-actions.test.mjs) control when a file changes,
+a picker returns or a late result arrives. They also exercise cancelled
+and mismatched comparisons, including cancellation racing a successful
+process exit. The installed extension test checks that an actual edit clears
+the previous proof in the output channel.
 
 ### Refresh the offline SDK reference
 
